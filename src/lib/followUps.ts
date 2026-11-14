@@ -14,6 +14,9 @@
  *  - Keel **could not tell** how the turn ended — an agent it reads only from
  *    the screen, or a message that never started a turn. Held, because "it
  *    went quiet" is not "it finished".
+ *  - **You were typing** in its prompt and have not sent it. The message would
+ *    be pasted after your words and sent with them. Held until you send or
+ *    clear what you wrote, or say to go ahead.
  *
  * Every message remembers which process of which agent it was queued for (see
  * `agentOwner` in the store). If that agent exits or restarts, its messages
@@ -30,7 +33,7 @@ import type { PaneStatus } from "./types.ts";
 /** How a turn ended, as far as anything can tell. */
 export type TurnEnd = "done" | "cancelled" | "failed" | "unknown";
 
-export type HoldReason = "failed" | "cancelled" | "waiting" | "unclear";
+export type HoldReason = "failed" | "cancelled" | "waiting" | "unclear" | "typing";
 
 export interface FollowUp {
   id: string;
@@ -66,6 +69,11 @@ export interface PaneLook {
   status: PaneStatus;
   /** How the agent's last turn ended, when anything can tell; null while one runs. */
   ended: TurnEnd | null;
+  /**
+   * You have typed into its prompt and not sent it (`ComposerDraft`): when
+   * that draft was begun, or null. Absent is none.
+   */
+  draft?: number | null;
 }
 
 export type DropReason = "exited" | "restarted" | "closed";
@@ -170,6 +178,15 @@ export function step(
     if (hold === null && items.length > 0) hold = "unclear";
   }
 
+  const typing = look.draft !== undefined && look.draft !== null;
+  if (typing && hold === null && inFlight === null && items.length > 0 && !isBusy(look.status)) {
+    // The next message would go now, after your words, and be sent with them.
+    hold = "typing";
+  } else if (hold === "typing" && !typing) {
+    // Sent or cleared: the prompt is the queue's again.
+    hold = null;
+  }
+
   const next: FollowUpQueue =
     items === queue.items && hold === queue.hold && inFlight === queue.inFlight
       ? queue
@@ -236,6 +253,8 @@ export function holdReason(hold: HoldReason, agent: string): string {
       return `Held while ${agent} waits for your answer.`;
     case "unclear":
       return `Held: Keel couldn't tell whether ${agent}'s last turn finished.`;
+    case "typing":
+      return `Held: you were typing in ${agent}'s prompt. It goes once you send or clear that.`;
   }
 }
 

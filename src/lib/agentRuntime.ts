@@ -1,5 +1,6 @@
 import { AgentActivity, type AgentSignal } from "./agentActivity.ts";
 import { hasAgentHooks, type AgentEvent } from "./agentEvents.ts";
+import { ComposerDraft } from "./composerDraft.ts";
 import { isSessionId } from "./launch.ts";
 import type { PaneStatus } from "./types.ts";
 
@@ -45,6 +46,8 @@ export class AgentRuntime {
    * once a stable prompt shows. Any turn event from the agent ends this.
    */
   private answered = false;
+  /** What you have typed into the prompt and not sent; a new process starts with none. */
+  private draft = new ComposerDraft();
   private revision = 0;
   private printed = -Infinity;
 
@@ -54,6 +57,13 @@ export class AgentRuntime {
   get hasOwner(): boolean { return this.agentId !== undefined; }
   /** A failed turn is waiting to be seen. Events after it are not news about it. */
   get stoppedOnError(): boolean { return this.failure; }
+  /**
+   * When the message you are part-way through writing in the prompt was
+   * begun (on the input clock), or null with none (`ComposerDraft`).
+   */
+  get draftSince(): number | null { return this.draft.since; }
+  /** You let Keel type anyway: whatever was in the prompt is not held for. */
+  forgetDraft(): void { this.draft.clear(); }
 
   /**
    * How the last turn ended, whether or not anyone was watching: unlike
@@ -108,6 +118,7 @@ export class AgentRuntime {
     this.failure = false;
     this.interrupted = false;
     this.answered = false;
+    this.draft = new ComposerDraft();
     this.screenActivity = new AgentActivity();
     // Sequence belongs to the shell channel and survives CLI exits.
   }
@@ -195,8 +206,11 @@ export class AgentRuntime {
     this.failure = false;
   }
 
-  input(data: string, now: number): "submit" | "input" | "report" {
+  /** `scripted`: Keel is typing this as part of a message it submits itself. */
+  input(data: string, now: number, scripted = false): "submit" | "input" | "report" {
     const answer = !this.screenActivity.inPaste && isAnswerKey(data);
+    const asking = this.protocol ? this.phase === "waiting" : this.screenActivity.blocked;
+    this.draft.input(data, now, { asking, scripted });
     const signal = this.screenActivity.input(data, now);
     if (signal !== "report") this.acknowledge();
     if (this.protocol && (this.phase === "working" || this.phase === "waiting") && signal === "interrupt") {

@@ -177,6 +177,8 @@ export class AgentActivity {
   lastEnd: "done" | "cancelled" | "unknown" | null = null;
   /** Inside a bracketed paste: what arrives is text, not keys. */
   get inPaste(): boolean { return this.pasting; }
+  /** The screen last read shows the agent asking you something. */
+  get blocked(): boolean { return this.signal === "blocked"; }
   /** An interrupt request needs a fresh, settled prompt before becoming idle. */
   interrupt(): void {
     this.running = true;

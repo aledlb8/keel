@@ -160,6 +160,29 @@ describe("step", () => {
     assert.equal(result.send, null, "nothing goes to the new conversation");
   });
 
+  it("holds rather than paste after what you are typing, and goes on once you send it", () => {
+    const typing = (status: PaneStatus, ended: PaneLook["ended"] = null): PaneLook =>
+      ({ ...look(status, ended), draft: 4_000 });
+    // Done, but you have started writing the next thing yourself.
+    const { queue, sent } = run(queued("a"), [look("working"), typing("done")]);
+    assert.deepEqual(sent, []);
+    assert.equal(queue.hold, "typing");
+    // You send it: your turn runs, then the queue's message goes after it.
+    const after = run(queue, [typing("done"), look("working"), look("done")]);
+    assert.deepEqual(after.sent, ["m1"]);
+  });
+
+  it("does not hold for typing while the turn is still running, or with nothing queued", () => {
+    const typing = (status: PaneStatus): PaneLook => ({ ...look(status), draft: 1 });
+    assert.equal(step(queued("a"), null, typing("working"), 0).queue.hold, null);
+    assert.equal(step(emptyQueue(), null, typing("idle"), 0).queue.hold, null);
+    // Cleared, not sent: the hold lifts and the message goes.
+    const held: FollowUpQueue = { ...queued("a"), hold: "typing" };
+    const result = step(held, typing("idle"), look("idle"), 0);
+    assert.equal(result.queue.hold, null);
+    assert.equal(result.send?.id, "m1");
+  });
+
   it("keeps messages for the new process when the owner changes after them", () => {
     const fresh = enqueue(emptyQueue(), { id: "n", text: "new", owner: "2:9:0:claude" });
     const result = step(fresh, look("idle", null, OWNER), look("idle", null, "2:9:0:claude"), 0);
@@ -206,6 +229,10 @@ describe("words", () => {
     assert.equal(queueLabel({ items: [1], hold: null }), "1 queued");
     assert.equal(queueLabel({ items: [1, 2], hold: "failed" }), "2 queued — held");
     assert.equal(holdReason("waiting", "Codex"), "Held while Codex waits for your answer.");
+    assert.equal(
+      holdReason("typing", "Codex"),
+      "Held: you were typing in Codex's prompt. It goes once you send or clear that.",
+    );
     assert.equal(dropDescription(2, "exited", "Codex"), "Codex exited before they could be sent.");
   });
 });

@@ -36,7 +36,14 @@ import {
   type Step,
 } from "@/lib/followUps";
 import { askMain, inScreen, runsInMain } from "@/lib/mirror";
-import { agentOwner, deckOfPane, lastTurnEnd, useKeel } from "@/state/store";
+import {
+  agentOwner,
+  deckOfPane,
+  draftSince,
+  forgetDraft,
+  lastTurnEnd,
+  useKeel,
+} from "@/state/store";
 
 /**
  * How still a pane's screen must be before a queued message goes in: long
@@ -83,6 +90,7 @@ function lookAt(paneId: string): PaneLook | null {
     owner: agentOwner(paneId),
     status: useKeel.getState().status[paneId] ?? "idle",
     ended: lastTurnEnd(paneId),
+    draft: draftSince(paneId),
   };
 }
 
@@ -177,7 +185,9 @@ async function deliver(paneId: string, id: string, now = false) {
       (queue.hold === null &&
         queue.inFlight === null &&
         queue.items[0]?.id === id &&
-        !isBusy(look.status));
+        !isBusy(look.status) &&
+        // You may have started typing while the screen settled.
+        look.draft === null);
     if (!ready) return;
     if (!(await terminalType(paneId, item.text, true))) {
       // Held, so it is not tried again and again; Resume tries once more.
@@ -246,9 +256,13 @@ export function cancelFollowUp(paneId: string, id: string) {
   change(paneId, (queue) => removeItem(queue, id));
 }
 
-/** Let a held queue carry on with its next message. */
+/**
+ * Let a held queue carry on with its next message. Held for what you were
+ * typing, that is you saying the prompt can take it: the draft is let go.
+ */
 export function resumeFollowUps(paneId: string) {
   if (inScreen()) return askMain("followUps:resume", [paneId]);
+  if (queues.get(paneId)?.hold === "typing") forgetDraft(paneId);
   change(paneId, resume);
 }
 

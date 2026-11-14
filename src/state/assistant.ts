@@ -57,6 +57,7 @@ import { displays, windowBounds } from "@/lib/windows";
 import type { Pane, Project } from "@/lib/types";
 import { handOff } from "@/state/handoff";
 import { keelFocused, useKeel } from "@/state/store";
+import { sendToPaneRefusal } from "@/state/typing";
 
 const LOG_LIMIT = 300;
 const TAIL_LINES = 40;
@@ -364,6 +365,8 @@ async function runTool(call: AssistantToolCall): Promise<string> {
     case "send_to_pane": {
       const paneId = text(args, "pane_id");
       terminalPane(paneId);
+      const refused = sendToPaneRefusal(paneId);
+      if (refused) throw new Error(refused);
       const submit = args.submit !== false;
       const typed = await terminalType(paneId, text(args, "text"), submit);
       if (!typed) throw new Error(`${paneId} has no terminal yet.`);

@@ -41,6 +41,7 @@ import type { FollowUpView, TurnEnd } from "../lib/followUps.ts";
 import { louder, type Attention } from "../lib/paneStatus.ts";
 import { nextTurnStart, quietSince } from "../lib/turnClock.ts";
 import { codexPeers } from "../lib/sessionCapture.ts";
+import { typingFor } from "../lib/typingLock.ts";
 import type { PaneTrail } from "../lib/trail.ts";
 import {
   readKeybindingOverrides,
@@ -3526,7 +3527,9 @@ export const useKeel = create<KeelState>((set, get) => {
         return;
       }
 
-      const signal = activity.get(paneId)?.input(data ?? "", performance.now());
+      // Text Keel pastes and then submits itself is not a draft of yours.
+      const scripted = typingFor(paneId)?.submit === true;
+      const signal = activity.get(paneId)?.input(data ?? "", performance.now(), scripted);
       if (data === "\r" || data === "\r\n") {
         // Grok registers a chat, and Codex writes its rollout, once the first
         // message is sent.
@@ -3629,6 +3632,20 @@ export function lastTurnEnd(paneId: string): TurnEnd | null {
  */
 export function agentSeen(paneId: string): boolean {
   return activity.get(paneId)?.hasOwner ?? false;
+}
+
+/**
+ * When you began the message you have typed into the pane's prompt and not
+ * sent, or null with none (`AgentRuntime.draftSince`). Anything Keel types
+ * there would be sent along with it.
+ */
+export function draftSince(paneId: string): number | null {
+  return activity.get(paneId)?.draftSince ?? null;
+}
+
+/** You said to type anyway: the pane's draft is no longer held for. */
+export function forgetDraft(paneId: string): void {
+  activity.get(paneId)?.forgetDraft();
 }
 
 function paneAlert(

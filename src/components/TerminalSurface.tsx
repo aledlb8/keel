@@ -52,6 +52,7 @@ import {
 } from "@/lib/terminalFind";
 import { AGENT_NEWLINE, runsAgent, terminalKeyAction } from "@/lib/terminalKeys";
 import { attachTerminalLinks } from "@/lib/terminalLinkProvider";
+import { withTypingLock } from "@/lib/typingLock";
 import type { PaneActivity } from "@/lib/types";
 import { terminalLook, watchTerminalLook } from "@/state/settings";
 import { deckOfPane, useKeel } from "@/state/store";
@@ -279,8 +280,20 @@ function noteRemoteInput(paneId: string, data: string) {
  *
  * Nothing is typed into an agent pane whose agent has not been seen running
  * (`agentMissing`): it would go to the shell. Callers say why first.
+ *
+ * One typer holds a pane from its paste to its Enter (`withTypingLock`);
+ * another waits its turn rather than paste into the middle.
  */
 export async function terminalType(
+  paneId: string,
+  text: string,
+  submit: boolean,
+): Promise<boolean> {
+  return withTypingLock(paneId, { submit }, () => typeHolding(paneId, text, submit));
+}
+
+/** `terminalType`, once this typer holds the pane. */
+async function typeHolding(
   paneId: string,
   text: string,
   submit: boolean,

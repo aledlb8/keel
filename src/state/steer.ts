@@ -27,8 +27,12 @@ import { mainDeckOf } from "@/lib/screens";
 import { runsAgent } from "@/lib/terminalKeys";
 import { listPanes } from "@/lib/tree";
 import { queueFollowUp } from "@/state/followUps";
-import { agentSeen, deckOfPane, useKeel, type PaneSpec } from "@/state/store";
+import { agentSeen, deckOfPane, draftSince, useKeel, type PaneSpec } from "@/state/store";
 import { agentMissing, missingAgentReason } from "@/state/typing";
+
+/** Why a message was queued rather than typed now. */
+const TYPING_HELD =
+  "You were typing in its prompt, so it waits until you send or clear that.";
 
 export type SteerDialog =
   | { kind: "send"; projectId: string; refs: AgentRef[] }
@@ -180,6 +184,14 @@ export async function deliverMessage(
     toast.error(`Nothing was sent to ${found.pane.title}`, { description: missingAgentReason(paneId) });
     return;
   }
+  // Sent now, it would go after what you are writing there and take it
+  // along. Queued, it waits for that; Insert means to add to it, so it does.
+  if (mode === "send" && draftSince(paneId) !== null) {
+    if (queueFollowUp(paneId, text)) {
+      toast.success(`Queued for ${found.pane.title}`, { description: TYPING_HELD });
+    }
+    return;
+  }
   const typed = await terminalType(paneId, text, mode === "send");
   if (!typed) {
     toast.error(`Couldn't type into ${found.pane.title}`, { description: "Its terminal isn't ready yet." });
@@ -221,7 +233,8 @@ export async function broadcast(paneIds: string[], text: string): Promise<void> 
         missed += 1;
         return;
       }
-      if (deliveryFor(target.status) === "now") {
+      // A pane you are typing in gets it queued, held until you send that.
+      if (deliveryFor(target.status) === "now" && draftSince(paneId) === null) {
         if (await terminalType(paneId, message, true)) sent += 1;
         else missed += 1;
       } else if (queueFollowUp(paneId, message)) {
