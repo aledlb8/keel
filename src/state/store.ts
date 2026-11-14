@@ -3001,12 +3001,18 @@ export const useKeel = create<KeelState>((set, get) => {
     },
 
     arrangeScreens(arrangement) {
-      const state = get();
-      const wanted = readScreens(arrangement.screens, state.projects);
-      const keep = new Set(wanted.map((screen) => screen.id));
-      for (const screen of state.screens) {
-        if (!keep.has(screen.id)) void closeScreenWindow(screen.id).catch(() => {});
+      const listed = new Set(
+        readScreens(arrangement.screens, get().projects).map((screen) => screen.id),
+      );
+      for (const screen of get().screens) {
+        if (listed.has(screen.id)) continue;
+        // Gone the way closing it by hand goes: a popped-out pane back to the
+        // deck it came from, rather than left on a deck made for a window.
+        forgetScreen(screen.id);
+        void closeScreenWindow(screen.id).catch(() => {});
       }
+      // Read again: sending panes home may have removed a deck it named.
+      const wanted = readScreens(arrangement.screens, get().projects);
       set({ screens: wanted });
       for (const project of get().projects) {
         const home = mainDeckOf(project, wanted);
