@@ -43,6 +43,8 @@ export const WINDOW_MANAGEMENT_ACTIONS = new Set<string>([
   "fullscreen",
   "balance",
   "overview",
+  // Arms a pane behind the dialog, whose next key is the dialog's anyway.
+  "passKey",
 ]);
 
 export function isWindowManagementAction(action: string): boolean {

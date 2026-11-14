@@ -46,6 +46,7 @@ export type ShortcutId =
   | "fullscreen"
   | "balance"
   | "movePane"
+  | "passKey"
   | "nextTab"
   | "prevTab"
   | "newDeck"
@@ -220,6 +221,18 @@ export const SHORTCUTS: Shortcut[] = [
     group: "Panes",
     family: "arrows",
     defaults: bind("ArrowLeft", { ctrl: true, shift: true }),
+  },
+  {
+    // Keel's own chords stay what they are; this lets one of them through to
+    // the agent on purpose (Claude Code also answers to Ctrl+O, Ctrl+T and
+    // Ctrl+B). Q for quoted-insert, the readline/Emacs name for "the next key
+    // is literal". Not Ctrl+Alt+letter, which is AltGr typing a character on
+    // Spanish and other layouts, and with Shift it is no key a shell reads.
+    id: "passKey",
+    label: "Send the next key to the terminal",
+    group: "Panes",
+    family: "single",
+    defaults: bind("KeyQ", { ctrl: true, shift: true }),
   },
   {
     id: "newDeck",
@@ -531,6 +544,7 @@ export type ShortcutMatch =
   | { action: "nextTab" }
   | { action: "prevTab" }
   | { action: "movePane"; direction: MoveDirection }
+  | { action: "passKey" }
   | { action: "newDeck" }
   | { action: "overview" }
   | { action: "toggleSidebar" }

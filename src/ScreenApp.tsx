@@ -32,6 +32,7 @@ import {
   isTerminalTarget,
   nativeReloadGuard,
 } from "@/lib/appShortcuts";
+import { armPassKey, takePassKey } from "@/lib/passKey";
 import { waitingPanes } from "@/lib/island";
 import { bindingFor, isEditableTarget, matchesBinding, matchShortcut } from "@/lib/keymap";
 import { needsYouPhrase } from "@/lib/paneStatus";
@@ -273,7 +274,15 @@ function useScreenShortcuts(label: string, screenId: string) {
     const onKeyDown = (event: KeyboardEvent) => {
       const focus = document.activeElement;
       if (focus instanceof HTMLElement && focus.closest("[data-shortcut-recorder]")) return;
-      // Ctrl+R in a terminal is history search, where it cannot reload.
+      // The same order as the main window: an armed "send the next key"
+      // first, then the reload guard, which Ctrl+R in a terminal passes.
+      const passing = takePassKey(event);
+      if (passing === "cancel") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        return;
+      }
       if (
         isBrowserChromeKey(event) &&
         !chromeKeyGoesToTerminal(event, {
@@ -286,7 +295,7 @@ function useScreenShortcuts(label: string, screenId: string) {
         event.stopImmediatePropagation();
         return;
       }
-      if (event.repeat) return;
+      if (passing === "pass" || event.repeat) return;
       const state = useKeel.getState();
       if (state.launcher || document.querySelector("[role='dialog']")) return;
 
@@ -371,6 +380,12 @@ function useScreenShortcuts(label: string, screenId: string) {
         case "closePane":
           claim();
           useWorkspace.getState().closePaneSafely(project.id, focused);
+          return;
+        case "passKey":
+          if (deck.panes[focused]?.editor) return;
+          claim();
+          armPassKey(focused);
+          focusTerminal(focused);
           return;
         case "nextTab":
         case "prevTab": {

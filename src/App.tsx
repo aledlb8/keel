@@ -66,6 +66,7 @@ import {
 } from "@/lib/keymap";
 import { startMirrorHost } from "@/lib/mirror";
 import { startPaneEvents } from "@/lib/paneEvents";
+import { armPassKey, takePassKey } from "@/lib/passKey";
 import { startScreenHost } from "@/lib/screenHost";
 import { startSupervisor } from "@/lib/supervisor";
 import { onFocusPaneRequest } from "@/lib/windows";
@@ -275,6 +276,16 @@ export default function App() {
         return;
       }
 
+      // "Send the next key to the terminal": while it is armed, the next chord
+      // in that pane's terminal skips every shortcut below. Esc only cancels.
+      const passing = takePassKey(event);
+      if (passing === "cancel") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        return;
+      }
+
       // WebView2 would otherwise reload (F5 / Ctrl+R) or zoom. Do this even
       // on repeat so holding F5 cannot slip through after the first press.
       // Ctrl+R in a terminal is history search, where it cannot reload.
@@ -291,7 +302,7 @@ export default function App() {
         return;
       }
 
-      if (event.repeat) return;
+      if (passing === "pass" || event.repeat) return;
 
       const keel = useKeel.getState();
       const modalOpen = isAppModalOpen({
@@ -496,6 +507,13 @@ export default function App() {
         case "closePane":
           claim();
           useWorkspace.getState().closePaneSafely(project.id, focused);
+          break;
+        case "passKey":
+          // Only a terminal has a next key to send.
+          if (shown?.panes[focused]?.editor) break;
+          claim();
+          armPassKey(focused);
+          focusTerminal(focused);
           break;
         case "nextTab":
         case "prevTab": {

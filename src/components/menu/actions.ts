@@ -1017,6 +1017,13 @@ export function terminalMenu(projectId: string, paneId: string): MenuEntry[] {
       icon: Eraser,
       onSelect: terminal.clear,
     },
+    {
+      kind: "item",
+      label: "Send key to terminal",
+      icon: Keyboard,
+      shortcut: shortcutKeys("passKey"),
+      onSelect: terminal.passNextKey,
+    },
     { kind: "separator" },
     ...paneMenu(projectId, paneId, "pane"),
   ];

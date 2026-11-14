@@ -19,12 +19,14 @@
  * recedes. See `.k-pane-head`.
  */
 
+import { useSyncExternalStore } from "react";
 import {
   BellOff,
   ChevronDown,
   CircleAlert,
   Forward,
   History,
+  Keyboard,
   LoaderCircle,
   Maximize2,
   Minimize2,
@@ -50,6 +52,7 @@ import { AgentMark } from "@/components/AgentMark";
 import { InlineRename } from "@/components/InlineRename";
 import { DropdownMenuEntries, type MenuEntry } from "@/components/menu/MenuEntries";
 import { withShortcut } from "@/lib/keymap";
+import { passKeyPane, subscribePassKey } from "@/lib/passKey";
 import { hasAgentHooks } from "@/lib/agentEvents";
 import { cn } from "@/lib/utils";
 import type { Agent, AgentAccount, Pane } from "@/lib/types";
@@ -199,6 +202,11 @@ export function PaneHeader({
     : [];
   const currentAccount =
     agentAccounts.find((account) => account.id === pane.accountId) ?? null;
+  // "Send the next key to the terminal" is armed for this pane, in this window.
+  const passing = useSyncExternalStore(
+    subscribePassKey,
+    () => passKeyPane() === pane.id,
+  );
 
   return (
     <div
@@ -333,6 +341,17 @@ export function PaneHeader({
             <RotateCw className="size-3.5" />
           </HeaderButton>
         </>
+      ) : null}
+
+      {passing ? (
+        <span
+          role="status"
+          title="The next key you press goes to the program in this terminal. Esc cancels."
+          className="ml-1 flex h-5 min-w-0 shrink items-center gap-1 rounded-chip bg-veil-2 px-1.5 text-small text-foreground animate-in fade-in-0"
+        >
+          <Keyboard aria-hidden className="size-3 shrink-0" />
+          <span className="truncate">Next key goes to the terminal</span>
+        </span>
       ) : null}
 
       {pane.muted && !pane.editor ? (

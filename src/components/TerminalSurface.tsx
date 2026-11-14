@@ -30,6 +30,7 @@ import {
 } from "@/lib/paintPace";
 import { onReducedMotionChange, prefersReducedMotion } from "@/lib/motion";
 import { createPromptDraft, type TitleSource } from "@/lib/paneTitle";
+import { armPassKey, wasPassedOn } from "@/lib/passKey";
 import { capPaste, PASTE_MAX_CHARS } from "@/lib/pasteLimits";
 import {
   attachPty,
@@ -383,6 +384,19 @@ export function terminalCommands(paneId: string) {
       // pane is drawn, and the main agent goes on reading it.
       void clearPty(paneId).catch(() => {});
       term()?.focus();
+    },
+    /** Arm "send the next key to the terminal" for this pane (see `passKey`). */
+    passNextKey: () => {
+      // Once the menu has closed and handed focus back, so nothing pulls
+      // focus out of the pane again, which would disarm it.
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          const current = term();
+          if (!current) return;
+          current.focus();
+          armPassKey(paneId);
+        }),
+      );
     },
     find: () => {
       api()?.open();
@@ -891,6 +905,9 @@ export const TerminalSurface = memo(function TerminalSurface({
     // textarea is focused, so they cannot steal Ctrl+F from CodeMirror.
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
+      // "Send the next key to the terminal" let this one through: the program
+      // gets it exactly as xterm encodes it, whatever Keel would make of it.
+      if (wasPassedOn(event)) return true;
       const own = terminalKeyAction(event, {
         selection: term.hasSelection(),
         agent: event.key === "Enter" && paneRunsAgent(paneId),
