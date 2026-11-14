@@ -44,12 +44,13 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::assistant_agents::{self as agents, Mcp, Reading};
+use crate::assistant_ask::{self as ask, Question, Tap};
 use crate::assistant_mcp::{McpServer, ToolCall};
 use crate::assistant_media::{self as media, Transcript, Whisper};
 use crate::assistant_persist::{self as persist, LogEntry, PaneSets, Reminder, Reminders};
 use crate::assistant_queue::{Channel, Message, PaneEvent, Queue, Turn};
 use crate::assistant_report as report;
-use crate::telegram::{self, ApiError, Bot, MediaKind};
+use crate::telegram::{self, ApiError, Bot, MediaKind, Update};
 
 const PAIRING_TTL: Duration = Duration::from_secs(15 * 60);
 /// Wrong codes a pairing code survives; then it's void and Keel makes a new one
@@ -127,6 +128,7 @@ Call tell_user once per message, never for quick answers, and never for \"[Keel]
 
 Keel's tools (the `keel` MCP server) let you see and drive the app:
 - tell_user: send the user a message right away, without ending your turn.
+- ask_user: ask them to pick one of 2 to 6 short options with buttons; their tap comes back as their next message.
 - send_file: send the user a file or picture from this computer (a screenshot, a log, an output).
 - list_projects: projects, their folders, and every terminal pane with its agent and status. Start here.
 - read_pane: the end of a terminal's screen.
@@ -154,6 +156,8 @@ unless the user names a pane: never add it to an agent that is busy with, or jus
 - send_to_pane pastes text, and a menu doesn't take pasted text as a choice. To pick an option, press_key its number \
 (or the arrows, then enter). For an answer that isn't one of the options, pick the option for typing your own first, \
 then send_to_pane the user's words. Then read_pane to check it took what you meant.
+- A pane waiting on a multiple-choice question that what the user said doesn't answer: relay it with ask_user, \
+the options as the agent gives them, then end your turn with NO_REPLY. When they tap, answer the pane with their choice.
 - Say what agents are doing from what they did and show (read_conversation, read_pane, list_projects), not from what you meant them to do. \
 If something didn't land the way you meant, say so.
 - When the user says you mixed something up, tell them in a line what each agent is on now and what you'd change, \
@@ -362,6 +366,17 @@ pub struct Snapshot {
     languages: Vec<String>,
     /// Replies and notices that haven't reached the phone yet.
     unsent: usize,
+    /// The question waiting for an answer in Keel's window, with its options
+    /// to show as buttons.
+    question: Option<AskView>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskView {
+    id: u64,
+    text: String,
+    options: Vec<String>,
 }
 
 /// The turn the worker is running, as `tell_user` needs to know it.
@@ -503,6 +518,9 @@ struct Inner {
     /// as before channels, until they type in Keel.
     last_channel: Mutex<Channel>,
     presence: Mutex<Presence>,
+    /// The question asked with `ask_user` that's waiting for a tap. Saved
+    /// with the queue.
+    question: Mutex<Option<Question>>,
 }
 
 pub struct AssistantManager {
@@ -601,6 +619,7 @@ impl AssistantManager {
                 focused: true,
                 since: Instant::now(),
             }),
+            question: Mutex::new(restored.question),
         });
         for note in restored.notes {
             inner.log("out", note);
@@ -694,6 +713,15 @@ impl Inner {
                 .and_then(|whisper| whisper.as_ref().map(Whisper::describe)),
             languages: settings.languages.clone(),
             unsent: self.outbox.lock().map(|outbox| outbox.len()).unwrap_or(0),
+            question: self.question.lock().ok().and_then(|open| {
+                ask::still_open(&open, now_ms())
+                    .filter(|question| question.channel == Channel::Keel)
+                    .map(|question| AskView {
+                        id: question.id,
+                        text: question.text.clone(),
+                        options: question.options.clone(),
+                    })
+            }),
         }
     }
 
@@ -752,6 +780,7 @@ impl Inner {
             reminders,
             outbox: self.outbox.lock().map(|o| o.clone()).unwrap_or_default(),
             interrupted: self.current.lock().ok().and_then(|current| current.clone()),
+            question: self.question.lock().ok().and_then(|open| open.clone()),
         };
         let Ok(text) = serde_json::to_string_pretty(&unsent) else {
             return;
@@ -1047,8 +1076,10 @@ impl Inner {
         }
     }
 
-    /// Forget the conversation; a turn running now won't bring it back.
-    fn forget_conversation(&self) -> Result<(), String> {
+    /// Forget the conversation; a turn running now won't bring it back, and a
+    /// question asked in it is closed.
+    fn forget_conversation(self: &Arc<Self>) -> Result<(), String> {
+        close_question(self);
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.update(|s| {
             if let Some(key) = s.session_key() {
@@ -1153,17 +1184,20 @@ fn poll_session(inner: &Arc<Inner>, generation: u64, token: &str) {
             }
         }
         match bot.get_updates(offset, 25) {
-            Ok((messages, next)) => {
+            Ok((updates, next)) => {
                 inner.set_phase(Phase::Online, None);
                 backoff = Duration::from_secs(2);
                 offset = next;
                 // Telegram answers again: what couldn't go out before goes now.
                 inner.flush_outbox();
-                for message in messages {
+                for update in updates {
                     if !current() {
                         return;
                     }
-                    receive(inner, message);
+                    match update {
+                        Update::Message(message) => receive(inner, message),
+                        Update::Callback(tap) => receive_tap(inner, tap),
+                    }
                 }
             }
             Err(err) => {
@@ -1423,6 +1457,8 @@ fn receive(inner: &Arc<Inner>, message: telegram::Message) {
         }
     }
 
+    // Said something instead of tapping: the question it leaves is closed.
+    close_question(inner);
     inner.reset_auto_turns();
     inner.spoke_from(Channel::Telegram);
     inner.log("in", incoming_label(&message.text, &attached));
@@ -1437,6 +1473,89 @@ fn receive(inner: &Arc<Inner>, message: telegram::Message) {
     }
     let message = Message::new(message.text, attached, message.media_group, now_ms());
     inner.enqueue(|jobs| jobs.push_message(message));
+}
+
+/// A tap on one of `ask_user`'s buttons. Every tap is answered, or the phone
+/// keeps a spinner on the button, but only the paired account's count, as
+/// only its messages do. A tap on a question that's closed is told so and
+/// does nothing.
+fn receive_tap(inner: &Arc<Inner>, tap: telegram::Callback) {
+    let owner = inner
+        .settings
+        .lock()
+        .ok()
+        .and_then(|s| s.owner.as_ref().map(|owner| owner.id));
+    let mine = owner
+        .is_some_and(|owner| tap.from_id == owner && tap.chat_id.is_none_or(|chat| chat == owner));
+    let outcome = mine.then(|| match ask::parse_data(&tap.data) {
+        Some((id, index)) => inner
+            .question
+            .lock()
+            .map(|mut open| ask::tap(&mut open, id, index, tap.message_id, now_ms()))
+            .unwrap_or(Tap::Closed),
+        None => Tap::Closed,
+    });
+    let note = matches!(outcome, Some(Tap::Closed)).then_some(ask::CLOSED);
+    let shown = match &outcome {
+        Some(Tap::Answered(question, choice)) => question
+            .message_id
+            .map(|message| (message, question.text.clone(), choice.clone())),
+        _ => None,
+    };
+    {
+        // Off the polling thread: `/stop` must still get through.
+        let inner = inner.clone();
+        let id = tap.id.clone();
+        std::thread::spawn(move || {
+            let Ok((bot, chat)) = inner.connected() else {
+                return;
+            };
+            if let Err(err) = bot.answer_callback(&id, note) {
+                inner.log("error", format!("Couldn't answer a tap on Telegram: {err}"));
+            }
+            if let Some((message, question, choice)) = shown {
+                let _ = bot.show_answer(chat, message, &question, &choice);
+            }
+        });
+    }
+    if let Some(Tap::Answered(question, choice)) = outcome {
+        answered(inner, &question, &choice, Channel::Telegram);
+    }
+}
+
+/// The user picked `choice`: it's their next message, quoting the question it
+/// answers, and goes before any report as theirs do.
+fn answered(inner: &Arc<Inner>, question: &Question, choice: &str, channel: Channel) {
+    inner.reset_auto_turns();
+    inner.spoke_from(channel);
+    inner.log("in", choice);
+    let message = Message::new(
+        ask::answer_prompt(question, choice),
+        Vec::new(),
+        None,
+        now_ms(),
+    )
+    .via(channel);
+    inner.enqueue(|jobs| jobs.push_message(message));
+}
+
+/// Close the open question, if there is one, because something newer took
+/// its place. Its buttons come off the phone, so they can't be tapped.
+fn close_question(inner: &Arc<Inner>) {
+    let closed = inner.question.lock().ok().and_then(|mut open| open.take());
+    let Some(question) = closed else {
+        return;
+    };
+    inner.save_queue();
+    inner.publish();
+    if let Some(message) = question.message_id {
+        let inner = inner.clone();
+        std::thread::spawn(move || {
+            if let Ok((bot, chat)) = inner.connected() {
+                let _ = bot.drop_buttons(chat, message);
+            }
+        });
+    }
 }
 
 /// How a message reads in the activity log before anything is transcribed.
@@ -2563,6 +2682,77 @@ fn local_tool(inner: &Arc<Inner>, call: &ToolCall) -> Result<String, String> {
             }
             Ok(format!("Sent {name}."))
         }
+        "ask_user" => {
+            let options: Vec<String> = call
+                .arguments
+                .get("options")
+                .and_then(serde_json::Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (text, options) = ask::checked(arg("question"), &options)?;
+            let channel = turn_channel(inner);
+            let previous = inner
+                .question
+                .lock()
+                .ok()
+                .and_then(|open| open.as_ref().map(|question| question.id));
+            let mut question = Question::new(previous, text, options, channel, now_ms());
+            if channel == Channel::Telegram {
+                let (bot, chat) = inner.connected()?;
+                let buttons: Vec<(String, String)> = question
+                    .options
+                    .iter()
+                    .enumerate()
+                    .map(|(index, option)| (option.clone(), ask::button_data(question.id, index)))
+                    .collect();
+                let message = bot
+                    .send_choices(chat, &question.text, &buttons)
+                    .map_err(|err| {
+                        inner.log(
+                            "error",
+                            format!("A question to your phone didn't go: {err}"),
+                        );
+                        format!("Couldn't send it: {err}. Ask in your reply instead.")
+                    })?;
+                question.message_id = Some(message);
+            }
+            // The question this one replaces can't be answered any more.
+            close_question(inner);
+            inner.log(
+                "out",
+                match channel {
+                    // Keel's window shows the options as buttons under it.
+                    Channel::Keel => question.text.clone(),
+                    Channel::Telegram => format!(
+                        "{}\n\n{}",
+                        question.text,
+                        question
+                            .options
+                            .iter()
+                            .map(|option| format!("[{option}]"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ),
+                },
+            );
+            if let Ok(mut open) = inner.question.lock() {
+                *open = Some(question);
+            }
+            inner.save_queue();
+            inner.publish();
+            if let Ok(mut turn) = inner.turn.lock() {
+                turn.spoke = Some(Instant::now());
+            }
+            Ok(format!(
+                "Asked, with buttons. Their choice comes back as their next message. \
+                 End your turn now with exactly {QUIET_REPLY}: the question is already in front of them."
+            ))
+        }
         "remind_me" => {
             let minutes = number("minutes")
                 .filter(|minutes| (1..=1440).contains(minutes))
@@ -2979,11 +3169,51 @@ pub async fn assistant_send(manager: Assistant<'_>, text: String) -> Result<(), 
         if !inner.can_run() {
             return Err("It's paused. Switch it back on to send.".into());
         }
+        // Typed instead of picking: the question it leaves is closed.
+        close_question(&inner);
         inner.reset_auto_turns();
         inner.spoke_from(Channel::Keel);
         inner.log("in", text.clone());
         let message = Message::new(text, Vec::new(), None, now_ms()).via(Channel::Keel);
         inner.enqueue(|jobs| jobs.push_message(message));
+        Ok(())
+    })
+    .await
+}
+
+/// One of `ask_user`'s options, clicked in Keel's window: the user's answer,
+/// as a tap on the phone would be. A question that's closed says so.
+#[tauri::command]
+pub async fn assistant_answer(
+    manager: Assistant<'_>,
+    question: u64,
+    choice: usize,
+) -> Result<(), String> {
+    let inner = manager.inner.clone();
+    crate::blocking::run(move || {
+        if !inner.can_run() {
+            return Err("It's paused. Switch it back on to answer.".into());
+        }
+        let outcome = inner
+            .question
+            .lock()
+            .map(|mut open| ask::tap(&mut open, question, choice, None, now_ms()))
+            .map_err(|err| err.to_string())?;
+        let Tap::Answered(asked, picked) = outcome else {
+            // The buttons may be stale; the snapshot says what's open now.
+            inner.publish();
+            return Err(format!("{}.", ask::CLOSED));
+        };
+        if let Some(message) = asked.message_id {
+            let inner = inner.clone();
+            let (text, choice) = (asked.text.clone(), picked.clone());
+            std::thread::spawn(move || {
+                if let Ok((bot, chat)) = inner.connected() {
+                    let _ = bot.show_answer(chat, message, &text, &choice);
+                }
+            });
+        }
+        answered(&inner, &asked, &picked, Channel::Keel);
         Ok(())
     })
     .await

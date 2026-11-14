@@ -90,7 +90,7 @@ pub fn pane_report(event: &PaneEvent, changes: Option<&str>) -> String {
         (Whose::User, _) => USER_NEXT,
         (_, "waiting") => {
             "If what the user asked for answers it, answer it: press_key for a menu, send_to_pane for text. \
-Otherwise ask the user."
+Otherwise ask the user: with ask_user when it's a choice between options."
         }
         _ => {
             "Tell the user how it went in a sentence or two. If their request still needs a step from you, \

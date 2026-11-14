@@ -8,9 +8,10 @@
 //!   request to. Without them it couldn't close its own panes after a restart,
 //!   and would take their outcomes for the user's.
 //! - `assistant-queue.json` — messages still waiting for their turn, reminders
-//!   that fired, replies that couldn't reach the phone, and the message being
-//!   worked on when Keel closed. Pane reports are not kept: their screens are
-//!   stale by the time Keel is back.
+//!   that fired, replies that couldn't reach the phone, the message being
+//!   worked on when Keel closed, and the question with buttons still waiting
+//!   for a tap. Pane reports are not kept: their screens are stale by the
+//!   time Keel is back.
 //! - `assistant-log.json` — the activity log the Telegram dialog shows, capped.
 //!
 //! Every write replaces the whole file atomically, as `keel.json` is written.
@@ -20,6 +21,7 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::assistant_ask::Question;
 use crate::assistant_queue::{Channel, Message};
 
 pub const REMINDERS: &str = "assistant-reminders.json";
@@ -158,6 +160,9 @@ pub struct Unsent {
     /// The message whose turn was running when Keel closed.
     #[serde(default)]
     pub interrupted: Option<Message>,
+    /// The question asked with `ask_user` that nobody has answered yet.
+    #[serde(default)]
+    pub question: Option<Question>,
 }
 
 /// A message older than this when Keel is back isn't run: the user has moved
@@ -173,6 +178,8 @@ pub struct Restored {
     pub outbox: Vec<String>,
     /// What to tell the user in Keel's window, about what they typed there.
     pub notes: Vec<String>,
+    /// The question still waiting for a tap, if it isn't too old.
+    pub question: Option<Question>,
 }
 
 impl Restored {
@@ -215,6 +222,7 @@ pub fn restore(unsent: Unsent, now: u64) -> Restored {
     let mut restored = Restored {
         outbox: unsent.outbox,
         reminders: unsent.reminders,
+        question: unsent.question.filter(|question| question.is_open(now)),
         ..Restored::default()
     };
     if let Some(cut) = &unsent.interrupted {
@@ -357,6 +365,7 @@ mod tests {
                 reminders: vec!["[Keel] Reminder #1".into()],
                 outbox: vec!["Done, tests pass.".into()],
                 interrupted: Some(message("fix the login bug in keel please", 2 * MINUTE)),
+                question: None,
             },
             now,
         );
@@ -399,6 +408,35 @@ mod tests {
         assert_eq!(restored.notes.len(), 2);
         assert!(restored.notes[0].contains("working on \u{201c}open a PR\u{201d}"));
         assert!(restored.notes[1].contains("\u{201c}old one\u{201d}"));
+    }
+
+    #[test]
+    fn a_question_waiting_for_a_tap_survives_a_restart_while_it_is_fresh() {
+        let now = 10 * REPLAY_MS;
+        let asked = |at: u64| {
+            Question::new(
+                None,
+                "Which branch?".into(),
+                vec!["main".into(), "dev".into()],
+                Channel::Telegram,
+                at,
+            )
+        };
+        let text = serde_json::to_string(&Unsent {
+            question: Some(asked(now - MINUTE)),
+            ..Unsent::default()
+        })
+        .unwrap();
+        let unsent: Unsent = serde_json::from_str(&text).unwrap();
+        assert_eq!(restore(unsent, now).question, Some(asked(now - MINUTE)));
+        let stale = Unsent {
+            question: Some(asked(now - crate::assistant_ask::OPEN_FOR_MS)),
+            ..Unsent::default()
+        };
+        assert_eq!(restore(stale, now).question, None);
+        // A file from before questions has none.
+        let old: Unsent = serde_json::from_str(r#"{"outbox":["hi"]}"#).unwrap();
+        assert!(old.question.is_none());
     }
 
     #[test]

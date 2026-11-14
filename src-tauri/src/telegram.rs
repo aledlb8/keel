@@ -119,6 +119,28 @@ pub struct Message {
     pub media_group: Option<String>,
 }
 
+/// A tap on a button under one of the bot's messages.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Callback {
+    /// Answered with `answer_callback`, or the phone keeps a spinner on the
+    /// button.
+    pub id: String,
+    pub from_id: i64,
+    /// The chat and message the button was on. Telegram leaves the message
+    /// out when it's too old.
+    pub chat_id: Option<i64>,
+    pub message_id: Option<i64>,
+    /// What the button carries.
+    pub data: String,
+}
+
+/// What `get_updates` hands back.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Update {
+    Message(Message),
+    Callback(Callback),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MediaKind {
@@ -305,25 +327,125 @@ impl Bot {
             .to_string())
     }
 
-    /// Text messages after `offset`, waiting up to `timeout` seconds for one.
-    /// Returns the next offset alongside, so updates without text are skipped too.
-    pub fn get_updates(&self, offset: i64, timeout: u64) -> Result<(Vec<Message>, i64), ApiError> {
+    /// Messages and button taps after `offset`, waiting up to `timeout`
+    /// seconds for one. Returns the next offset alongside, so updates that are
+    /// neither are skipped too.
+    pub fn get_updates(&self, offset: i64, timeout: u64) -> Result<(Vec<Update>, i64), ApiError> {
         let result = self.call(
             "getUpdates",
-            json!({ "offset": offset, "timeout": timeout, "allowed_updates": ["message"] }),
+            json!({
+                "offset": offset,
+                "timeout": timeout,
+                "allowed_updates": ["message", "callback_query"],
+            }),
         )?;
         let mut next = offset;
-        let mut messages = Vec::new();
+        let mut updates = Vec::new();
         for update in result.as_array().into_iter().flatten() {
             let Some(id) = update.get("update_id").and_then(Value::as_i64) else {
                 continue;
             };
             next = next.max(id + 1);
             if let Some(message) = parse_message(id, update) {
-                messages.push(message);
+                updates.push(Update::Message(message));
+            } else if let Some(tap) = parse_callback(update) {
+                updates.push(Update::Callback(tap));
             }
         }
-        Ok((messages, next))
+        Ok((updates, next))
+    }
+
+    /// A message with a button per option under it, one to a row so each is
+    /// easy to hit. `buttons` are (label, data). Returns the message's id.
+    pub fn send_choices(
+        &self,
+        chat_id: i64,
+        markdown: &str,
+        buttons: &[(String, String)],
+    ) -> Result<i64, ApiError> {
+        let rows: Vec<Value> = buttons
+            .iter()
+            .map(|(label, data)| json!([{ "text": label, "callback_data": data }]))
+            .collect();
+        let send = |text: &str, html: bool| {
+            let mut body = json!({
+                "chat_id": chat_id,
+                "text": text,
+                "link_preview_options": { "is_disabled": true },
+                "reply_markup": { "inline_keyboard": rows },
+            });
+            if html {
+                body["parse_mode"] = json!("HTML");
+            }
+            self.patiently(|| self.call("sendMessage", body.clone()))
+        };
+        let sent = match send(&markdown_to_html(markdown), true) {
+            // Telegram couldn't parse it: plain text rather than not at all.
+            Err(err) if !err.is_transient() => send(markdown, false),
+            other => other,
+        }?;
+        Ok(sent.get("message_id").and_then(Value::as_i64).unwrap_or(0))
+    }
+
+    /// Answer a tap, so the phone stops showing a spinner on the button;
+    /// `text`, if any, shows briefly at the top of the chat.
+    pub fn answer_callback(&self, id: &str, text: Option<&str>) -> Result<(), ApiError> {
+        let mut body = json!({ "callback_query_id": id });
+        if let Some(text) = text {
+            body["text"] = json!(text);
+        }
+        self.patiently(|| self.call("answerCallbackQuery", body.clone()))
+            .map(|_| ())
+    }
+
+    /// A question answered: its message now says what was chosen, and its
+    /// buttons are gone (an edit without them takes them away).
+    pub fn show_answer(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        question: &str,
+        choice: &str,
+    ) -> Result<(), ApiError> {
+        let edit = |text: String, html: bool| {
+            let mut body = json!({
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": text,
+                "link_preview_options": { "is_disabled": true },
+            });
+            if html {
+                body["parse_mode"] = json!("HTML");
+            }
+            self.patiently(|| self.call("editMessageText", body.clone()))
+        };
+        let html = format!(
+            "{}\n\n<i>You chose:</i> <b>{}</b>",
+            markdown_to_html(question),
+            escape(choice)
+        );
+        match edit(html, true) {
+            Err(err) if !err.is_transient() => {
+                edit(format!("{question}\n\nYou chose: {choice}"), false)
+            }
+            other => other,
+        }
+        .map(|_| ())
+    }
+
+    /// Take the buttons off a message, leaving its text.
+    pub fn drop_buttons(&self, chat_id: i64, message_id: i64) -> Result<(), ApiError> {
+        self.patiently(|| {
+            self.call(
+                "editMessageReplyMarkup",
+                json!({
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "reply_markup": { "inline_keyboard": [] },
+                }),
+            )
+        })
+        .map(|_| ())
     }
 
     /// One message, tried again on a rate limit or a dropped connection.
@@ -533,6 +655,21 @@ fn parse_message(update_id: i64, update: &Value) -> Option<Message> {
             .get("media_group_id")
             .and_then(Value::as_str)
             .map(str::to_owned),
+    })
+}
+
+fn parse_callback(update: &Value) -> Option<Callback> {
+    let query = update.get("callback_query")?;
+    Some(Callback {
+        id: query.get("id")?.as_str()?.to_string(),
+        from_id: query.pointer("/from/id")?.as_i64()?,
+        chat_id: query.pointer("/message/chat/id").and_then(Value::as_i64),
+        message_id: query.pointer("/message/message_id").and_then(Value::as_i64),
+        data: query
+            .get("data")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
     })
 }
 
@@ -1093,6 +1230,81 @@ mod tests {
             ..ApiError::local("Bad Request: chat not found")
         };
         assert_eq!(retry_wait(&refused, 0), None);
+    }
+
+    #[test]
+    fn reads_button_taps() {
+        let update = json!({
+            "update_id": 11,
+            "callback_query": {
+                "id": "cb1",
+                "from": { "id": 42, "first_name": "Ale" },
+                "message": { "message_id": 9, "chat": { "id": 42, "type": "private" }, "text": "Which branch?" },
+                "data": "q:5:1"
+            }
+        });
+        assert!(parse_message(11, &update).is_none());
+        let tap = parse_callback(&update).unwrap();
+        assert_eq!(tap.id, "cb1");
+        assert_eq!(tap.from_id, 42);
+        assert_eq!((tap.chat_id, tap.message_id), (Some(42), Some(9)));
+        assert_eq!(tap.data, "q:5:1");
+        // A message too old for Telegram to include still has who tapped.
+        let bare =
+            json!({ "update_id": 12, "callback_query": { "id": "cb2", "from": { "id": 42 } } });
+        let tap = parse_callback(&bare).unwrap();
+        assert_eq!(
+            (tap.chat_id, tap.message_id, tap.data.as_str()),
+            (None, None, "")
+        );
+    }
+
+    #[test]
+    fn choices_go_out_as_buttons_and_taps_are_answered() {
+        let (bot, server) = stand_in(r#"{"ok":true,"result":{"message_id":31}}"#);
+        let buttons = vec![
+            ("main".to_string(), "q:5:0".to_string()),
+            ("dev".to_string(), "q:5:1".to_string()),
+        ];
+        assert_eq!(
+            bot.send_choices(42, "Which **branch**?", &buttons).unwrap(),
+            31
+        );
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("POST /botTEST/sendMessage "),
+            "{request}"
+        );
+        // One button to a row.
+        assert!(request.contains(r#""inline_keyboard":[[{"#), "{request}");
+        assert_eq!(request.matches("}],[{").count(), 1, "{request}");
+        for part in [
+            r#""callback_data":"q:5:0""#,
+            r#""text":"main""#,
+            r#""callback_data":"q:5:1""#,
+        ] {
+            assert!(request.contains(part), "{request}");
+        }
+        assert!(request.contains("Which <b>branch</b>?"));
+
+        let (bot, server) = stand_in(r#"{"ok":true,"result":true}"#);
+        bot.answer_callback("cb1", Some("That question is closed"))
+            .unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /botTEST/answerCallbackQuery "));
+        assert!(request.contains(r#""callback_query_id":"cb1""#));
+        assert!(request.contains("That question is closed"));
+
+        let (bot, server) = stand_in(r#"{"ok":true,"result":{"message_id":31}}"#);
+        bot.show_answer(42, 31, "Which branch?", "dev <1>").unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /botTEST/editMessageText "));
+        assert!(request.contains(r#""message_id":31"#));
+        assert!(request.contains("You chose:</i> <b>dev &lt;1&gt;</b>"));
+        assert!(
+            !request.contains("reply_markup"),
+            "the edit takes the buttons away"
+        );
     }
 
     #[test]

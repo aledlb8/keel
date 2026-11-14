@@ -533,6 +533,7 @@ fn tool_label(name: &str, input: Option<&Value>) -> String {
         .trim_start_matches("keel_");
     let keel = match bare {
         "tell_user" => Some("messaging you"),
+        "ask_user" => Some("asking you"),
         "list_projects" => Some("looking at Keel"),
         "read_pane" => Some("reading a pane"),
         "read_conversation" => Some("reading a pane's conversation"),

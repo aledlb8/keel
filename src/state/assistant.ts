@@ -89,6 +89,8 @@ interface AssistantState {
   checkVoice: () => Promise<void>;
   stop: () => Promise<void>;
   send: (text: string) => Promise<void>;
+  /** Answer the open `ask_user` question with one of its options. */
+  answer: (question: number, choice: number) => Promise<void>;
 }
 
 export const useAssistant = create<AssistantState>((set) => {
@@ -111,6 +113,7 @@ export const useAssistant = create<AssistantState>((set) => {
       await assistantIpc.stop();
     },
     send: (text) => assistantIpc.send(text),
+    answer: (question, choice) => assistantIpc.answer(question, choice),
   };
 });
 

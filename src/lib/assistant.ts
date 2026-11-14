@@ -39,6 +39,18 @@ export interface AssistantSnapshot {
    * and sends them when Telegram answers again.
    */
   unsent: number;
+  /**
+   * A question the agent asked here with `ask_user`, still waiting for an
+   * answer, whose options show as buttons. `null` once it's answered, closed
+   * by a newer message, or asked on the phone instead.
+   */
+  question: AssistantQuestion | null;
+}
+
+export interface AssistantQuestion {
+  id: number;
+  text: string;
+  options: string[];
 }
 
 export type AssistantLogKind = "in" | "out" | "tool" | "event" | "error";
@@ -106,6 +118,9 @@ export const assistantIpc = {
   stop: () => invoke<boolean>("assistant_stop"),
   /** A message typed in Keel. It is answered in Keel, and needs no phone. */
   send: (text: string) => invoke<void>("assistant_send", { text }),
+  /** Pick option `choice` of question `question`, as a tap on the phone would. */
+  answer: (question: number, choice: number) =>
+    invoke<void>("assistant_answer", { question, choice }),
   /** Whether any Keel window has focus, whenever that changes. */
   focus: (focused: boolean) => invoke<void>("assistant_focus", { focused }),
   toolResult: (callId: string, ok: boolean, text: string) =>

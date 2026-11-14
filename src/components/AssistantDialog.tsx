@@ -51,6 +51,7 @@ import {
   type AssistantConfigure,
   type AssistantForward,
   type AssistantLogEntry,
+  type AssistantQuestion,
   type AssistantSnapshot,
 } from "@/lib/assistant";
 import { dialogFace, phonePaired } from "@/lib/assistantDialog";
@@ -452,7 +453,7 @@ function Transcript({ snapshot, agent }: { snapshot: AssistantSnapshot; agent: A
   useEffect(() => {
     const element = scroller.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [log.length, snapshot.busy]);
+  }, [log.length, snapshot.busy, snapshot.question?.id]);
 
   if (rows.length === 0 && !snapshot.busy) {
     return (
@@ -489,6 +490,7 @@ function Transcript({ snapshot, agent }: { snapshot: AssistantSnapshot; agent: A
           <Message key={row.entry.id} entry={row.entry} />
         ),
       )}
+      {snapshot.question ? <Choices question={snapshot.question} /> : null}
       {snapshot.busy ? (
         <div className="flex items-center gap-2 py-1 text-body text-faint">
           <AgentMark agentId={agent?.id} name={agent?.name} accent={agentAccent(agent?.accent)} size={16} variant="glyph" />
@@ -534,6 +536,42 @@ function Message({ entry }: { entry: AssistantLogEntry }) {
       <span className="px-1 text-micro text-faint opacity-0 transition-opacity group-hover:opacity-100">
         {time(entry.at)}
       </span>
+    </div>
+  );
+}
+
+/**
+ * The options of a question the agent asked here, as buttons under it: one
+ * click answers, as a tap does on the phone. They go once it's answered or a
+ * newer message closes it.
+ */
+function Choices({ question }: { question: AssistantQuestion }) {
+  const [sending, setSending] = useState<number | null>(null);
+  const pick = async (choice: number) => {
+    setSending(choice);
+    try {
+      await useAssistant.getState().answer(question.id, choice);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSending(null);
+    }
+  };
+  return (
+    <div className="flex max-w-[82%] flex-wrap gap-1.5 self-start" role="group" aria-label={question.text}>
+      {question.options.map((option, index) => (
+        <Button
+          key={`${question.id}-${index}`}
+          size="sm"
+          variant="outline"
+          disabled={sending !== null}
+          onClick={() => void pick(index)}
+          className="max-w-full truncate"
+        >
+          {sending === index ? <LoaderCircle className="animate-spin" /> : null}
+          {option}
+        </Button>
+      ))}
     </div>
   );
 }

@@ -2,6 +2,7 @@ mod agent_hooks;
 mod agents;
 mod assistant;
 mod assistant_agents;
+mod assistant_ask;
 mod assistant_conversation;
 mod assistant_mcp;
 mod assistant_media;
@@ -188,6 +189,7 @@ pub fn run() {
             assistant::assistant_stop,
             assistant::assistant_send,
             assistant::assistant_focus,
+            assistant::assistant_answer,
             assistant::assistant_tool_result,
             assistant::assistant_pane_event,
             assistant::assistant_pane_status,

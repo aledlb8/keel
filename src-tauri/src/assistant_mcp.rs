@@ -39,6 +39,7 @@ type LocalSlot = Arc<OnceLock<Local>>;
 pub const LOCAL_TOOLS: &[&str] = &[
     "tell_user",
     "send_file",
+    "ask_user",
     "remind_me",
     "list_reminders",
     "cancel_reminder",
@@ -398,18 +399,33 @@ fn tools() -> Vec<Value> {
     vec![
         tool(
             "tell_user",
-            "Send the user a short message on Telegram right away, without ending your turn. Use it once, at the start of a task that takes work, to confirm in a sentence what you understood and what you're doing now. Not for the final answer.",
+            "Send the user a short message right away, where they're talking to you from, without ending your turn. Use it once, at the start of a task that takes work, to confirm in a sentence what you understood and what you're doing now. Not for the final answer.",
             json!({ "text": { "type": "string", "description": "One short sentence." } }),
             &["text"],
         ),
         tool(
             "send_file",
-            "Send the user a file from this computer on Telegram: a screenshot, a recording, a log, a build, anything up to 50 MB. Pictures (png, jpg, webp) show as photos and mp4 videos play in the chat; everything else arrives as a file. Only send what the user asked for.",
+            "Send the user a file from this computer on Telegram: a screenshot, a recording, a log, a build, anything up to 50 MB. Pictures (png, jpg, webp) show as photos and mp4 videos play in the chat; everything else arrives as a file. When they're talking to you in Keel's window, they're shown where the file is instead. Only send what the user asked for.",
             json!({
                 "path": { "type": "string", "description": "Absolute path, or relative to your folder." },
                 "caption": { "type": "string", "description": "Optional short line saying what it is. Your reply still follows, so don't repeat it there." },
             }),
             &["path"],
+        ),
+        tool(
+            "ask_user",
+            "Ask the user to pick one of a few options, as buttons they tap on Telegram or click in Keel's window. Their choice comes back to you as their next message, quoting the question. After asking, end your turn with exactly NO_REPLY. A newer message from them closes the question.",
+            json!({
+                "question": { "type": "string", "description": "One short question." },
+                "options": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "minItems": 2,
+                    "maxItems": 6,
+                    "description": "2 to 6 short options, each under 60 characters; for an agent's menu, its options as it gives them.",
+                },
+            }),
+            &["question", "options"],
         ),
         tool(
             "remind_me",
@@ -580,6 +596,7 @@ mod tests {
             "send_to_pane",
             "read_conversation",
             "hand_off",
+            "ask_user",
         ]) {
             assert!(names.contains(name), "{name} isn't listed");
         }
