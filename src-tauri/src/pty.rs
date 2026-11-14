@@ -88,8 +88,12 @@ fn lock_output(output: &SharedOutput) -> std::sync::MutexGuard<'_, Output> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+type SharedMaster = Arc<Mutex<Box<dyn MasterPty + Send>>>;
+
 pub struct PtySession {
-    master: Box<dyn MasterPty + Send>,
+    /// Shared so a resize can let go of the session map before it waits on
+    /// this pane; see `pty_resize`.
+    master: SharedMaster,
     writer: PtyWriter,
     child: Box<dyn Child + Send + Sync>,
     alive: Arc<AtomicBool>,
@@ -943,7 +947,7 @@ pub fn pty_spawn(
     }
 
     let session = PtySession {
-        master: pair.master,
+        master: Arc::new(Mutex::new(pair.master)),
         writer: Arc::clone(&writer),
         child,
         alive: Arc::clone(&alive),
@@ -1216,20 +1220,28 @@ pub async fn pty_write(app: AppHandle, id: String, data: String) -> Result<(), S
 pub async fn pty_resize(app: AppHandle, id: String, cols: u16, rows: u16) -> Result<(), String> {
     let (cols, rows) = clamp_pty_dims(cols, rows);
     crate::blocking::run(move || {
-        let manager = app.state::<PtyManager>();
-        let sessions = manager
-            .sessions
-            .lock()
-            .map_err(|_| "pty state is poisoned".to_string())?;
-        let Some(session) = sessions.get(&id) else {
-            // Resizes race with closing panes; a missing pane is not an error.
-            return Ok(());
+        // Out of the map first, and the map let go, before waiting on the
+        // pane: its terminal can be busy for a while (a big burst of output, a
+        // replay), and holding the map meanwhile stalled typing in every pane.
+        let (master, output) = {
+            let manager = app.state::<PtyManager>();
+            let sessions = manager
+                .sessions
+                .lock()
+                .map_err(|_| "pty state is poisoned".to_string())?;
+            let Some(session) = sessions.get(&id) else {
+                // Resizes race with closing panes; a missing pane is not an error.
+                return Ok(());
+            };
+            (Arc::clone(&session.master), Arc::clone(&session.output))
         };
-        // MasterPty is not cloneable, so resize holds the map lock. It is
-        // usually fast; never hold this lock across a write.
-        lock_output(&session.output).vt.resize(cols, rows);
-        session
-            .master
+        // Held across both, so two resizes of one pane cannot interleave and
+        // leave its terminal and its PTY different sizes.
+        let master = master
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        lock_output(&output).vt.resize(cols, rows);
+        master
             .resize(PtySize {
                 rows,
                 cols,
@@ -1325,7 +1337,9 @@ pub async fn pty_paste(app: AppHandle, id: String, text: String) -> Result<Optio
         ));
     }
     crate::blocking::run(move || {
-        let (writer, data) = {
+        // The map is let go before the pane's terminal is asked anything, for
+        // the same reason as in `pty_resize`.
+        let (writer, output) = {
             let manager = app.state::<PtyManager>();
             let sessions = manager
                 .sessions
@@ -1334,9 +1348,9 @@ pub async fn pty_paste(app: AppHandle, id: String, text: String) -> Result<Optio
             let Some(session) = sessions.get(&id) else {
                 return Ok(None);
             };
-            let data = lock_output(&session.output).vt.paste_bytes(&text);
-            (Arc::clone(&session.writer), data)
+            (Arc::clone(&session.writer), Arc::clone(&session.output))
         };
+        let data = lock_output(&output).vt.paste_bytes(&text);
         let mut guard = lock_writer(&writer)?;
         write_pty_bytes(&mut **guard, data.as_bytes())?;
         Ok(Some(data))
