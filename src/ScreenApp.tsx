@@ -44,6 +44,7 @@ import {
   nativeReloadGuard,
   zoomStep,
 } from "@/lib/appShortcuts";
+import { createHeldKeys, listenForShortcuts, swallowKey } from "@/lib/heldKeys";
 import { armPassKey, takePassKey } from "@/lib/passKey";
 import { waitingPanes, workingPanes } from "@/lib/island";
 import {
@@ -407,6 +408,7 @@ function ScreenSwitcher({ screenId, children }: { screenId: string; children: Re
 /** The shortcuts that mean something in a window with one deck in it. */
 function useScreenShortcuts(label: string, screenId: string) {
   useEffect(() => {
+    const held = createHeldKeys();
     const onKeyDown = (event: KeyboardEvent) => {
       const focus = document.activeElement;
       if (focus instanceof HTMLElement && focus.closest("[data-shortcut-recorder]")) return;
@@ -434,7 +436,13 @@ function useScreenShortcuts(label: string, screenId: string) {
         if (zoom !== null) stepTerminalFont(zoom);
         return;
       }
-      if (passing === "pass" || event.repeat) return;
+      if (passing === "pass") return;
+      // Holding a shortcut does not repeat it into the next pane (see `heldKeys`).
+      if (held.continues(event)) {
+        swallowKey(event);
+        return;
+      }
+      if (event.repeat) return;
       const state = useKeel.getState();
       if (state.launcher || document.querySelector("[role='dialog']")) return;
 
@@ -586,7 +594,6 @@ function useScreenShortcuts(label: string, screenId: string) {
           return;
       }
     };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return listenForShortcuts(onKeyDown, held);
   }, [label, screenId]);
 }

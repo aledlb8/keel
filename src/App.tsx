@@ -71,6 +71,7 @@ import { pickProjectFolder, statePath } from "@/lib/backend";
 import { startCloseGuard } from "@/lib/closeGuard";
 import { cycleEditorTab } from "@/lib/editorTabs";
 import { inFrontOf } from "@/lib/inFront";
+import { createHeldKeys, listenForShortcuts, swallowKey } from "@/lib/heldKeys";
 import { onHostLost } from "@/lib/invoke";
 import { lookingAt } from "@/lib/island";
 import {
@@ -326,6 +327,7 @@ export default function App() {
    * never receives a keystroke that was meant for the window manager.
    */
   useEffect(() => {
+    const held = createHeldKeys();
     const onKeyDown = (event: KeyboardEvent) => {
       // The shortcuts editor is listening for a new chord. Whatever you press
       // is the thing being recorded, not something for the app to do.
@@ -364,7 +366,15 @@ export default function App() {
         return;
       }
 
-      if (passing === "pass" || event.repeat) return;
+      if (passing === "pass") return;
+      // A shortcut acts once per press. Holding its chord must not repeat it
+      // into whichever pane has the keyboard now (see `heldKeys`); any other
+      // key's repeats go on to the terminal.
+      if (held.continues(event)) {
+        swallowKey(event);
+        return;
+      }
+      if (event.repeat) return;
 
       const keel = useKeel.getState();
       const modalOpen = isAppModalOpen({
@@ -685,8 +695,7 @@ export default function App() {
       }
     };
 
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return listenForShortcuts(onKeyDown, held);
   }, []);
 
   const screens = useKeel((state) => state.screens);
