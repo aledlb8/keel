@@ -467,14 +467,31 @@ pub struct Checkpoint {
     pub reason: Option<String>,
 }
 
+/// Which edge of a turn a checkpoint is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// Panes starting in one repository within a second share a snapshot,
+    /// and a start that finds an older one still running goes without.
+    Start,
+    /// Only a snapshot begun after the turn ended will do: an older one could
+    /// miss its last edits. One still running is waited for (within the
+    /// deadline), and every end asked for meanwhile shares the next.
+    End,
+}
+
 /// A checkpoint of the work tree `folder` is in, at a turn's start or end.
 /// Never an error: whatever stops it, the turn goes without one.
 #[tauri::command]
-pub async fn checkpoint_take(folder: String) -> Result<Checkpoint, String> {
-    crate::blocking::run(move || Ok(take_checkpoint(&folder))).await
+pub async fn checkpoint_take(folder: String, end: Option<bool>) -> Result<Checkpoint, String> {
+    let edge = if end.unwrap_or(false) {
+        Edge::End
+    } else {
+        Edge::Start
+    };
+    crate::blocking::run(move || Ok(take_checkpoint(&folder, edge))).await
 }
 
-fn take_checkpoint(folder: &str) -> Checkpoint {
+fn take_checkpoint(folder: &str, edge: Edge) -> Checkpoint {
     let missing = |repo: Option<String>, reason: String| Checkpoint {
         repo,
         reason: Some(plain(reason)),
@@ -492,7 +509,11 @@ fn take_checkpoint(folder: &str) -> Checkpoint {
     if let Some(op) = repo_operation(&repo.git_dir) {
         return missing(Some(repo.top), format!("a {op} was in progress"));
     }
-    match take(&repo, SHARE_WINDOW, Busy::Skip, deadline) {
+    let taken = match edge {
+        Edge::Start => take(&repo, SHARE_WINDOW, Busy::Skip, deadline),
+        Edge::End => take(&repo, Duration::ZERO, Busy::Wait, deadline),
+    };
+    match taken {
         Ok(snapshot) => Checkpoint {
             repo: Some(repo.top),
             commit: Some(snapshot.commit),
@@ -910,7 +931,7 @@ mod tests {
         fn checkpoint(&self) -> Checkpoint {
             // Each one fresh, not shared with the one a moment ago.
             forget(&self.0);
-            take_checkpoint(&self.root())
+            take_checkpoint(&self.root(), Edge::Start)
         }
     }
 
@@ -1180,11 +1201,11 @@ mod tests {
         crate::roots::register(&app).unwrap();
         let app_root = app.to_string_lossy().into_owned();
         forget(&app);
-        let start = take_checkpoint(&app_root).commit.unwrap();
+        let start = take_checkpoint(&app_root, Edge::Start).commit.unwrap();
         repo.write("app/main.txt", "main, edited\n");
         repo.write("other/side.txt", "side, edited\n");
         forget(&app);
-        let end = take_checkpoint(&app_root).commit.unwrap();
+        let end = take_checkpoint(&app_root, Edge::End).commit.unwrap();
 
         let files = turn_files(app_root.clone(), start.clone(), Some(end.clone())).unwrap();
         assert_eq!(
@@ -1308,10 +1329,45 @@ mod tests {
     }
 
     #[test]
+    fn a_start_shares_a_snapshot_from_the_last_second_and_an_end_never_does() {
+        let repo = Scratch::repo("edges");
+        repo.write("a.txt", "one\n");
+        repo.commit_all("first");
+        let located = locate(&repo.0, Instant::now() + SNAPSHOT_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        // A snapshot that began just now, for another pane's turn...
+        let first = "a".repeat(40);
+        lock_repos(gates()).insert(
+            repo_key(&located.top),
+            Gate {
+                running: None,
+                last: Some(Finished {
+                    started: Instant::now(),
+                    id: 0,
+                    snapshot: Some(Snapshot {
+                        commit: first.clone(),
+                        tree: "b".repeat(40),
+                        head: None,
+                    }),
+                }),
+                next: 1,
+            },
+        );
+        // ...and this turn's last edit, a moment after it began.
+        repo.write("a.txt", "two\n");
+        let started = take_checkpoint(&repo.root(), Edge::Start).commit.unwrap();
+        assert_eq!(started, first, "panes starting together share one snapshot");
+        let ended = take_checkpoint(&repo.root(), Edge::End).commit.unwrap();
+        assert_ne!(ended, first);
+        assert_eq!(repo.git(&["show", &format!("{ended}:a.txt")]), "two\n");
+    }
+
+    #[test]
     fn no_repository_and_a_bare_one_get_no_checkpoint() {
         let plain_dir = Scratch::new("no-repo");
         crate::roots::register(&plain_dir.0).unwrap();
-        let checkpoint = take_checkpoint(&plain_dir.root());
+        let checkpoint = take_checkpoint(&plain_dir.root(), Edge::Start);
         assert_eq!(checkpoint.commit, None);
         assert_eq!(checkpoint.repo, None);
         assert!(checkpoint.reason.is_some());
@@ -1319,11 +1375,11 @@ mod tests {
         let bare = Scratch::new("bare");
         bare.git(&["init", "--quiet", "--bare"]);
         crate::roots::register(&bare.0).unwrap();
-        assert_eq!(take_checkpoint(&bare.root()).commit, None);
+        assert_eq!(take_checkpoint(&bare.root(), Edge::Start).commit, None);
 
         // A folder no project holds is not looked at at all.
         let stray = Scratch::new("stray");
-        let refused = take_checkpoint(&stray.root());
+        let refused = take_checkpoint(&stray.root(), Edge::Start);
         assert_eq!(refused.commit, None);
         assert!(refused.reason.unwrap().contains("outside"));
     }
