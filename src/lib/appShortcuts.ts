@@ -36,6 +36,7 @@ export const WINDOW_MANAGEMENT_ACTIONS = new Set<string>([
   "movePane",
   "newDeck",
   "jumpDeck",
+  "jumpProject",
   "nextPane",
   "prevPane",
   "focusDirection",

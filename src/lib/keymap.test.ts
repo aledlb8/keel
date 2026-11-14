@@ -10,6 +10,7 @@ import {
   isCustomized,
   isEditableTarget,
   matchShortcut,
+  projectShortcutKeys,
   readKeybindingOverrides,
   recordBinding,
   resolveBindings,
@@ -141,6 +142,16 @@ describe("matchShortcut", () => {
       index: 8,
     });
     assert.equal(matchShortcut(chord("Digit0", { ctrlKey: true })), null);
+  });
+
+  it("maps Alt+1…9 to the projects down the sidebar", () => {
+    assert.deepEqual(matchShortcut(chord("Digit2", { altKey: true })), {
+      action: "jumpProject",
+      index: 1,
+    });
+    assert.equal(projectShortcutKeys(0), "Alt+1");
+    assert.equal(projectShortcutKeys(9), "");
+    assert.equal(matchShortcut(chord("Digit2", { altKey: true, ctrlKey: true })), null);
   });
 
   it("maps Ctrl+Shift+arrows to pane moves", () => {

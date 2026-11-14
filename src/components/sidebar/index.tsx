@@ -55,6 +55,22 @@ import { SortProvider } from "./dnd";
 
 const SCOPE_KEY = "keel.scope";
 
+/**
+ * The projects the dock lists, top to bottom, under the scope it is showing —
+ * what Alt+1…9 count through. The scope is read back from where the dock keeps
+ * it, so the numbers follow whatever slice is on screen.
+ */
+export function scopedProjectIds(): string[] {
+  const { projects, workspaces, sidebar } = useKeel.getState();
+  let scope: Scope = ALL_SCOPE;
+  try {
+    scope = parseScope(localStorage.getItem(SCOPE_KEY), workspaces);
+  } catch {
+    // Storage unavailable: count through every project.
+  }
+  return projectsInScope(projects, workspaces, sidebar, scope).map((entry) => entry.project.id);
+}
+
 export interface SidebarProps {
   activeProjectId: string | null;
   /** Folded down to the rail. */

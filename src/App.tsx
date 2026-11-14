@@ -44,7 +44,7 @@ import {
 import { RestoreChrome } from "@/components/RestoreChrome";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { Inspector } from "@/components/inspector/Inspector";
-import { Sidebar } from "@/components/sidebar";
+import { scopedProjectIds, Sidebar } from "@/components/sidebar";
 import { StatusBar } from "@/components/StatusBar";
 import { TitleTips } from "@/components/TitleTips";
 import { Titlebar, type TitlebarActions } from "@/components/Titlebar";
@@ -91,6 +91,7 @@ import {
   goBack,
   goForward,
   goToDeck,
+  goToProject,
   jumpToNextWaiting,
   reopenClosed,
   startRecencyTracking,
@@ -489,6 +490,16 @@ export default function App() {
             setOverview(false);
             focusTerminal(paneId);
           }
+          return;
+        }
+        case "jumpProject": {
+          claim();
+          const projectId = scopedProjectIds()[matched.index];
+          if (!projectId) return;
+          goToProject(projectId);
+          setOverview(false);
+          const after = useKeel.getState();
+          focusTerminal(lookingAt(after.projects, after.activeProjectId));
           return;
         }
         default:

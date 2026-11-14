@@ -43,6 +43,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { louder } from "@/lib/paneStatus";
+import { projectShortcutKeys } from "@/lib/keymap";
 import { agentAccent } from "@/lib/tokens";
 import { listPanes } from "@/lib/tree";
 import { turnTitle } from "@/lib/turnClock";
@@ -151,7 +152,7 @@ export function ProjectList({
 
   return (
     <>
-      {entries.map((entry) => {
+      {entries.map((entry, index) => {
         const heading =
           showGroups && entry.groupId !== lastGroup ? (
             <GroupHeading
@@ -169,6 +170,8 @@ export function ProjectList({
               project={entry.project}
               panes={entry.panes}
               filtering={filtering}
+              // Unfiltered, the list is the order Alt+1…9 counts.
+              keys={filtering ? "" : projectShortcutKeys(index)}
               {...rest}
             />
           </div>
@@ -238,6 +241,7 @@ function ProjectSection({
   project,
   panes,
   filtering,
+  keys,
   agents,
   accounts,
   status,
@@ -248,6 +252,8 @@ function ProjectSection({
   /** Filter hits, flattened out of their decks, or null for the whole tree. */
   panes: string[] | null;
   filtering: boolean;
+  /** The chord that jumps here, like "Alt+2", or "". */
+  keys: string;
 }) {
   const selected = project.id === activeProjectId;
   const total = terminalsIn(project);
@@ -280,7 +286,7 @@ function ProjectSection({
         selected={leaf?.kind === "project"}
         inside={selected && leaf?.kind !== "project"}
         depth={0}
-        title={project.path}
+        title={keys ? `${project.path} (${keys})` : project.path}
         sortable={sortable}
         onActivate={() => {
           goToProject(project.id);

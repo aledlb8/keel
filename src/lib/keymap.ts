@@ -42,6 +42,7 @@ export type ShortcutId =
   | "prevPane"
   | "focusDirection"
   | "jumpDeck"
+  | "jumpProject"
   | "addTerminals"
   | "closePane"
   | "paneMenu"
@@ -187,6 +188,15 @@ export const SHORTCUTS: Shortcut[] = [
     group: "Jump",
     family: "digits",
     defaults: bind("Digit1", { ctrl: true }),
+  },
+  {
+    // Alt, not Ctrl+Alt: Ctrl+Alt+digit is AltGr on Spanish and other layouts,
+    // and types a character.
+    id: "jumpProject",
+    label: "Jump to a project in the sidebar",
+    group: "Jump",
+    family: "digits",
+    defaults: bind("Digit1", { alt: true }),
   },
   {
     id: "addTerminals",
@@ -568,7 +578,16 @@ export function withShortcut(label: string, id: ShortcutId): string {
 
 /** The chord for one particular deck, like "Ctrl+3", or "" when there is none. */
 export function deckShortcutKeys(index: number): string {
-  const binding = active.jumpDeck;
+  return digitKeys("jumpDeck", index);
+}
+
+/** The chord for the project `index` places down the sidebar, like "Alt+2". */
+export function projectShortcutKeys(index: number): string {
+  return digitKeys("jumpProject", index);
+}
+
+function digitKeys(id: "jumpDeck" | "jumpProject", index: number): string {
+  const binding = active[id];
   if (!binding || !Number.isInteger(index) || index < 0 || index > 8) return "";
   return formatBinding({ ...binding, code: `Digit${index + 1}` });
 }
@@ -586,6 +605,7 @@ export type ShortcutMatch =
   | { action: "prevPane" }
   | { action: "focusDirection"; direction: MoveDirection }
   | { action: "jumpDeck"; index: number }
+  | { action: "jumpProject"; index: number }
   | { action: "addTerminals" }
   | { action: "closePane" }
   | { action: "reopenClosed" }
@@ -646,8 +666,8 @@ export function matchShortcut(
   for (const shortcut of SHORTCUTS) {
     if (shortcut.id === "rename" || shortcut.id === "paneMenu") continue;
     if (!matchesBinding(event, bindings[shortcut.id], shortcut.family)) continue;
-    if (shortcut.id === "jumpDeck") {
-      return { action: "jumpDeck", index: deckIndexOf(event.code) ?? 0 };
+    if (shortcut.family === "digits") {
+      return { action: shortcut.id, index: deckIndexOf(event.code) ?? 0 } as ShortcutMatch;
     }
     if (shortcut.family === "arrows") {
       const direction = MOVES[event.code];
