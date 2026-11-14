@@ -399,7 +399,8 @@ const CARDS: { title: string; body: ReactNode; visual: ReactNode }[] = [
         Keel checkpoints the files when every agent turn starts and ends, in
         every CLI, without touching your branches, stash or history. Open a turn
         under Agent turns to see each file as a diff. Rewind it and its files go
-        back, new ones to the Recycle Bin, with Undo for ten seconds.
+        back, new ones to the Recycle Bin, with Undo for ten seconds; a turn
+        whose end has no checkpoint goes back one file at a time.
       </>
     ),
     visual: <TurnsVisual />,
@@ -412,7 +413,8 @@ const CARDS: { title: string; body: ReactNode; visual: ReactNode }[] = [
         gets <code className="font-mono text-[13.5px] text-ink/85">src/lib/tree.ts:120-126</code>,
         your note and, if you like, the text. A busy one gets it when its turn
         ends: Ctrl+Shift+L queues any follow-up that way, held if the turn
-        fails, and Ctrl+Shift+M sends one prompt to several agents.
+        fails or while you are typing in its prompt, and Ctrl+Shift+M sends
+        one prompt to several agents.
       </>
     ),
     visual: <SteerVisual />,

@@ -54,10 +54,11 @@ const SHORTCUTS: { action: string; combos: Combo[] }[] = [
   { action: "Find in files", combos: [{ keys: ["Ctrl", "Shift", "F"], match: (e) => ctrlShift(e, "f") }] },
   { action: "Open preferences", combos: [{ keys: ["Ctrl", ","], match: (e) => mod(e) && e.key === "," }] },
   {
+    // By the character typed, on any layout, as the app reads them.
     action: "Terminal text larger, smaller",
     combos: [
-      { keys: ["Ctrl", "+"], match: (e) => mod(e) && (e.key === "=" || e.key === "+") },
-      { keys: ["Ctrl", "−"], match: (e) => mod(e) && e.key === "-" },
+      { keys: ["Ctrl", "+"], match: (e) => mod(e) && !e.altKey && (e.key === "=" || e.key === "+") },
+      { keys: ["Ctrl", "−"], match: (e) => mod(e) && !e.altKey && (e.key === "-" || e.key === "_") },
     ],
   },
 ];

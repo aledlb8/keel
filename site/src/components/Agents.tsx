@@ -27,7 +27,7 @@ const STATES: { status: PaneStatus; name: string; body: string; tone?: Tone; spa
   {
     status: "failed",
     name: "Failed",
-    body: "Its turn stopped on an error, a usage limit say, and the CLI reported it. Red until you go back.",
+    body: "Its turn stopped on an error, a usage limit say. Claude Code and opencode report it, Grok off Windows. Red until you go back.",
     tone: "failed",
     span: "md:col-span-2 lg:col-span-1",
   },

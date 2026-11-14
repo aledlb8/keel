@@ -38,7 +38,7 @@ const POINTS: { icon: ReactNode; title: string; body: string }[] = [
   {
     icon: <MousePointerClick size={16} />,
     title: "One tap to answer",
-    body: "When an agent in Keel stops on a menu, the question comes to your phone as buttons. Tap one and it is picked in that pane.",
+    body: "When an agent in Keel stops on a menu, the question comes to your phone as buttons. Tap one and it is picked in that pane; answer it in Keel first and the buttons go.",
   },
   {
     icon: <MessagesSquare size={16} />,
