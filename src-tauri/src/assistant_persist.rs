@@ -20,7 +20,7 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::assistant_queue::Message;
+use crate::assistant_queue::{Channel, Message};
 
 pub const REMINDERS: &str = "assistant-reminders.json";
 pub const PANES: &str = "assistant-panes.json";
@@ -171,6 +171,18 @@ pub struct Restored {
     pub reminders: Vec<String>,
     /// What to tell the phone, including what couldn't be sent before.
     pub outbox: Vec<String>,
+    /// What to tell the user in Keel's window, about what they typed there.
+    pub notes: Vec<String>,
+}
+
+impl Restored {
+    /// Said where the message it is about came from.
+    fn tell(&mut self, channel: Channel, text: String) {
+        match channel {
+            Channel::Telegram => self.outbox.push(text),
+            Channel::Keel => self.notes.push(text),
+        }
+    }
 }
 
 /// A message, as a reminder of what it was: its first words, or what it
@@ -197,21 +209,33 @@ fn preview(message: &Message) -> String {
 }
 
 /// Pick up what was left at `now`: recent messages run, old ones and the turn
-/// that was cut off are mentioned to the user once, and unsent replies go out.
+/// that was cut off are mentioned to the user once, where they said them, and
+/// unsent replies go out.
 pub fn restore(unsent: Unsent, now: u64) -> Restored {
-    let mut outbox = unsent.outbox;
+    let mut restored = Restored {
+        outbox: unsent.outbox,
+        reminders: unsent.reminders,
+        ..Restored::default()
+    };
     if let Some(cut) = &unsent.interrupted {
-        outbox.push(format!(
-            "Keel closed while I was working on {}. Ask again if it still needs doing.",
-            preview(cut)
-        ));
+        restored.tell(
+            cut.channel,
+            format!(
+                "Keel closed while I was working on {}. Ask again if it still needs doing.",
+                preview(cut)
+            ),
+        );
     }
     let (messages, old): (Vec<Message>, Vec<Message>) = unsent
         .messages
         .into_iter()
         .partition(|message| now.saturating_sub(message.at) <= REPLAY_MS);
-    if let Some(first) = old.first() {
-        outbox.push(if old.len() == 1 {
+    for channel in [Channel::Telegram, Channel::Keel] {
+        let old: Vec<&Message> = old.iter().filter(|m| m.channel == channel).collect();
+        let Some(first) = old.first() else {
+            continue;
+        };
+        let text = if old.len() == 1 {
             format!(
                 "Keel was closed for a while, so I didn't pick up {}. Send it again if it still matters.",
                 preview(first)
@@ -222,13 +246,11 @@ pub fn restore(unsent: Unsent, now: u64) -> Restored {
                 old.len(),
                 preview(first)
             )
-        });
+        };
+        restored.tell(channel, text);
     }
-    Restored {
-        messages,
-        reminders: unsent.reminders,
-        outbox,
-    }
+    restored.messages = messages;
+    restored
 }
 
 // ---------------------------------------------------------------- the log
@@ -346,6 +368,37 @@ mod tests {
         assert!(restored.outbox[1].contains("\u{201c}fix the login bug in keel please\u{201d}"));
         assert!(restored.outbox[2]
             .contains("2 of your messages, starting with \u{201c}commit and push\u{201d}"));
+        assert!(restored.notes.is_empty());
+    }
+
+    #[test]
+    fn what_was_typed_in_keel_is_mentioned_in_keel() {
+        let now = 10 * REPLAY_MS;
+        let typed = |text: &str, age: u64| {
+            Message::new(text.into(), Vec::new(), None, now - age).via(Channel::Keel)
+        };
+        let restored = restore(
+            Unsent {
+                messages: vec![
+                    typed("old one", 2 * REPLAY_MS),
+                    Message::new(
+                        "from the phone".into(),
+                        Vec::new(),
+                        None,
+                        now - 3 * REPLAY_MS,
+                    ),
+                ],
+                interrupted: Some(typed("open a PR", MINUTE)),
+                ..Unsent::default()
+            },
+            now,
+        );
+        assert!(restored.messages.is_empty());
+        assert_eq!(restored.outbox.len(), 1);
+        assert!(restored.outbox[0].contains("\u{201c}from the phone\u{201d}"));
+        assert_eq!(restored.notes.len(), 2);
+        assert!(restored.notes[0].contains("working on \u{201c}open a PR\u{201d}"));
+        assert!(restored.notes[1].contains("\u{201c}old one\u{201d}"));
     }
 
     #[test]

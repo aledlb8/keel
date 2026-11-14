@@ -82,6 +82,19 @@ impl PaneEvent {
     }
 }
 
+/// Where the user spoke from, and so where the answer goes: a message typed
+/// in Keel is answered in Keel, one from the phone on the phone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Channel {
+    /// Telegram. What a message saved before channels existed came from, as
+    /// far as where its answer goes: every answer went to the phone then.
+    #[default]
+    Telegram,
+    /// Keel's own window, the Telegram dialog's composer.
+    Keel,
+}
+
 /// What the user said and sent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,19 +108,27 @@ pub struct Message {
     /// Unix milliseconds when it arrived, so a restart can tell its age.
     #[serde(default)]
     pub at: u64,
+    #[serde(default)]
+    pub channel: Channel,
     #[serde(skip, default = "Instant::now")]
     pub received: Instant,
 }
 
 impl Message {
+    /// A message from the phone; `via` says otherwise.
     pub fn new(text: String, media: Vec<Media>, group: Option<String>, at: u64) -> Self {
         Self {
             text,
             media,
             group,
             at,
+            channel: Channel::Telegram,
             received: Instant::now(),
         }
+    }
+
+    pub fn via(self, channel: Channel) -> Self {
+        Self { channel, ..self }
     }
 }
 
@@ -388,11 +409,16 @@ mod tests {
 
     #[test]
     fn messages_round_trip_without_their_clock() {
-        let message = Message::new("commit it".into(), Vec::new(), None, 1_700_000_000_000);
+        let message = Message::new("commit it".into(), Vec::new(), None, 1_700_000_000_000)
+            .via(Channel::Keel);
         let text = serde_json::to_string(&message).unwrap();
         assert!(!text.contains("received"));
         let back: Message = serde_json::from_str(&text).unwrap();
         assert_eq!(back.text, "commit it");
         assert_eq!(back.at, 1_700_000_000_000);
+        assert_eq!(back.channel, Channel::Keel);
+        // Saved before channels: every answer went to the phone then.
+        let old: Message = serde_json::from_str(r#"{"text":"run the tests","at":5}"#).unwrap();
+        assert_eq!(old.channel, Channel::Telegram);
     }
 }

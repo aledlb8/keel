@@ -432,17 +432,24 @@ function inOrder(paneId: string, task: () => Promise<void>) {
   });
 }
 
-/** Pass pane edges to Rust. Restores replay old screens, so they are skipped. */
+/**
+ * Pass pane edges to Rust. Restores replay old screens, so they are skipped.
+ * The panes the agent is following report with or without a phone; the
+ * user's own only go to be texted, so only once a phone is paired.
+ */
 function watchPanes(): () => void {
   return useKeel.subscribe((state, previous) => {
     if (state.status === previous.status && state.exited === previous.exited) return;
-    if (state.restoreStatus === "restoring" || !useAssistant.getState().snapshot?.owner) return;
+    const snapshot = useAssistant.getState().snapshot;
+    if (state.restoreStatus === "restoring" || !snapshot) return;
+    const phone = Boolean(snapshot.tokenSet && snapshot.owner);
     const { delegated, handed } = useAssistant.getState();
     for (const change of paneChanges(previous, state, new Set([...delegated, ...handed]))) {
       const found = locate(change.paneId);
       if (!found || found.pane.editor || found.pane.agentId === null) continue;
       if (change.kind !== "exited" && !found.pane.resumeAgent) continue;
       const whose = whoseIs(change.paneId);
+      if (whose === "user" && !phone) continue;
       // A handed pane owes one outcome. A question on the way isn't it.
       if (whose === "handed" && change.kind !== "waiting") mark("handed", change.paneId, false);
       const event = {
@@ -472,6 +479,33 @@ function watchPanes(): () => void {
   });
 }
 
+/**
+ * Tell Rust whenever any Keel window gains or loses focus. A report Keel
+ * raises itself goes to Keel's window while the user is here, and to the
+ * phone once Keel has been in the background a while; Rust keeps the clock.
+ */
+function watchFocus(): () => void {
+  let last: boolean | null = null;
+  const sync = () => {
+    const focused = keelFocused();
+    if (focused === last) return;
+    last = focused;
+    void assistantIpc.focus(focused).catch(() => {});
+  };
+  sync();
+  window.addEventListener("focus", sync);
+  window.addEventListener("blur", sync);
+  // A deck in a window of its own reports its focus through the store.
+  const stop = useKeel.subscribe((state, previous) => {
+    if (state.windowFocus !== previous.windowFocus) sync();
+  });
+  return () => {
+    window.removeEventListener("focus", sync);
+    window.removeEventListener("blur", sync);
+    stop();
+  };
+}
+
 /** Load state, follow Rust's events, and start answering tool calls. */
 export function startAssistant(): () => void {
   let alive = true;
@@ -495,11 +529,13 @@ export function startAssistant(): () => void {
     })
     .catch(() => {});
   const stopPanes = watchPanes();
+  const stopFocus = watchFocus();
   const stopRestore = restorePaneSets(() => alive);
 
   return () => {
     alive = false;
     stopPanes();
+    stopFocus();
     stopRestore();
     for (const stop of stops) stop();
   };

@@ -1,11 +1,12 @@
 /**
- * Telegram: one agent you can message from your phone.
+ * Telegram: one agent you can talk to here, and message from your phone.
  *
- * Two faces. Until a phone is paired it is a short setup — make a bot, then
- * scan a code with the phone — and nothing else competes with that. Once
- * paired it becomes the conversation itself, with the few settings that shape
- * it in a rail beside it: which agent answers, what languages you speak, when
- * Keel should text you, and the connection.
+ * Two faces. The usual one is the conversation itself, with the few settings
+ * that shape it in a rail beside it: which agent answers, and, once a phone
+ * is paired, what languages you speak, when Keel should text you, and the
+ * connection. It works without a phone; a message typed here is answered
+ * here. The other face is the short setup — make a bot, then scan a code with
+ * the phone — opened from the rail, where nothing else competes with it.
  *
  * Colour follows the app's rule: the agent's own accent marks who is talking,
  * status colours say what is happening, and the rest is graphite.
@@ -52,6 +53,7 @@ import {
   type AssistantLogEntry,
   type AssistantSnapshot,
 } from "@/lib/assistant";
+import { dialogFace, phonePaired } from "@/lib/assistantDialog";
 import { agentAccent } from "@/lib/tokens";
 import type { Agent } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -73,16 +75,23 @@ export function assistantView(snapshot: AssistantSnapshot | null): {
   color: string;
   headline: string;
 } {
+  // Without a bot it still works in Keel's window, and says so while it does.
   const tone: Tone =
-    !snapshot || !snapshot.tokenSet || !snapshot.enabled
+    !snapshot || !snapshot.enabled
       ? "idle"
-      : snapshot.phase === "error"
-        ? "error"
-        : snapshot.busy || snapshot.phase !== "online" || !snapshot.owner
+      : !snapshot.tokenSet
+        ? snapshot.busy
           ? "connecting"
-          : "connected";
+          : "idle"
+        : snapshot.phase === "error"
+          ? "error"
+          : snapshot.busy || snapshot.phase !== "online" || !snapshot.owner
+            ? "connecting"
+            : "connected";
   const headline = !snapshot?.tokenSet
-    ? "Not set up"
+    ? snapshot?.busy && snapshot.enabled
+      ? "Working"
+      : "Not set up"
     : !snapshot.enabled
       ? "Paused"
       : snapshot.phase === "error"
@@ -106,7 +115,12 @@ const configure = (change: AssistantConfigure) =>
 export function AssistantDialog() {
   const open = useAssistant((state) => state.dialogOpen);
   const snapshot = useAssistant((state) => state.snapshot);
-  const paired = Boolean(snapshot?.tokenSet && snapshot.owner);
+  // What the user picked while the dialog is open; each opening starts fresh.
+  const [setup, setSetup] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!open) setSetup(null);
+  }, [open]);
+  const face = dialogFace(snapshot, setup);
 
   return (
     <Dialog
@@ -122,7 +136,7 @@ export function AssistantDialog() {
         onOpenAutoFocus={(event) => event.preventDefault()}
         className={cn(
           "gap-0 overflow-hidden p-0",
-          paired
+          face === "chat"
             ? "h-[min(640px,86vh)] max-w-[900px] sm:max-w-[900px]"
             : "max-w-[480px] sm:max-w-[480px]",
         )}
@@ -133,10 +147,10 @@ export function AssistantDialog() {
             Loading…
             <DialogTitle className="sr-only">Telegram</DialogTitle>
           </div>
-        ) : paired ? (
-          <Paired snapshot={snapshot} />
+        ) : face === "chat" ? (
+          <Chat snapshot={snapshot} onSetUp={() => setSetup(true)} />
         ) : (
-          <Setup snapshot={snapshot} />
+          <Setup snapshot={snapshot} onBack={() => setSetup(false)} />
         )}
       </DialogContent>
     </Dialog>
@@ -158,7 +172,7 @@ function CloseButton({ className }: { className?: string }) {
 
 /* ------------------------------------------------------------------ setup */
 
-function Setup({ snapshot }: { snapshot: AssistantSnapshot }) {
+function Setup({ snapshot, onBack }: { snapshot: AssistantSnapshot; onBack: () => void }) {
   const step = snapshot.tokenSet ? 2 : 1;
   return (
     <div className="flex flex-col">
@@ -171,8 +185,8 @@ function Setup({ snapshot }: { snapshot: AssistantSnapshot }) {
           Message Keel from your phone
         </DialogTitle>
         <DialogDescription className="mt-1.5 max-w-[24rem] text-row leading-relaxed text-faint">
-          Pair a Telegram bot and one of your agents answers it. It can see
-          what&apos;s open here, work in your projects, and start other agents.
+          Pair a Telegram bot and the agent you talk to here answers it too. It
+          can see what&apos;s open here, work in your projects, and start other agents.
         </DialogDescription>
       </header>
 
@@ -190,6 +204,12 @@ function Setup({ snapshot }: { snapshot: AssistantSnapshot }) {
           {snapshot.error}
         </p>
       ) : null}
+
+      <div className="border-t border-line px-7 py-3">
+        <button type="button" onClick={onBack} className="text-small text-faint hover:text-foreground">
+          Back to the chat
+        </button>
+      </div>
     </div>
   );
 }
@@ -367,10 +387,11 @@ function useMainAgent(snapshot: AssistantSnapshot) {
   return { agents, agent };
 }
 
-function Paired({ snapshot }: { snapshot: AssistantSnapshot }) {
+function Chat({ snapshot, onSetUp }: { snapshot: AssistantSnapshot; onSetUp: () => void }) {
   const { agent } = useMainAgent(snapshot);
   const { tone, color, headline } = assistantView(snapshot);
   const name = agent?.name ?? "No agent";
+  const phone = phonePaired(snapshot);
 
   return (
     <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_288px]">
@@ -380,21 +401,23 @@ function Paired({ snapshot }: { snapshot: AssistantSnapshot }) {
           <div className="min-w-0 flex-1">
             <DialogTitle className="truncate text-title font-semibold tracking-[-0.01em]">{name}</DialogTitle>
             <DialogDescription className="truncate text-small text-faint">
-              Answering @{snapshot.bot} on Telegram
+              {phone ? `Answering here and @${snapshot.bot} on Telegram` : "Answering here in Keel"}
             </DialogDescription>
           </div>
-          <span
-            className="flex shrink-0 items-center gap-2 rounded-full py-1 pl-2 pr-2.5 text-small font-medium text-dim shadow-[inset_0_0_0_1px_var(--keel-line)]"
-            title={snapshot.phase === "error" ? (snapshot.error ?? undefined) : undefined}
-          >
-            <StatusLight tone={tone} color={color} size={7} />
-            {headline}
-          </span>
+          {phone || snapshot.busy || !snapshot.enabled ? (
+            <span
+              className="flex shrink-0 items-center gap-2 rounded-full py-1 pl-2 pr-2.5 text-small font-medium text-dim shadow-[inset_0_0_0_1px_var(--keel-line)]"
+              title={snapshot.phase === "error" ? (snapshot.error ?? undefined) : undefined}
+            >
+              <StatusLight tone={tone} color={color} size={7} />
+              {headline}
+            </span>
+          ) : null}
         </header>
         <Transcript snapshot={snapshot} agent={agent} />
         <Composer snapshot={snapshot} name={name} />
       </section>
-      <Rail snapshot={snapshot} />
+      <Rail snapshot={snapshot} onSetUp={onSetUp} />
     </div>
   );
 }
@@ -434,11 +457,23 @@ function Transcript({ snapshot, agent }: { snapshot: AssistantSnapshot; agent: A
   if (rows.length === 0 && !snapshot.busy) {
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-10 text-center">
-        <p className="text-row font-medium text-foreground">Say something to @{snapshot.bot}</p>
-        <p className="max-w-[22rem] text-body leading-relaxed text-faint">
-          Ask what&apos;s running, have it start an agent in a project, or send a
-          screenshot or a voice note. The conversation shows up here too.
-        </p>
+        {phonePaired(snapshot) ? (
+          <>
+            <p className="text-row font-medium text-foreground">Say something to @{snapshot.bot}</p>
+            <p className="max-w-[22rem] text-body leading-relaxed text-faint">
+              Ask what&apos;s running, have it start an agent in a project, or send a
+              screenshot or a voice note. The conversation shows up here too.
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="text-row font-medium text-foreground">Say something to {agent?.name ?? "it"}</p>
+            <p className="max-w-[22rem] text-body leading-relaxed text-faint">
+              Ask what&apos;s running, or have it start an agent in a project and
+              tell you when it&apos;s done. It answers here.
+            </p>
+          </>
+        )}
       </div>
     );
   }
@@ -636,7 +671,7 @@ function Composer({ snapshot, name }: { snapshot: AssistantSnapshot; name: strin
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={onKey}
-          placeholder={`Message ${name}. Replies also go to your phone.`}
+          placeholder={phonePaired(snapshot) ? `Message ${name}. The reply stays here.` : `Message ${name}`}
           aria-label={`Message ${name}`}
           className="max-h-28 min-h-[28px] flex-1 resize-none bg-transparent py-1 text-row leading-[1.45] text-foreground outline-none [field-sizing:content] placeholder:text-faint"
         />
@@ -693,7 +728,8 @@ function RailSection({ title, children, hint }: { title: string; hint?: ReactNod
   );
 }
 
-function Rail({ snapshot }: { snapshot: AssistantSnapshot }) {
+function Rail({ snapshot, onSetUp }: { snapshot: AssistantSnapshot; onSetUp: () => void }) {
+  const phone = phonePaired(snapshot);
   return (
     <aside className="flex min-h-0 flex-col border-l border-line bg-veil">
       <div className="flex justify-end px-2 pt-2">
@@ -701,29 +737,83 @@ function Rail({ snapshot }: { snapshot: AssistantSnapshot }) {
       </div>
       <div className="-mt-2 flex min-h-0 flex-1 flex-col overflow-y-auto">
         <AgentChoice snapshot={snapshot} />
-        <VoiceChoice snapshot={snapshot} />
-        <RailSection
-          title="Text me when an agent finishes"
-          hint="Only when it's worth it: a question, an error, or finished work."
-        >
-          <div className="k-seg">
-            {FORWARD.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                data-active={snapshot.forward === option.value}
-                onClick={() => configure({ forward: option.value })}
-                className="k-seg-btn h-[24px] flex-1 whitespace-nowrap px-1.5 text-small"
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-        </RailSection>
+        {phone ? (
+          <>
+            <VoiceChoice snapshot={snapshot} />
+            <RailSection
+              title="Text me when an agent finishes"
+              hint="Only when it's worth it: a question, an error, or finished work."
+            >
+              <div className="k-seg">
+                {FORWARD.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    data-active={snapshot.forward === option.value}
+                    onClick={() => configure({ forward: option.value })}
+                    className="k-seg-btn h-[24px] flex-1 whitespace-nowrap px-1.5 text-small"
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </RailSection>
+          </>
+        ) : null}
         <div className="flex-1" />
-        <Connection snapshot={snapshot} />
+        {phone ? <Connection snapshot={snapshot} /> : <TelegramOffer snapshot={snapshot} onSetUp={onSetUp} />}
       </div>
     </aside>
+  );
+}
+
+/** The on/off switch the rail's rows share. */
+function Toggle({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      title={label}
+      onClick={() => onChange(!on)}
+      className={cn(
+        "relative h-[18px] w-8 shrink-0 rounded-full transition-colors",
+        on ? "bg-foreground" : "bg-veil-3",
+      )}
+    >
+      <span
+        className={cn(
+          "absolute left-0.5 top-0.5 size-[14px] rounded-full transition-transform",
+          on ? "translate-x-[14px] bg-[color:var(--keel-void)]" : "bg-foreground/70",
+        )}
+      />
+    </button>
+  );
+}
+
+/** Without a phone: the chat works, and this says what pairing one adds. */
+function TelegramOffer({ snapshot, onSetUp }: { snapshot: AssistantSnapshot; onSetUp: () => void }) {
+  return (
+    <section className="flex flex-col gap-2.5 border-t border-line px-4 py-4">
+      <div className="flex items-center gap-2 text-body">
+        <span className="min-w-0 flex-1 truncate text-dim">{snapshot.enabled ? "On" : "Paused"}</span>
+        <Toggle
+          on={snapshot.enabled}
+          label={snapshot.enabled ? "Pause it" : "Turn it back on"}
+          onChange={(enabled) => configure({ enabled })}
+        />
+      </div>
+      <p className="text-small leading-snug text-faint">
+        Pair Telegram to message it from your phone, voice notes and screenshots
+        included. Then it texts you when an agent finishes while you&apos;re away,
+        and when a login is nearly out of its limit.
+      </p>
+      <Button size="sm" variant="outline" className="self-start" onClick={onSetUp}>
+        <Send />
+        {snapshot.tokenSet ? "Finish pairing" : "Set up Telegram"}
+      </Button>
+    </section>
   );
 }
 
@@ -890,24 +980,11 @@ function Connection({ snapshot }: { snapshot: AssistantSnapshot }) {
         <span className="min-w-0 flex-1 truncate text-dim">
           <span className="text-foreground">{snapshot.owner}</span> on @{snapshot.bot}
         </span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={snapshot.enabled}
-          title={snapshot.enabled ? "Pause the bot" : "Resume the bot"}
-          onClick={() => configure({ enabled: !snapshot.enabled })}
-          className={cn(
-            "relative h-[18px] w-8 shrink-0 rounded-full transition-colors",
-            snapshot.enabled ? "bg-foreground" : "bg-veil-3",
-          )}
-        >
-          <span
-            className={cn(
-              "absolute left-0.5 top-0.5 size-[14px] rounded-full transition-transform",
-              snapshot.enabled ? "translate-x-[14px] bg-[color:var(--keel-void)]" : "bg-foreground/70",
-            )}
-          />
-        </button>
+        <Toggle
+          on={snapshot.enabled}
+          label={snapshot.enabled ? "Pause the bot" : "Resume the bot"}
+          onChange={(enabled) => configure({ enabled })}
+        />
       </div>
       {snapshot.phase === "error" && snapshot.error ? (
         <p className="text-small leading-snug text-[color:var(--keel-dead)]">{snapshot.error}</p>

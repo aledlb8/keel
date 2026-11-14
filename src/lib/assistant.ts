@@ -104,7 +104,10 @@ export const assistantIpc = {
   newConversation: () => invoke<AssistantSnapshot>("assistant_new_conversation"),
   checkVoice: () => invoke<AssistantSnapshot>("assistant_check_voice"),
   stop: () => invoke<boolean>("assistant_stop"),
+  /** A message typed in Keel. It is answered in Keel, and needs no phone. */
   send: (text: string) => invoke<void>("assistant_send", { text }),
+  /** Whether any Keel window has focus, whenever that changes. */
+  focus: (focused: boolean) => invoke<void>("assistant_focus", { focused }),
   toolResult: (callId: string, ok: boolean, text: string) =>
     invoke<void>("assistant_tool_result", { callId, ok, text }),
   paneEvent: (event: AssistantPaneEvent) => invoke<void>("assistant_pane_event", { event }),
