@@ -241,8 +241,11 @@ describe("cursorBlinks", () => {
 });
 
 describe("performance", () => {
-  it("lowers agents in the background, by default", () => {
-    assert.deepEqual(DEFAULT_SETTINGS.performance, { agentPriority: "background" });
+  it("lowers agents in the background and keeps turn checkpoints, by default", () => {
+    assert.deepEqual(DEFAULT_SETTINGS.performance, {
+      agentPriority: "background",
+      turnCheckpoints: true,
+    });
     assert.deepEqual(resolveSettings({}).performance, DEFAULT_SETTINGS.performance);
   });
 
@@ -250,17 +253,21 @@ describe("performance", () => {
     for (const agentPriority of ["background", "always", "never"] as const) {
       assert.equal(resolveSettings({ performance: { agentPriority } }).performance.agentPriority, agentPriority);
     }
-    const junk = resolveSettings({ performance: { agentPriority: "idle" } });
+    assert.equal(resolveSettings({ performance: { turnCheckpoints: false } }).performance.turnCheckpoints, false);
+    const junk = resolveSettings({ performance: { agentPriority: "idle", turnCheckpoints: "no" } });
     assert.deepEqual(junk.performance, DEFAULT_SETTINGS.performance);
     assert.deepEqual(resolveSettings({ performance: "fast" }).performance, DEFAULT_SETTINGS.performance);
   });
 
   it("saves only what was changed, and resets on its own", () => {
     const changed = mergeSettings(DEFAULT_SETTINGS, {
-      performance: { agentPriority: "never" },
+      performance: { agentPriority: "never", turnCheckpoints: false },
       terminal: { fontSize: 18 },
     });
-    assert.deepEqual(settingsToSave(changed)?.performance, { agentPriority: "never" });
+    assert.deepEqual(settingsToSave(changed)?.performance, {
+      agentPriority: "never",
+      turnCheckpoints: false,
+    });
     assert.equal(sectionChanged(changed, "performance"), true);
     const reset = mergeSettings(changed, resetSection("performance"));
     assert.deepEqual(reset.performance, DEFAULT_SETTINGS.performance);

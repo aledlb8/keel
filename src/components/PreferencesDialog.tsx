@@ -570,6 +570,17 @@ function PerformanceSection({ settings }: { settings: Settings }) {
           />
         )}
       />
+      <Row
+        label="Take a checkpoint of each agent turn"
+        hint="A few git commands as each turn starts and ends, so Agent turns can show what it changed and take it back. Turn off on a strained computer."
+        control={(labelId) => (
+          <Toggle
+            labelId={labelId}
+            checked={performance.turnCheckpoints}
+            onChange={(turnCheckpoints) => change({ performance: { turnCheckpoints } })}
+          />
+        )}
+      />
     </Section>
   );
 }

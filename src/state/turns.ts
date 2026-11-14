@@ -177,6 +177,9 @@ export function startTurnCheckpoints(showInspector: () => void): () => void {
     const { began, ended } = turnEdges(seen, state.turnStart);
     seen = state.turnStart;
     for (const paneId of ended) endTurn(state, paneId);
+    // Off in the preferences: no turn is recorded, so no snapshot is taken.
+    // One already running still gets its end, so its pair is whole.
+    if (!state.settings.performance.turnCheckpoints) return;
     for (const paneId of began) {
       const startedAt = state.turnStart[paneId];
       if (startedAt !== undefined) beginTurn(state, paneId, startedAt);

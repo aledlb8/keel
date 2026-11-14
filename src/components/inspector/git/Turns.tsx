@@ -25,6 +25,7 @@ import { LoadingRows } from "@/components/inspector/LoadingRows";
 import { ContextMenuEntries, type MenuEntry } from "@/components/menu/MenuEntries";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { StatusDot } from "@/components/StatusDot";
+import { Button } from "@/components/ui/button";
 import type { TurnFiles } from "@/lib/checkpoints";
 import { fileName, parentRel, relativeTime } from "@/lib/git";
 import { agentAccent } from "@/lib/tokens";
@@ -45,6 +46,7 @@ import { useForegroundNow } from "@/lib/useForegroundNow";
 import { startForegroundClock } from "@/lib/windowFocus";
 import { cn } from "@/lib/utils";
 import type { CommitFile } from "@/lib/workspace";
+import { openPreferencesInMain } from "@/state/settings";
 import { useKeel } from "@/state/store";
 import { repoOf, restoreTurnFile, rewindTurn, turnFiles, useTurns } from "@/state/turns";
 import { useWorkspace } from "@/state/workspace";
@@ -78,6 +80,7 @@ export function TurnsView() {
   const root = useWorkspace((state) => state.root);
   const turns = useTurns((state) => state.turns);
   const focus = useTurns((state) => state.focus);
+  const checkpointing = useKeel((state) => state.settings.performance.turnCheckpoints);
   const repo = useRootRepo(root);
   const list = useMemo(() => repoTurns(turns, repo ?? null), [turns, repo]);
   const now = useForegroundNow(list.some((turn) => turn.endedAt === null));
@@ -100,6 +103,16 @@ export function TurnsView() {
       <div className="pt-1" />
       {repo === undefined ? (
         <LoadingRows label="Loading turns" rows={4} />
+      ) : list.length === 0 && !checkpointing ? (
+        <Empty
+          icon={Bot}
+          title="Turn checkpoints are off"
+          detail="Keel isn't recording what each agent turn changes, so there is nothing here to review or take back."
+        >
+          <Button size="sm" variant="ghost" className="mt-3 text-dim" onClick={openPreferencesInMain}>
+            Turn them on in Preferences
+          </Button>
+        </Empty>
       ) : list.length === 0 ? (
         <Empty
           icon={Bot}

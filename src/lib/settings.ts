@@ -74,6 +74,11 @@ export interface WindowSettings {
 
 export interface PerformanceSettings {
   agentPriority: AgentPriority;
+  /**
+   * A checkpoint of the work tree as each agent turn starts and ends — a few
+   * git commands each time (`state/turns.ts`). Off, no turns are recorded.
+   */
+  turnCheckpoints: boolean;
 }
 
 export interface Settings {
@@ -242,6 +247,7 @@ export const DEFAULT_SETTINGS: Settings = {
     // the owner's whole computer, and running them below your own programs
     // costs nothing while the processor has time to spare.
     agentPriority: "background",
+    turnCheckpoints: true,
   },
 };
 
@@ -339,6 +345,7 @@ function readPerformance(raw: unknown): PerformanceSettings {
   const defaults = DEFAULT_SETTINGS.performance;
   return {
     agentPriority: oneOf(saved.agentPriority, AGENT_PRIORITIES, defaults.agentPriority),
+    turnCheckpoints: flag(saved.turnCheckpoints, defaults.turnCheckpoints),
   };
 }
 
