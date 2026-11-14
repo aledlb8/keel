@@ -17,7 +17,6 @@ import { LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
-import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ITheme, type IWindowsPty } from "@xterm/xterm";
 
@@ -49,6 +48,7 @@ import {
   TERMINAL_SEARCH_DECORATIONS,
 } from "@/lib/terminalFind";
 import { AGENT_NEWLINE, runsAgent, terminalKeyAction } from "@/lib/terminalKeys";
+import { attachTerminalLinks } from "@/lib/terminalLinkProvider";
 import type { PaneActivity } from "@/lib/types";
 import { deckOfPane, useKeel } from "@/state/store";
 
@@ -698,7 +698,7 @@ export const TerminalSurface = memo(function TerminalSurface({
       theme: keelTerminalTheme(),
     });
 
-    term.loadAddon(new WebLinksAddon());
+    const links = attachTerminalLinks(term, paneId);
     const search = new SearchAddon();
     term.loadAddon(search);
     term.loadAddon(new Unicode11Addon());
@@ -999,6 +999,7 @@ export const TerminalSurface = memo(function TerminalSurface({
       textarea?.removeEventListener("focus", noteFocus);
       textarea?.removeEventListener("paste", pasteCap, true);
       textarea?.removeEventListener("paste", pasteImage, true);
+      links.dispose();
       typed.dispose();
       term.dispose();
       termRef.current = null;

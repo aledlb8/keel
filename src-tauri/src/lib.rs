@@ -27,6 +27,7 @@ mod sqlite;
 mod store;
 mod telegram;
 mod trash;
+mod terminal_files;
 mod usage;
 mod vpn;
 mod vpn_profile;
@@ -79,6 +80,7 @@ pub fn run() {
             pty::pty_quiet,
             pty::pty_clear,
             pty::pty_busy,
+            terminal_files::terminal_path_probe,
             screens::displays,
             screens::screen_open,
             screens::screen_close,
