@@ -197,6 +197,7 @@ pub fn run() {
             assistant::assistant_panes,
             assistant::assistant_set_panes,
             assistant_conversation::assistant_conversation,
+            assistant_report::assistant_pane_changes,
             handoff::handoff_begin,
             handoff::handoff_notes_ready,
             handoff::handoff_write,

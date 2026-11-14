@@ -180,10 +180,30 @@ pub fn gather_changes(events: &[PaneEvent]) -> Vec<Option<String>> {
 /// `git diff --stat` for a pane's folder against HEAD, new files included,
 /// or `None` when it isn't a repository, git isn't there, or it's slow.
 fn changes(cwd: &str) -> Option<String> {
+    folder_changes(cwd).ok().flatten()
+}
+
+/// What `pane_changes` answers: the change summary, a plain "nothing", or
+/// why it couldn't be read.
+pub fn pane_changes(cwd: &str) -> Result<String, String> {
+    Ok(folder_changes(cwd)?
+        .unwrap_or_else(|| format!("Nothing is uncommitted in {cwd} (git diff HEAD is empty).")))
+}
+
+/// The pane's folder via the window, for the agent's `pane_changes`.
+#[tauri::command]
+pub async fn assistant_pane_changes(cwd: String) -> Result<String, String> {
+    crate::blocking::run(move || pane_changes(&cwd)).await
+}
+
+/// The change summary for a folder: `None` when nothing is uncommitted, and
+/// an error when it isn't a project folder, isn't a repository, or git
+/// didn't answer in time.
+fn folder_changes(cwd: &str) -> Result<Option<String>, String> {
     let folder = Path::new(cwd);
     // The folder comes from the window; only project folders are read.
     if cwd.is_empty() || !folder.is_dir() || !crate::roots::is_under_registered(folder) {
-        return None;
+        return Err(format!("{cwd} isn't a folder in a project open in Keel."));
     }
     let (diff, untracked) = std::thread::scope(|scope| {
         let untracked = scope.spawn(|| {
@@ -208,7 +228,12 @@ fn changes(cwd: &str) -> Option<String> {
         );
         (diff, untracked.join())
     });
-    let diff = diff.ok().filter(|output| output.status.success())?;
+    let diff = diff
+        .ok()
+        .filter(|output| output.status.success())
+        .ok_or_else(|| {
+            format!("Couldn't read changes in {cwd}: it isn't a git repository with a commit yet, or git didn't answer.")
+        })?;
     let stats = crate::git::parse_numstat(&diff.stdout);
     let new_files: Vec<String> = untracked
         .ok()
@@ -223,7 +248,7 @@ fn changes(cwd: &str) -> Option<String> {
                 .collect()
         })
         .unwrap_or_default();
-    summarize(&stats, &new_files)
+    Ok(summarize(&stats, &new_files))
 }
 
 /// The change summary: a line per file, then the totals, in at most
@@ -413,7 +438,65 @@ mod tests {
         // Not a repository (or git isn't installed): nothing, and no error.
         let none = changes(&plain.to_string_lossy());
         assert!(none.is_none() || git_parent(&plain), "{none:?}");
+        // Asked for directly, the agent hears why.
+        if !git_parent(&plain) {
+            let why = pane_changes(&plain.to_string_lossy()).unwrap_err();
+            assert!(why.contains("isn't a git repository"), "{why}");
+        }
+        assert!(pane_changes("C:\\Windows\\System32")
+            .unwrap_err()
+            .contains("isn't a folder in a project open in Keel"));
         let _ = std::fs::remove_dir_all(&plain);
+    }
+
+    #[test]
+    fn pane_changes_reads_what_git_says_is_uncommitted() {
+        let repo = std::env::temp_dir().join(format!("keel-report-repo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo = crate::roots::register(&repo).unwrap();
+        let git = |args: &[&str]| {
+            crate::git::git_timeout(&repo, args, Duration::from_secs(10))
+                .is_ok_and(|output| output.status.success())
+        };
+        // Without git on this machine there's nothing to check.
+        if !git(&["init", "-q"]) {
+            let _ = std::fs::remove_dir_all(&repo);
+            return;
+        }
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        assert!(git(&["add", "a.txt"]));
+        // A machine whose git config won't let a plain commit through (a
+        // signing key, a global hook) has nothing to check either.
+        if !git(&[
+            "-c",
+            "user.name=Keel",
+            "-c",
+            "user.email=keel@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "start",
+        ]) {
+            let _ = std::fs::remove_dir_all(&repo);
+            return;
+        }
+        let cwd = repo.to_string_lossy().into_owned();
+        assert!(pane_changes(&cwd)
+            .unwrap()
+            .starts_with("Nothing is uncommitted in"));
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "new\n").unwrap();
+        let summary = pane_changes(&cwd).unwrap();
+        assert!(summary.contains("a.txt | +1 -0"), "{summary}");
+        assert!(summary.contains("b.txt | new file"), "{summary}");
+        assert!(
+            summary.ends_with(
+                "2 files changed, 1 insertion(+), 0 deletions(-), 1 new file not yet added"
+            ),
+            "{summary}"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     /// The temp folder could sit inside a repository on some machines.

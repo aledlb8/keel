@@ -265,6 +265,14 @@ export function restoredPaneSets(
   return { delegated, handed };
 }
 
+/**
+ * The folder a pane works in: its own, or its project's. What `pane_changes`
+ * reads and a report's change summary comes from.
+ */
+export function paneFolder(pane: Pane, project: Project): string {
+  return pane.cwd ?? project.path;
+}
+
 /** What Rust needs to find a pane's conversation (`handoff::Source`). */
 export interface ConversationSource {
   agentId: string;
@@ -299,7 +307,7 @@ export function conversationSource(
     agentName: name,
     accountId: pane.accountId,
     sessionId: pane.sessionId,
-    cwd: pane.cwd ?? project.path,
+    cwd: paneFolder(pane, project),
     title: pane.title,
   };
 }

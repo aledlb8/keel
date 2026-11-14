@@ -491,6 +491,12 @@ fn tools() -> Vec<Value> {
             &["project"],
         ),
         tool(
+            "pane_changes",
+            "What's uncommitted in a pane's folder: each changed file with lines added and removed, and new files, like git diff --stat against HEAD (capped). Other panes in the same folder count too. For \"what changed?\" without opening a shell.",
+            json!({ "pane_id": pane }),
+            &["pane_id"],
+        ),
+        tool(
             "hand_off",
             "Hand a pane's conversation to another agent, as the pane's Hand off menu does: Keel writes the conversation down and opens the new agent in a pane beside it, told to carry on from there. Works for Claude Code, Codex, Grok and opencode panes with a linked conversation. Returns the new pane, or why it couldn't. The new pane counts as one you started: you're told when it finishes.",
             json!({
@@ -597,6 +603,7 @@ mod tests {
             "read_conversation",
             "hand_off",
             "ask_user",
+            "pane_changes",
         ]) {
             assert!(names.contains(name), "{name} isn't listed");
         }

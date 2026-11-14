@@ -12,6 +12,7 @@ import {
   findProject,
   leftWaiting,
   paneChanges,
+  paneFolder,
   restoredPaneSets,
   type WorkspaceView,
 } from "./assistantView.ts";
@@ -303,6 +304,13 @@ describe("PANE_KEYS", () => {
       assert.ok(!ANSWER_KEYS.has(key) && !INTERRUPT_KEYS.has(key), key);
     }
     for (const key of [...ANSWER_KEYS, ...INTERRUPT_KEYS]) assert.ok(key in PANE_KEYS, key);
+  });
+});
+
+describe("paneFolder", () => {
+  it("is the pane's own folder, or its project's", () => {
+    assert.equal(paneFolder(pane("c", "claude", "Docs", { cwd: "C:\\code\\keel\\docs" }), keel), "C:\\code\\keel\\docs");
+    assert.equal(paneFolder(pane("a", "codex", "Fix login"), keel), "C:\\code\\keel");
   });
 });
 

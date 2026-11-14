@@ -45,6 +45,7 @@ import {
   findProject,
   leftWaiting,
   paneChanges,
+  paneFolder,
   restoredPaneSets,
 } from "@/lib/assistantView";
 import { invoke } from "@/lib/invoke";
@@ -333,6 +334,12 @@ async function runTool(call: AssistantToolCall): Promise<string> {
         : `Opened ${name} in pane ${paneId} (project ${project.name}), but it was still starting after 30 seconds; the prompt was typed anyway. Check it with read_pane.`;
     }
 
+    case "pane_changes": {
+      const paneId = text(args, "pane_id");
+      const { project, pane } = terminalPane(paneId);
+      return invoke<string>("assistant_pane_changes", { cwd: paneFolder(pane, project) });
+    }
+
     case "hand_off": {
       const paneId = text(args, "pane_id");
       const { project, pane } = terminalPane(paneId);
@@ -464,7 +471,7 @@ function watchPanes(): () => void {
         project: found.project.name,
         whose,
         windowFocused: keelFocused(),
-        cwd: found.pane.cwd ?? found.project.path,
+        cwd: paneFolder(found.pane, found.project),
       };
       inOrder(change.paneId, async () => {
         await terminalQuiet(change.paneId, REPORT_SETTLE);
