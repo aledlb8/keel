@@ -2829,6 +2829,65 @@
 }
 
 /*
+ * Toasts — sonner's panel, in the surface menus and dialogs use (the fill,
+ * hairline and radius are set as sonner's own variables in ui/sonner.tsx).
+ * Sonner injects its sheet unlayered and after this one, so every rule here
+ * leads with `.k-toaster` to outrank it. The panel stays hue-less; only the
+ * icon says how it went, in the status colours.
+ */
+.k-toaster [data-sonner-toast][data-styled="true"] {
+    box-shadow:
+        inset 0 1px 0 var(--keel-sheen),
+        var(--keel-lift-strong);
+    font-size: var(--keel-type-row);
+}
+
+.k-toaster [data-sonner-toast][data-styled="true"] [data-description] {
+    color: var(--keel-text-dim);
+    font-size: var(--keel-type-body);
+}
+
+.k-toaster [data-sonner-toast][data-styled="true"] [data-icon] {
+    color: var(--keel-text-dim);
+}
+
+.k-toaster [data-sonner-toast][data-type="success"] [data-icon] {
+    color: var(--keel-done);
+}
+
+.k-toaster [data-sonner-toast][data-type="error"] [data-icon] {
+    color: var(--keel-dead);
+}
+
+.k-toaster [data-sonner-toast][data-type="warning"] [data-icon] {
+    color: var(--keel-working);
+}
+
+/* The action ("Undo", "Try again"): the app's primary button, light on dark. */
+.k-toaster [data-sonner-toast][data-styled="true"] [data-button] {
+    border-radius: var(--keel-r-control);
+    background: var(--keel-text);
+    color: var(--keel-void);
+    font-size: var(--keel-type-body);
+    transition: background-color 110ms ease;
+}
+
+.k-toaster [data-sonner-toast][data-styled="true"] [data-button]:hover {
+    background: color-mix(in srgb, var(--keel-text) 80%, transparent);
+}
+
+/* Sonner draws focus as a dark shadow, invisible here; use the app's ring. */
+.k-toaster [data-sonner-toast][data-styled="true"]:focus-visible,
+.k-toaster [data-sonner-toast][data-styled="true"] [data-button]:focus-visible {
+    outline: var(--keel-focus-ring);
+    outline-offset: var(--keel-focus-offset);
+}
+
+.k-toaster [data-sonner-toast][data-styled="true"] [data-button]:focus-visible {
+    box-shadow: none;
+}
+
+/*
  * Reduced motion means still. Shortening every animation to a hundredth of a
  * millisecond, as this used to, left the looping ones — a spinner, a ping,
  * a blinking caret — cycling on every frame, which is more motion, not less.
