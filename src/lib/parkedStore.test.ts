@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 import { mockIPC } from "@tauri-apps/api/mocks";
 
+import { inFrontOf } from "./inFront.ts";
+import { isParked } from "./parking.ts";
+import { listPanes } from "./tree.ts";
 import type { Deck, LayoutNode, Pane, Project } from "./types.ts";
 import { agentOwner, useKeel } from "../state/store.ts";
 
@@ -139,6 +142,17 @@ describe("moving about a parked deck by keyboard", () => {
     const after = deck().tree;
     assert.ok(after?.kind === "split");
     assert.deepEqual(after.sizes.map((size) => Math.round(size * 100)), [20, 40, 20, 20]);
+  });
+
+  it("splitting the editor in front opens another editor and wakes nothing", () => {
+    setUp("t1");
+    const front = inFrontOf(state()).focused;
+    assert.equal(front, "e1");
+    state().duplicatePane("api", front!, "row");
+    assert.ok(isParked(state().projects[0]));
+    const added = listPanes(deck().tree).filter((id) => !["e1", "t1", "e2", "t2"].includes(id));
+    assert.equal(added.length, 1);
+    assert.ok(deck().panes[added[0]!]?.editor);
   });
 
   it("does nothing on a parked deck with no editor on it", () => {
