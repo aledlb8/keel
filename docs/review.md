@@ -17,7 +17,8 @@ every agent turn, and the ways to send an agent something.
 **Send to agent** opens a composer showing the reference as it will be typed: a
 path relative to the agent's folder with forward slashes, and the lines
 (`src/lib/tree.ts:120-134`). A change says which: `(uncommitted change)`,
-`(staged change)`, `(change from commit abc1234)` or `(unsaved edit)`. Add a
+`(staged change)`, `(change from commit abc1234)`, `(unsaved edit)`, or, from a
+turn's diff, `(change Claude Code made in one turn, 14:02 to 14:09)`. Add a
 note ("What should it do with this?") and choose whether the text goes along:
 **Include the change itself** is on by default and sends the change as a fenced
 `diff` block, because its lines may not be what is on disk; **Include the
@@ -26,8 +27,9 @@ Quoted text stops at 20,000 characters with a line saying how much was left
 out. **To** lists the project's running agents with their status (never plain
 shells), starting on the one you were in last. **Send** types and submits it;
 when the agent is working or waiting it reads **Send when it finishes** and
-queues it instead. **Insert** types it into the agent's prompt unsent and takes
-you there. `Ctrl+Enter` sends, `Ctrl+Shift+Enter` inserts. Lines can be picked
+queues it instead. It also queues, rather than typing after your words, when you
+have a half-written prompt in that pane ("Queued for _pane_"). **Insert** types
+it into the agent's prompt unsent and takes you there. `Ctrl+Enter` sends, `Ctrl+Shift+Enter` inserts. Lines can be picked
 in every diff, commit and turn diffs included.
 
 **The follow-up queue.** A queued message is typed and submitted once the
@@ -39,7 +41,12 @@ and the chip reads **2 queued — held**, when the last turn stopped on an error
 when it was stopped before it finished, while the agent waits for your answer
 (this one lifts by itself when it works again), or when Keel couldn't tell
 whether the turn finished, including a sent message that hasn't started a turn
-within 20 seconds. **Resume** lets it go again. Messages belong to the agent
+within 20 seconds. It also holds while you have a half-written prompt in the
+pane: "Held: you were typing in _agent_'s prompt. It goes once you send or clear
+that." Typed or pasted text counts as a draft; Enter, `Ctrl+C`, `Ctrl+U` or
+deleting it all clears it, and keys pressed while the agent asks a question
+don't count. **Resume** lets it go again (for a draft hold, it lets the draft
+go too). Messages belong to the agent
 process they were queued for: when it exits or restarts, or the pane closes,
 they are dropped with a toast that can copy them back. Queues are kept in
 memory only, so nothing fires into a conversation after a restart.
@@ -48,13 +55,25 @@ memory only, so nothing fires into a conversation after a restart.
 turn finishes." The dialog lists the running agents by deck, the current
 project's first and the others under **Include other projects**. Agents on the
 front deck that are neither working nor waiting start ticked, and each row says
-**Sends now**, **Queues** or **Queues, held**.
+**Sends now**, **Queues** or **Queues, held**; a pane with your draft in it is
+queued for instead of typed into.
 
 **First prompt.** Each agent opened from the dialog gets the prompt typed and
 submitted once it is running, has been quiet for 1.2 seconds, and (for the CLIs
 Keel knows) shows its prompt. Shells don't get it. One that isn't ready after a
 minute, asking for a sign-in say, is left alone, with a toast offering **Send
 it now**.
+
+**What Keel types into.** Keel types only into an agent it has seen running in
+that terminal since the shell started. Into anything else, a pane whose CLI
+never started or has exited, a message would land at a shell prompt and each
+line would run, so nothing is sent: **Send to agent** says "Nothing was sent to
+_pane_" and why, **Send to several panes** says how many "weren't running an
+agent, so nothing was typed there", and **Send when it finishes…** refuses with
+"No agent is running in that pane". Only one of Keel's typers (the queue, Send
+to agent, several panes, a first prompt, a hand-off, the main agent, a peek's
+answer) types into a pane at a time, from its paste to its Enter, so two
+messages never merge into one prompt.
 
 ## Files that change under you
 
