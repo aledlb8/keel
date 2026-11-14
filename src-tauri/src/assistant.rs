@@ -667,7 +667,12 @@ impl AssistantManager {
     pub fn shutdown(&self) {
         // The message being worked on stays on file as cut off, so the next
         // start can say so; the log is written now rather than in a second.
+        // Set under the queue's lock, the one the worker takes work under, so
+        // from here on it takes nothing: what's queued stays on file as it is.
+        let jobs = self.inner.jobs.lock();
         self.inner.closing.store(true, Ordering::SeqCst);
+        drop(jobs);
+        self.inner.jobs_ready.notify_all();
         self.inner.save_queue();
         self.inner.save_log();
         self.inner.stop_turn();
@@ -1098,6 +1103,12 @@ impl Inner {
                 s.sessions.remove(&key);
             }
         })
+    }
+
+    /// The turn in hand mustn't start its CLI, or carry on if it has: Keel is
+    /// closing.
+    fn called_off(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
     }
 
     fn stop_turn(&self) -> bool {
@@ -1632,6 +1643,22 @@ fn help_text(inner: &Arc<Inner>, first: bool) -> String {
 
 // ---------------------------------------------------------------- turns
 
+/// The next turn for the worker, if one may start now. Paused, nothing runs
+/// and what's queued waits; once Keel is closing nothing is taken at all, so
+/// what's queued stays on file for the next launch and no CLI starts on the
+/// way out.
+fn take_turn(
+    jobs: &mut Queue,
+    closing: bool,
+    can_run: bool,
+    waiting: impl Fn(&str) -> bool,
+) -> Option<Turn> {
+    if closing || !can_run {
+        return None;
+    }
+    jobs.pop(waiting)
+}
+
 fn work_forever(inner: &Arc<Inner>) {
     loop {
         let turn = {
@@ -1639,16 +1666,27 @@ fn work_forever(inner: &Arc<Inner>) {
                 return;
             };
             loop {
-                // Paused, nothing runs; what's queued waits.
-                if inner.can_run() {
-                    let waiting = inner
-                        .waiting
-                        .lock()
-                        .map(|waiting| waiting.clone())
-                        .unwrap_or_default();
-                    if let Some(turn) = jobs.pop(|pane| waiting.contains(pane)) {
-                        break turn;
+                // Read under the queue's lock, as `shutdown` sets it.
+                let closing = inner.closing.load(Ordering::SeqCst);
+                let waiting = inner
+                    .waiting
+                    .lock()
+                    .map(|waiting| waiting.clone())
+                    .unwrap_or_default();
+                if let Some(turn) = take_turn(&mut jobs, closing, inner.can_run(), |pane| {
+                    waiting.contains(pane)
+                }) {
+                    // On file as the message being worked on from the moment
+                    // it leaves the queue, so Keel closing now can't lose it.
+                    if let Turn::User(message) = &turn {
+                        if let Ok(mut current) = inner.current.lock() {
+                            *current = Some(message.clone());
+                        }
                     }
+                    break turn;
+                }
+                if closing {
+                    return;
                 }
                 jobs = match inner.jobs_ready.wait(jobs) {
                     Ok(guard) => guard,
@@ -1695,28 +1733,31 @@ fn turn_channel(inner: &Arc<Inner>) -> Channel {
 fn run_message(inner: &Arc<Inner>, mut message: Message) {
     if let Some(group) = message.group.clone() {
         std::thread::sleep(ALBUM_WAIT.saturating_sub(message.received.elapsed()));
-        let others = inner
-            .jobs
-            .lock()
-            .map(|mut jobs| jobs.take_group(&group))
-            .unwrap_or_default();
-        for other in others {
-            if !other.text.trim().is_empty() {
-                message.text = [message.text.as_str(), other.text.as_str()]
-                    .into_iter()
-                    .filter(|part| !part.trim().is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
+        if let Ok(mut jobs) = inner.jobs.lock() {
+            for other in jobs.take_group(&group) {
+                if !other.text.trim().is_empty() {
+                    message.text = [message.text.as_str(), other.text.as_str()]
+                        .into_iter()
+                        .filter(|part| !part.trim().is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
+                message.media.extend(other.media);
             }
-            message.media.extend(other.media);
+            // On file while it runs, so a restart can say it was cut off;
+            // updated under the queue's lock, so the photos taken out of it
+            // are on file the whole time.
+            if let Ok(mut current) = inner.current.lock() {
+                *current = Some(message.clone());
+            }
         }
         inner.publish();
+        inner.save_queue();
     }
-    // On file while it runs, so a restart can say it was cut off.
-    if let Ok(mut current) = inner.current.lock() {
-        *current = Some(message.clone());
+    // Keel began closing during the album's wait.
+    if inner.called_off() {
+        return;
     }
-    inner.save_queue();
     let channel = inner.resolve(message.channel);
     begin_turn(inner, false, channel);
     handle_message(inner, channel, &message);
@@ -1939,6 +1980,9 @@ fn run_turn(
     images: &[PathBuf],
     retry_fresh: bool,
 ) {
+    if inner.called_off() {
+        return;
+    }
     // The phone shows "typing" for a turn that answers it. If Telegram can't
     // be reached now the turn still runs; its reply is kept for the phone.
     let chat = match channel {
@@ -2274,11 +2318,18 @@ fn execute(
     let child = Arc::new(Mutex::new(Some(child)));
     let stopped = Arc::new(AtomicBool::new(false));
     if let Ok(mut running) = inner.running.lock() {
-        *running = Some(Running {
+        let mut this = Running {
             child: child.clone(),
             stopped: stopped.clone(),
             job,
-        });
+        };
+        // Called off while it was starting: whoever did it looked for a
+        // running turn before this one was here to find, so it ends now.
+        if inner.called_off() {
+            stopped.store(true, Ordering::SeqCst);
+            this.end();
+        }
+        *running = Some(this);
     }
 
     if let (Some(mut stdin), Some(text)) = (stdin, launch.stdin.clone()) {
@@ -3740,6 +3791,27 @@ mod tests {
             &[r#"{"type":"step_start","sessionID":"ses_1"}"#],
         );
         assert_eq!(ready_reply(&silent, true), None);
+    }
+
+    #[test]
+    fn nothing_is_taken_once_keel_is_closing() {
+        let mut jobs = Queue::default();
+        jobs.push_message(Message::new(
+            "then commit and push".into(),
+            Vec::new(),
+            None,
+            0,
+        ));
+        assert!(take_turn(&mut jobs, true, true, |_| true).is_none());
+        assert_eq!(jobs.len(), 1, "it stays on file for the next launch");
+        assert!(
+            take_turn(&mut jobs, false, false, |_| true).is_none(),
+            "paused"
+        );
+        assert!(matches!(
+            take_turn(&mut jobs, false, true, |_| true),
+            Some(Turn::User(message)) if message.text == "then commit and push"
+        ));
     }
 
     #[test]
