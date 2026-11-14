@@ -1519,13 +1519,16 @@ fn receive_tap(inner: &Arc<Inner>, tap: telegram::Callback) {
         let inner = inner.clone();
         let id = tap.id.clone();
         std::thread::spawn(move || {
-            let Ok((bot, chat)) = inner.connected() else {
+            // Any tap the bot gets is answered, paired or not: only the token
+            // is needed for that.
+            let token = inner.settings.lock().ok().and_then(|s| s.token.clone());
+            let Some(bot) = token.and_then(|token| Bot::new(&token, inner.proxy()).ok()) else {
                 return;
             };
             if let Err(err) = bot.answer_callback(&id, note) {
                 inner.log("error", format!("Couldn't answer a tap on Telegram: {err}"));
             }
-            if let Some((message, question, choice)) = shown {
+            if let (Some((message, question, choice)), Some(chat)) = (shown, owner) {
                 let _ = bot.show_answer(chat, message, &question, &choice);
             }
         });
