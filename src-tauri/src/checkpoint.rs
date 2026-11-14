@@ -782,32 +782,209 @@ struct Matched {
     error: Option<String>,
 }
 
-/// Make every path in `scope` that differs between the snapshots `source` and
-/// `now` the way `source` has it. A file only `now` has goes to the Recycle
-/// Bin; any other is written back from `source`. Working-tree files only:
-/// HEAD, the index and commits are left as they are.
-///
-/// Nothing is written until the list is known. Past that point a failure —
-/// a file another program holds open — stops only its own part: the rest
-/// still goes back, and the caller's checkpoint can undo all of it.
-fn make_match(
-    root: &Path,
-    source: &str,
-    now: &str,
-    scope: &HashSet<String>,
-) -> Result<Matched, String> {
-    let mut restore = Vec::new();
-    let mut remove = Vec::new();
+/// What putting files back is about to do: write these back from the
+/// snapshot it goes back to, and take these away.
+struct Plan {
+    restore: Vec<String>,
+    remove: Vec<String>,
+}
+
+/// Every path in `scope` that differs between the snapshots `source` and
+/// `now`. A file only `now` has is to go; any other is to be written back
+/// from `source` — a file the snapshot of now left out (ignored, say) among
+/// them, since to the snapshot it is not there.
+fn plan(root: &Path, source: &str, now: &str, scope: &HashSet<String>) -> Result<Plan, String> {
+    let mut plan = Plan {
+        restore: Vec::new(),
+        remove: Vec::new(),
+    };
     for change in changes(root, source, now, false)? {
         if !scope.contains(&change.path) {
             continue;
         }
         if change.status == "added" {
-            remove.push(change.path);
+            plan.remove.push(change.path);
         } else {
-            restore.push(change.path);
+            plan.restore.push(change.path);
         }
     }
+    Ok(plan)
+}
+
+/// `rel` as the disk spells it, when something other than a folder is
+/// there; none when nothing is. A file system that ignores case finds
+/// `Foo.ts` for `foo.ts`, and what would be written over is the file it found.
+fn entry_on_disk(root: &Path, rel: &str) -> Result<Option<String>, String> {
+    let path = root.join(normalize_rel(rel)?);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_dir() => {}
+        _ => return Ok(None),
+    }
+    let name = path.file_name().and_then(|name| name.to_str());
+    let names: Vec<String> = path
+        .parent()
+        .and_then(|parent| std::fs::read_dir(parent).ok())
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let spelled = name
+        .filter(|name| !names.iter().any(|found| found == name))
+        .and_then(|name| {
+            let lower = name.to_lowercase();
+            names
+                .into_iter()
+                .find(|found| found.to_lowercase() == lower)
+        });
+    Ok(Some(match (spelled, rel.rsplit_once('/')) {
+        (Some(found), Some((dir, _))) => format!("{dir}/{found}"),
+        (Some(found), None) => found,
+        (None, _) => rel.to_string(),
+    }))
+}
+
+/// Paths as `--pathspec-from-file=- --pathspec-file-nul` reads them: a long
+/// list overflows Windows' command line.
+fn nul_list(paths: &[String]) -> Vec<u8> {
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    input
+}
+
+/// The checkpoint to undo from: `now`, with every file in `paths` that is on
+/// disk added again as it is this moment. A snapshot leaves out ignored
+/// files, and keeps the older copy of one it couldn't read; a file about to
+/// be written over or taken away must be in here as it really is, or undoing
+/// would bring back something else — or nothing.
+///
+/// All or nothing: `--force` takes ignored files, and without
+/// `--ignore-errors` one file git can't read fails the whole add. Then
+/// nothing is written at all.
+fn capture(
+    root: &Path,
+    repo: &Repo,
+    now: Snapshot,
+    paths: &[String],
+    deadline: Instant,
+) -> Result<Snapshot, String> {
+    let mut present = Vec::new();
+    for rel in paths {
+        if let Some(spelled) = entry_on_disk(root, rel)? {
+            present.push(spelled);
+        }
+    }
+    present.sort();
+    present.dedup();
+    if present.is_empty() {
+        return Ok(now);
+    }
+    let top = Path::new(&repo.top);
+    let temp = TempIndex::fresh()?;
+    stdout_ok(
+        git_run(top, &["read-tree", &now.tree], Some(&temp.file), deadline)?,
+        "read-tree",
+    )?;
+    let added = git_run_input(
+        root,
+        &[
+            "add",
+            "--force",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ],
+        Some(&temp.file),
+        deadline,
+        Some(nul_list(&present)),
+    )?;
+    if !added.status.success() {
+        return Err(unreadable(&added.stderr));
+    }
+    let tree = full_oid(&stdout_ok(
+        git_run(top, &["write-tree"], Some(&temp.file), deadline)?,
+        "write-tree",
+    )?)?;
+    if tree == now.tree {
+        return Ok(now);
+    }
+    let commit = commit_tree(top, &tree, now.head.as_deref(), deadline)?;
+    Ok(Snapshot {
+        commit,
+        tree,
+        head: now.head,
+    })
+}
+
+/// Why no copy could be kept, naming the file git couldn't read.
+fn unreadable(stderr: &[u8]) -> String {
+    let err = user_err(stderr);
+    // LC_ALL=C, so git says `error: open("a.txt"): Permission denied`.
+    let file = err
+        .split("open(\"")
+        .nth(1)
+        .and_then(|rest| rest.split("\")").next())
+        .or_else(|| {
+            err.split("unable to index file '")
+                .nth(1)
+                .and_then(|rest| rest.split('\'').next())
+        });
+    match file {
+        Some(file) => format!(
+            "{file} couldn't be read to keep a copy of it first, so nothing was changed. Another program may have it open; close it and try again."
+        ),
+        None if err.is_empty() => {
+            "Couldn't keep a copy of the files first, so nothing was changed.".into()
+        }
+        None => format!("Couldn't keep a copy of the files first ({err}), so nothing was changed."),
+    }
+}
+
+/// Make every path in `scope` that differs between `source` and the work
+/// tree now the way `source` has it, and return the checkpoint that undoes
+/// it. Working-tree files only: HEAD, the index and commits stay as they are.
+///
+/// Nothing is written until every file about to be written over or taken
+/// away is in that checkpoint as it is on disk, ignored or not. Past that
+/// point a failure — a file another program holds open — stops only its own
+/// part: the rest still goes back, and the checkpoint can undo all of it.
+fn put_back(
+    root: &Path,
+    repo: &Repo,
+    source: &str,
+    scope: &HashSet<String>,
+    deadline: Instant,
+) -> Result<(Snapshot, Matched), String> {
+    // Fresh: one taken a moment ago would miss whatever changed in that moment.
+    let now = take(repo, Duration::ZERO, Busy::Wait, deadline).map_err(|err| {
+        format!(
+            "Couldn't take a checkpoint to undo from ({}), so nothing was changed.",
+            plain(err)
+        )
+    })?;
+    let plan = plan(root, source, &now.tree, scope)?;
+    let touched: Vec<String> = plan.restore.iter().chain(&plan.remove).cloned().collect();
+    // Its own few seconds: the snapshot may have used up the first deadline.
+    let safety =
+        capture(root, repo, now, &touched, Instant::now() + SNAPSHOT_TIMEOUT).map_err(|err| {
+            if err.contains("timed out") {
+                "Keeping a copy of the files took too long, so nothing was changed.".to_string()
+            } else {
+                err
+            }
+        })?;
+    let matched = make_match(root, source, plan);
+    Ok((safety, matched))
+}
+
+/// Carry out a plan whose files are all in a checkpoint already. A file only
+/// the work tree has goes to the Recycle Bin; any other is written back from
+/// `source`.
+fn make_match(root: &Path, source: &str, plan: Plan) -> Matched {
+    let Plan { restore, remove } = plan;
     let mut error = None;
     if !restore.is_empty() {
         let from = format!("--source={source}");
@@ -829,11 +1006,11 @@ fn make_match(
             error.get_or_insert(format!("{rel}: {err}"));
         }
     }
-    Ok(Matched {
+    Matched {
         restore,
         remove,
         error,
-    })
+    }
 }
 
 /// Folders a removed file leaves empty go too: git never kept them, so they
@@ -888,14 +1065,6 @@ fn rewind(
     let root = crate::roots::require(&root)?;
     let only = paths.map(|paths| rels(&root, &paths)).transpose()?;
     let (repo, deadline) = ready_to_write(&root)?;
-    // Nothing is touched until there is a way back. Fresh: one taken a moment
-    // ago would miss whatever changed in that moment.
-    let safety = take(&repo, Duration::ZERO, Busy::Wait, deadline).map_err(|err| {
-        format!(
-            "Couldn't take a checkpoint to undo from ({}), so nothing was changed.",
-            plain(err)
-        )
-    })?;
     let scope: HashSet<String> = match (only, rev) {
         (Some(paths), _) => paths.into_iter().collect(),
         (None, Some(rev)) => changes(&root, base, rev, false)?
@@ -904,7 +1073,7 @@ fn rewind(
             .collect(),
         (None, None) => return Err(NO_END.into()),
     };
-    let matched = make_match(&root, base, &safety.tree, &scope)?;
+    let (safety, matched) = put_back(&root, &repo, base, &scope, deadline)?;
     Ok(Rewound {
         safety: safety.commit,
         restored: count(&matched.restore),
@@ -929,9 +1098,10 @@ fn undo(root: String, safety: String, paths: Vec<String>) -> Result<Restored, St
     let root = crate::roots::require(&root)?;
     let scope: HashSet<String> = rels(&root, &paths)?.into_iter().collect();
     let (repo, deadline) = ready_to_write(&root)?;
-    let now = take(&repo, Duration::ZERO, Busy::Wait, deadline)
-        .map_err(|err| format!("Couldn't read the work tree: {}.", plain(err)))?;
-    let matched = make_match(&root, safety, &now.tree, &scope)?;
+    // Undoing writes over files too — the rewind's, and whatever changed
+    // since — so it keeps the same copy first, though nothing offers to
+    // undo the undo.
+    let (_, matched) = put_back(&root, &repo, safety, &scope, deadline)?;
     Ok(Restored {
         restored: count(&matched.restore),
         removed: count(&matched.remove),
@@ -1416,6 +1586,148 @@ mod tests {
         assert!(checkpoint.repo.is_some());
         let err = rewind(repo.root(), start, None, Some(vec!["a.txt".into()])).unwrap_err();
         assert!(err.contains("merge is in progress"), "{err}");
+    }
+
+    /// What each of `rels` holds on disk, byte for byte; none when absent.
+    fn on_disk(repo: &Scratch, rels: &[&str]) -> HashMap<String, Option<Vec<u8>>> {
+        rels.iter()
+            .map(|rel| (rel.to_string(), std::fs::read(repo.0.join(rel)).ok()))
+            .collect()
+    }
+
+    /// A file as a checkpoint holds it; none when it holds no such file.
+    fn blob(repo: &Scratch, commit: &str, rel: &str) -> Option<Vec<u8>> {
+        let out = git(&repo.0, &["cat-file", "blob", &format!("{commit}:{rel}")]).unwrap();
+        out.status.success().then_some(out.stdout)
+    }
+
+    /// Undo always restores exactly what was there: every path a rewind or
+    /// restore wrote or removed is in its checkpoint as it was on disk, and
+    /// one that wasn't on disk isn't in it.
+    fn assert_recoverable(
+        repo: &Scratch,
+        safety: &str,
+        paths: &[String],
+        before: &HashMap<String, Option<Vec<u8>>>,
+    ) {
+        assert!(!paths.is_empty());
+        for rel in paths {
+            let was = before
+                .get(rel)
+                .unwrap_or_else(|| panic!("{rel} was touched but not looked at before"));
+            assert_eq!(
+                &blob(repo, safety, rel),
+                was,
+                "{rel} can't come back as it was"
+            );
+        }
+    }
+
+    #[test]
+    fn undo_brings_back_every_byte_a_rewind_wrote_over_ignored_files_too() {
+        let repo = Scratch::repo("invariant");
+        repo.write(".env", "TOKEN=old\n");
+        repo.write("a.txt", "one\n");
+        repo.write("gone.txt", "deleted by the turn\n");
+        repo.commit_all("first");
+        let start = repo.checkpoint().commit.unwrap();
+
+        // The turn takes .env out of the index and ignores it from now on;
+        // its new contents exist only on disk.
+        repo.git(&["rm", "--cached", "--quiet", ".env"]);
+        repo.write(".gitignore", ".env\n");
+        repo.write(".env", "TOKEN=new, the only copy\n");
+        repo.write("a.txt", "one, edited\n");
+        std::fs::remove_file(repo.0.join("gone.txt")).unwrap();
+        repo.write("made.txt", "made by the turn\n");
+        let end = repo.checkpoint().commit.unwrap();
+        // Ignored now, so to the turn's change set .env was deleted.
+        let files = turn_files(repo.root(), start.clone(), Some(end.clone())).unwrap();
+        assert!(files
+            .files
+            .iter()
+            .any(|file| file.path == ".env" && file.status == "deleted"));
+
+        let all = [".env", ".gitignore", "a.txt", "gone.txt", "made.txt"];
+        let before = on_disk(&repo, &all);
+        forget(&repo.0);
+        let rewound = rewind(repo.root(), start, Some(end), None).unwrap();
+        assert_eq!(rewound.error, None);
+        assert_eq!(repo.read(".env").unwrap(), "TOKEN=old\n");
+        assert_eq!(repo.read("a.txt").unwrap(), "one\n");
+        assert_eq!(repo.read("gone.txt").unwrap(), "deleted by the turn\n");
+        assert_eq!(repo.read("made.txt"), None);
+        assert_recoverable(&repo, &rewound.safety, &rewound.paths, &before);
+
+        // One file at a time keeps the same promise.
+        let mid = on_disk(&repo, &all);
+        forget(&repo.0);
+        let undone = undo(repo.root(), rewound.safety.clone(), rewound.paths.clone()).unwrap();
+        assert_eq!(undone.error, None);
+        assert_eq!(on_disk(&repo, &all), before);
+        assert_ne!(mid, before);
+    }
+
+    #[test]
+    fn restoring_one_ignored_file_keeps_its_bytes_to_undo_from() {
+        let repo = Scratch::repo("restore-ignored");
+        repo.write(".env", "TOKEN=old\n");
+        repo.commit_all("first");
+        let start = repo.checkpoint().commit.unwrap();
+        repo.git(&["rm", "--cached", "--quiet", ".env"]);
+        repo.write(".gitignore", ".env\n");
+        repo.write(".env", "TOKEN=new, the only copy\n");
+
+        let before = on_disk(&repo, &[".env"]);
+        forget(&repo.0);
+        let restored = rewind(repo.root(), start, None, Some(vec![".env".into()])).unwrap();
+        assert_eq!(restored.paths, vec![".env".to_string()]);
+        assert_eq!(repo.read(".env").unwrap(), "TOKEN=old\n");
+        assert_recoverable(&repo, &restored.safety, &restored.paths, &before);
+        forget(&repo.0);
+        undo(repo.root(), restored.safety, restored.paths).unwrap();
+        assert_eq!(repo.read(".env").unwrap(), "TOKEN=new, the only copy\n");
+    }
+
+    /// A file another program holds open can't be copied, so nothing at all
+    /// is written — not even the files that could be.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_cant_be_copied_stops_the_rewind_before_anything_changes() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let repo = Scratch::repo("held-open");
+        repo.write("a.txt", "one\n");
+        repo.write("b.txt", "bee\n");
+        repo.commit_all("first");
+        let start = repo.checkpoint().commit.unwrap();
+        repo.write("a.txt", "one, edited\n");
+        repo.write("b.txt", "bee, edited\n");
+        repo.git(&["add", "b.txt"]);
+        let end = repo.checkpoint().commit.unwrap();
+        // Since: an edit that is only on disk, in a file now held open with
+        // no sharing at all.
+        repo.write("b.txt", "bee, edited again\n");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(repo.0.join("b.txt"))
+            .unwrap();
+        forget(&repo.0);
+        let result = rewind(repo.root(), start, Some(end), None);
+        drop(held);
+        let err = result.unwrap_err();
+        assert!(err.contains("b.txt"), "{err}");
+        assert!(err.contains("nothing was changed"), "{err}");
+        assert_eq!(repo.read("a.txt").unwrap(), "one, edited\n");
+        assert_eq!(repo.read("b.txt").unwrap(), "bee, edited again\n");
+    }
+
+    #[test]
+    fn a_file_git_cant_read_is_named() {
+        let err = unreadable(b"error: open(\"src/b.txt\"): Permission denied\nerror: unable to index file 'src/b.txt'\nfatal: adding files failed\n");
+        assert!(err.starts_with("src/b.txt couldn't be read"), "{err}");
+        let err = unreadable(b"fatal: something else\n");
+        assert!(err.contains("something else"), "{err}");
     }
 
     #[test]
