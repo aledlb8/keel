@@ -292,6 +292,68 @@ Send when it finishes and the away log (`paneRefs` and `awakeProjects` in
 `src/lib/island.ts`; `isAwakePane` in `src/lib/parking.ts`). The main agent
 sees the project as parked, with no pane IDs.
 
+## Claude Code over HTTP
+
+With **Hear from Claude Code without starting a process** on (Preferences ›
+Performance, off by default; see [performance](performance.md)), Keel writes
+Claude Code `http` hooks instead of command hooks for UserPromptSubmit,
+PreToolUse (still matching only AskUserQuestion), PostToolUse,
+PermissionRequest, Stop, StopFailure and SessionEnd. SessionStart stays a
+command hook; it runs once per session. Each entry is
+`{"type": "http", "url": "http://127.0.0.1:<port>/claude-hook", "timeout": 1,
+"headers": {"X-Keel-Token": "$KEEL_HOOK_TOKEN", "X-Keel-Port": "$KEEL_HOOK_PORT"},
+"allowedEnvVars": ["KEEL_HOOK_TOKEN", "KEEL_HOOK_PORT"]}`, so the pane's
+capability travels in a header taken from the pane's environment. They go into
+every Claude settings file that holds Keel's groups: the default home's and each
+profile's under `accounts/` (`src-tauri/src/claude_http.rs`,
+`src-tauri/src/hook_config.rs`).
+
+The switch can be turned on only on Windows; only when every Claude Code install
+Keel finds (one launcher per folder on PATH, in the catalogue's search paths and
+beside the detected executable) has a readable version of at least 2.1.63, from
+the executable's version resource or the package beside a shim; and only when
+the default home's settings neither limit hook addresses (`allowedHttpHookUrls`)
+nor leave the two variables out of `httpHookAllowedEnvVars`. Otherwise the reason
+shows under the switch.
+
+An `http` event carries no process identity, so the connection says who sent it.
+While Claude waits for the answer, Keel looks the connecting socket up in the
+system's TCP table (`GetExtendedTcpTable`, `src-tauri/src/tcp_owner.rs`) and
+applies the helper's rule: the sender is the pane's Claude or runs under it,
+with no other agent in between. An event whose sender can't be resolved is
+dropped; one without a token is not looked up. Every request is answered with an
+empty `200` before anything slow, since Claude holds the tool call until then.
+
+The URL needs a port that stays put. The listener's port is saved, with whether
+the switch is on, in `claude-hooks.json` in Keel's config folder, and bound
+exclusively so no second socket can share it. When another Keel holds the port
+(a development build beside the installed one), that Keel answers for this
+one's panes: an event whose token it doesn't know is passed on to the port named
+in `X-Keel-Port`, and the receiving Keel checks the process tree itself. When
+another program holds it, Keel moves to a new port and rewrites the URLs.
+
+Keel puts its command hooks back when it quits, in the files it switched where
+they point at its port. Only a crash leaves the `http` hooks in place: until Keel
+starts again, Claude sessions show a hook error and can wait up to a second on
+each step. At the next launch the listener takes the saved port again and the
+hooks are applied again, or replaced by command hooks where no Keel answers on
+their port.
+
+The switch can't be tried before it is on, and an event that never arrives looks
+like an idle pane, so a Claude pane's screen keeps being read until an `http`
+event arrives from it. A turn there is Enter followed within 15 seconds by
+Claude's busy line. If two such turns in one pane pass without an `http` event
+within 20 seconds of either, Keel turns the switch off, puts the command hooks
+back, and says so once: "Keel went back to its helper for Claude Code"
+(`src/lib/claudeHttpCheck.ts`, `src/lib/claudeHooks.ts`).
+
+With the switch on, Claude posts the whole event, prompt and tool output
+included, to the loopback socket. Keel reads only `session_id`,
+`hook_event_name`, `tool_name`, `source`, `turn_id`, `agent_id`,
+`parent_session_id` and `subagent_type`, from at most 8 MB, and keeps nothing
+else. An event relayed to another Keel carries identifiers only, and the command
+helper still sends identifiers only.
+
 ## Persistence
 
 Accepted IDs are saved immediately with provider and account. Writes are serialized;
