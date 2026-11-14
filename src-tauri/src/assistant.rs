@@ -977,6 +977,11 @@ impl Inner {
     }
 
     fn send_or_keep(&self, text: &str) {
+        // With no phone paired there's nobody to keep it for, and whoever
+        // pairs next mustn't get it. It's in the log.
+        if !self.paired() {
+            return;
+        }
         let waiting = self.outbox.lock().map(|o| !o.is_empty()).unwrap_or(false);
         let keep = if waiting {
             text.to_string()
@@ -1442,6 +1447,8 @@ fn receive(inner: &Arc<Inner>, message: telegram::Message) {
                     id: message.from_id,
                     name: message.from_name.clone(),
                 };
+                // Nothing kept from before this account is theirs.
+                forget_phone(inner);
                 let _ = inner.update(|s| s.owner = Some(owner));
                 inner.log("event", format!("Paired with {}", message.from_name));
                 inner.wake();
@@ -1640,6 +1647,29 @@ fn close_question(inner: &Arc<Inner>) {
             }
         });
     }
+}
+
+/// The paired account is going, or another is taking its place: what was
+/// kept for its phone (replies that couldn't reach it, the question waiting
+/// for its tap) is dropped, so it can't go to whoever pairs next. Called
+/// while the old owner is still on file, so the question's buttons can come
+/// off that phone. Returns how many unsent messages were dropped.
+fn forget_phone(inner: &Arc<Inner>) -> usize {
+    let phone = inner.connected().ok();
+    let question = inner.question.lock().ok().and_then(|mut open| open.take());
+    if let (Some(message), Some((bot, chat))) = (question.and_then(|q| q.message_id), phone) {
+        std::thread::spawn(move || {
+            let _ = bot.drop_buttons(chat, message);
+        });
+    }
+    let dropped = inner
+        .outbox
+        .lock()
+        .map(|mut outbox| std::mem::take(&mut *outbox).len())
+        .unwrap_or(0);
+    inner.save_queue();
+    inner.publish();
+    dropped
 }
 
 /// A pane stopped waiting for input: answered in Keel, or closed. A question
@@ -3337,8 +3367,18 @@ pub fn assistant_pair(manager: Assistant<'_>) -> Snapshot {
 
 #[tauri::command]
 pub fn assistant_unpair(manager: Assistant<'_>) -> Result<Snapshot, String> {
+    let dropped = forget_phone(&manager.inner);
     manager.inner.update(|s| s.owner = None)?;
     manager.inner.log("event", "Unpaired");
+    if dropped > 0 {
+        manager.inner.log(
+            "event",
+            format!(
+                "Dropped {dropped} message{} that hadn't reached that phone",
+                if dropped == 1 { "" } else { "s" }
+            ),
+        );
+    }
     manager.inner.new_pairing_code();
     Ok(manager.inner.snapshot())
 }
