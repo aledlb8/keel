@@ -430,6 +430,36 @@ it("reloads from disk over unsaved edits once you agree", async () => {
   assert.equal(state().externalChange[id], undefined);
 });
 
+it("without a watcher, follows open files whose mtime moved and reads nothing else", async () => {
+  const disk: Record<string, { text: string; mtimeMs: number }> = {
+    "a.ts": { text: "a1", mtimeMs: 1 },
+    "b.ts": { text: "b1", mtimeMs: 1 },
+  };
+  const reads: string[] = [];
+  ipc({
+    workspace_read: (args) => {
+      const rel = String(args.rel);
+      reads.push(rel);
+      return { ...contents, ...disk[rel] };
+    },
+    workspace_mtimes: (args) => (args.rels as string[]).map((rel) => disk[rel]?.mtimeMs ?? null),
+  });
+  await state().openFile("a.ts");
+  await state().openFile("b.ts");
+  reads.length = 0;
+  disk["b.ts"] = { text: "b2", mtimeMs: 2 };
+  await state().pollOpenFiles();
+  await tick();
+  await tick();
+  assert.deepEqual(reads, ["b.ts"]);
+  assert.equal(state().buffers[fileTabId("b.ts")], "b2");
+  assert.equal(state().buffers[fileTabId("a.ts")], "a1");
+  reads.length = 0;
+  await state().pollOpenFiles();
+  await tick();
+  assert.deepEqual(reads, []);
+});
+
 it("lists unsaved files in this project and in stashed ones", async () => {
   ipc({ workspace_read: () => contents });
   await state().openFile("a.ts");

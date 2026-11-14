@@ -271,6 +271,28 @@ fn decode_text(bytes: Vec<u8>, truncated: bool) -> (String, bool) {
     }
 }
 
+/// When each file was last written (as [`FileContents::mtime_ms`] counts it),
+/// or `None` for one that is gone or isn't a file. The polling fallback asks
+/// this every few seconds for the open files, so it never reads contents
+/// that haven't changed.
+#[tauri::command]
+pub async fn workspace_mtimes(root: String, rels: Vec<String>) -> Result<Vec<Option<u64>>, String> {
+    crate::blocking::run(move || {
+        let root = crate::roots::require(&root)?;
+        Ok(rels
+            .iter()
+            .map(|rel| {
+                resolve_existing(&root, rel)
+                    .ok()
+                    .and_then(|path| fs::metadata(path).ok())
+                    .filter(|meta| meta.is_file())
+                    .map(|meta| mtime_ms(&meta))
+            })
+            .collect())
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn workspace_write(
     root: String,
@@ -722,6 +744,21 @@ mod tests {
         assert!(file.truncated);
         assert!(!file.lossy);
         assert_eq!(file.text.len(), MAX_READ as usize - 1);
+    }
+
+    #[test]
+    fn mtimes_match_reads_and_say_none_for_what_is_gone() {
+        let dir = Scratch::new("mtimes");
+        fs::write(dir.0.join("a.txt"), "a").unwrap();
+        fs::create_dir_all(dir.0.join("folder")).unwrap();
+        let root = dir.root_str();
+        let read = block_read(&root, "a.txt").expect("read");
+        let mtimes = tauri::async_runtime::block_on(workspace_mtimes(
+            root,
+            vec!["a.txt".into(), "missing.txt".into(), "folder".into()],
+        ))
+        .expect("mtimes");
+        assert_eq!(mtimes, vec![Some(read.mtime_ms), None, None]);
     }
 
     #[test]

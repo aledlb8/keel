@@ -102,6 +102,7 @@ pub fn run() {
             roots::project_pick,
             workspace::workspace_list,
             workspace::workspace_read,
+            workspace::workspace_mtimes,
             workspace::workspace_write,
             workspace::workspace_create,
             workspace::workspace_delete,

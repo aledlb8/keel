@@ -53,11 +53,14 @@ export function Inspector({
     setRoot(projectPath);
   }, [projectPath, setRoot]);
 
+  // No watcher for this folder (a network drive, say): look every few
+  // seconds instead — git, the tree, and the files open in editors.
   useEffect(() => {
     if (!projectPath || fsWatch) return;
     const timer = window.setInterval(() => {
       void useWorkspace.getState().refreshGit();
       void useWorkspace.getState().refreshTree();
+      void useWorkspace.getState().pollOpenFiles();
     }, 4000);
     return () => window.clearInterval(timer);
   }, [projectPath, fsWatch]);

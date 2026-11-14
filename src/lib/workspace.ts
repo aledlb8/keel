@@ -45,6 +45,11 @@ export function workspaceRead(root: string, rel: string): Promise<FileContents> 
   return invoke("workspace_read", { root, rel });
 }
 
+/** When each file was last written, as `mtimeMs`; null for one that is gone. */
+export function workspaceMtimes(root: string, rels: string[]): Promise<(number | null)[]> {
+  return invoke("workspace_mtimes", { root, rels });
+}
+
 export function workspaceWrite(
   root: string,
   rel: string,

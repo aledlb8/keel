@@ -344,6 +344,11 @@ interface WorkspaceState {
   keepMine: (id: string) => Promise<void>;
 
   setFsWatch: (on: boolean) => void;
+  /**
+   * The watcher's stand-in for open files: any whose file was written since
+   * it was read is read again, so clean tabs follow the disk without it.
+   */
+  pollOpenFiles: () => Promise<void>;
   bumpRecent: () => void;
   /** Watcher event: stamp recent files, refresh this folder if it is on screen. */
   applyFsChange: (root: string, rels: string[], git: boolean) => void;
@@ -1157,6 +1162,36 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     set({ tab });
   },
   setFsWatch: (fsWatch) => set({ fsWatch }),
+  pollOpenFiles: async () => {
+    const root = get().root;
+    if (!root) return;
+    const tabs = get().editors.filter((tab) => tab.kind === "file" && !get().editorLoading[tab.id]);
+    if (tabs.length === 0) return;
+    const version = projectVersion;
+    let mtimes: (number | null)[];
+    try {
+      // A stat each, not a read: this runs every few seconds.
+      mtimes = await api.workspaceMtimes(root, tabs.map((tab) => tab.rel));
+    } catch {
+      return;
+    }
+    if (version !== projectVersion) return;
+    tabs.forEach((tab, index) => {
+      const now = get();
+      const snapshot = now.snapshots[tab.id];
+      if (!now.editors.includes(tab) || now.editorLoading[tab.id]) return;
+      const mtime = mtimes[index] ?? null;
+      const flag = now.externalChange[tab.id];
+      if (now.editorErrors[tab.id]) {
+        // Couldn't be read; try again once it's back.
+        if (mtime !== null) void reloadTab(tab.id, set, get);
+        return;
+      }
+      if (!snapshot) return;
+      if (mtime === null ? flag === "deleted" : mtime === snapshot.mtimeMs && flag !== "deleted") return;
+      void reloadTab(tab.id, set, get);
+    });
+  },
   bumpRecent: () => set({ recentEpoch: get().recentEpoch + 1 }),
   applyFsChange: (root, rels, git) => {
     pruneRecent();
