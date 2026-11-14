@@ -10,18 +10,21 @@
  *
  * Text shaped like `withShortcut` output ("Save (Ctrl+S)") gets its chord drawn
  * as keys, and anything after a blank line is set as a quieter second part.
+ *
+ * The keyboard gets the same tips. A control reached with Tab shows its tip
+ * after the same rest a pointer needs, and loses it when focus moves on or a
+ * key is pressed (Escape included). Focus a click caused never shows one.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { focusWantsTip, tipDelay } from "@/lib/tips";
+
 const TIP = "kTip";
 /** Which aria attribute we filled in when we took the title, so it can follow. */
 const ARIA = "kTipAria";
 
-const OPEN_DELAY = 450;
-/** Moving to a neighbour within this long of a tip closing skips the delay. */
-const SKIP_WINDOW = 350;
 const GAP = 6;
 const EDGE = 8;
 
@@ -67,6 +70,28 @@ function anchorFor(start: EventTarget | null): HTMLElement | null {
   return null;
 }
 
+/**
+ * The focused control's own tip. Unlike the pointer, focus lands on the control
+ * itself, so a title on some wrapper further up is not about it.
+ */
+function ownTip(el: HTMLElement): HTMLElement | null {
+  const title = el.getAttribute("title");
+  if (title) {
+    adopt(el, title);
+    return el;
+  }
+  return el.dataset[TIP] ? el : null;
+}
+
+/** Keyboard focus as the platform judges it — the test that draws the ring. */
+function focusVisible(el: HTMLElement): boolean {
+  try {
+    return el.matches(":focus-visible");
+  } catch {
+    return false;
+  }
+}
+
 type Tip = { anchor: HTMLElement; text: string };
 
 export function TitleTips() {
@@ -78,6 +103,8 @@ export function TitleTips() {
     let timer: number | undefined;
     let pending: HTMLElement | null = null;
     let lastClosed = 0;
+    /** A pointer was pressed after the last key: focus now is the mouse's doing. */
+    let pointerSinceKey = false;
 
     const show = (anchor: HTMLElement) => {
       const text = anchor.dataset[TIP];
@@ -91,14 +118,13 @@ export function TitleTips() {
       setTip(null);
     };
 
-    const onOver = (event: PointerEvent) => {
-      const anchor = anchorFor(event.target);
-      const current = tipRef.current?.anchor ?? pending;
-      if (anchor === current) return;
+    /** Show `anchor`'s tip, at once or after the rest, replacing any other. */
+    const schedule = (anchor: HTMLElement | null) => {
       const open = tipRef.current !== null;
       hide();
-      if (!anchor || event.buttons) return;
-      if (open || performance.now() - lastClosed < SKIP_WINDOW) {
+      if (!anchor) return;
+      const delay = tipDelay(open, lastClosed, performance.now());
+      if (delay === 0) {
         show(anchor);
         return;
       }
@@ -106,12 +132,60 @@ export function TitleTips() {
       timer = window.setTimeout(() => {
         pending = null;
         if (anchor.isConnected) show(anchor);
-      }, OPEN_DELAY);
+      }, delay);
+    };
+
+    const onOver = (event: PointerEvent) => {
+      const anchor = anchorFor(event.target);
+      const current = tipRef.current?.anchor ?? pending;
+      if (anchor === current) return;
+      schedule(event.buttons ? null : anchor);
+    };
+
+    const onFocusIn = (event: FocusEvent) => {
+      const el = event.target;
+      if (!(el instanceof HTMLElement)) return;
+      if (!focusWantsTip(focusVisible(el), pointerSinceKey)) return;
+      const anchor = ownTip(el);
+      if (!anchor || anchor === (tipRef.current?.anchor ?? pending)) return;
+      schedule(anchor);
+    };
+
+    // Focus moving off the control takes its tip, whether it was showing for
+    // focus or for the pointer.
+    const onFocusOut = (event: FocusEvent) => {
+      const current = tipRef.current?.anchor ?? pending;
+      if (current && event.target === current) hide();
+    };
+
+    const onPointerDown = () => {
+      pointerSinceKey = true;
+      hide();
+    };
+
+    // Any key puts a tip away — Escape, a shortcut, the Tab that is about to
+    // move focus (which brings the next control's tip in its own time).
+    const onKeyDown = () => {
+      pointerSinceKey = false;
+      hide();
     };
 
     // Leaving the window entirely never fires a pointerover elsewhere.
     const onOut = (event: PointerEvent) => {
       if (!event.relatedTarget) hide();
+    };
+
+    // A scroll moves an anchor out from under its tip — but only a scroll of
+    // something the anchor sits in: a terminal printing in another pane
+    // scrolls all day and says nothing about it. A tip still waiting on the
+    // focused control stays, because Tab scrolls the control into view just
+    // after focusing it, and the tip measures where it is when it opens.
+    const onScroll = (event: Event) => {
+      const current = tipRef.current?.anchor ?? pending;
+      if (!current) return;
+      if (event.target instanceof Node && !event.target.contains(current)) return;
+      if (!tipRef.current && current === document.activeElement) return;
+      hide();
     };
 
     // Titles React sets or changes after we took them over.
@@ -137,10 +211,12 @@ export function TitleTips() {
 
     document.addEventListener("pointerover", onOver, true);
     document.addEventListener("pointerout", onOut, true);
-    document.addEventListener("pointerdown", hide, true);
-    document.addEventListener("keydown", hide, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    document.addEventListener("focusout", onFocusOut, true);
     document.addEventListener("wheel", hide, { capture: true, passive: true });
-    document.addEventListener("scroll", hide, true);
+    document.addEventListener("scroll", onScroll, true);
     window.addEventListener("blur", hide);
     window.addEventListener("resize", hide);
     return () => {
@@ -148,10 +224,12 @@ export function TitleTips() {
       observer.disconnect();
       document.removeEventListener("pointerover", onOver, true);
       document.removeEventListener("pointerout", onOut, true);
-      document.removeEventListener("pointerdown", hide, true);
-      document.removeEventListener("keydown", hide, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+      document.removeEventListener("focusout", onFocusOut, true);
       document.removeEventListener("wheel", hide, true);
-      document.removeEventListener("scroll", hide, true);
+      document.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("blur", hide);
       window.removeEventListener("resize", hide);
     };
