@@ -8,7 +8,9 @@
  *    and drain panes under a dialog.
  *  - WebView2 treats F5 / Ctrl+R / zoom as browser chrome and would reload
  *    the webview, killing every agent. Native accelerator keys are disabled
- *    separately on Windows; this is the JS layer, including macOS/Linux.
+ *    separately on Windows; this is the JS layer, including macOS/Linux. The
+ *    one exception is Ctrl+R in a terminal where the native guard holds
+ *    (`chromeKeyGoesToTerminal`): there it is history search, not a reload.
  */
 
 import { matchShortcut, type Chord } from "./keymap.ts";
@@ -64,6 +66,45 @@ export function isBrowserChromeKey(event: {
     event.code === "Equal" ||
     event.code === "Minus" ||
     event.code === "Digit0"
+  );
+}
+
+/** The keydown landed in a terminal: xterm's helper textarea has the caret. */
+export function isTerminalTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as { classList?: { contains: (name: string) => boolean } };
+  return el.classList?.contains("xterm-helper-textarea") ?? false;
+}
+
+/**
+ * WebView2's own reload and zoom chords are switched off natively, so a page
+ * that lets one through cannot reload itself (`disable_browser_accelerator_keys`
+ * in lib.rs, for the main window and every window opened after it). Only
+ * WebView2 has that switch; Keel runs on it on Windows.
+ */
+export function nativeReloadGuard(userAgent: string): boolean {
+  return /Windows/i.test(userAgent);
+}
+
+/**
+ * Ctrl+R is reverse history search in PowerShell, bash and Claude Code, and a
+ * reload to a browser. It goes to the terminal only where it cannot reload the
+ * webview: pressed in a terminal, with the native guard in place. Everywhere
+ * else — a sidebar row, the editor, a platform without the guard — it stays
+ * blocked, and so do F5, Ctrl+Shift+R and the zoom chords everywhere.
+ */
+export function chromeKeyGoesToTerminal(
+  event: ShortcutEvent,
+  where: { terminal: boolean; nativeGuard: boolean },
+): boolean {
+  return (
+    where.terminal &&
+    where.nativeGuard &&
+    event.code === "KeyR" &&
+    event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.metaKey
   );
 }
 

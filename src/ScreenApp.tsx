@@ -26,7 +26,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Toaster } from "@/components/ui/sonner";
-import { isBrowserChromeKey } from "@/lib/appShortcuts";
+import {
+  chromeKeyGoesToTerminal,
+  isBrowserChromeKey,
+  isTerminalTarget,
+  nativeReloadGuard,
+} from "@/lib/appShortcuts";
 import { waitingPanes } from "@/lib/island";
 import { bindingFor, isEditableTarget, matchesBinding, matchShortcut } from "@/lib/keymap";
 import { needsYouPhrase } from "@/lib/paneStatus";
@@ -260,13 +265,22 @@ function ScreenBar({ screenId }: { screenId: string }) {
   );
 }
 
+const NATIVE_RELOAD_GUARD = nativeReloadGuard(navigator.userAgent);
+
 /** The shortcuts that mean something in a window with one deck in it. */
 function useScreenShortcuts(label: string, screenId: string) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const focus = document.activeElement;
       if (focus instanceof HTMLElement && focus.closest("[data-shortcut-recorder]")) return;
-      if (isBrowserChromeKey(event)) {
+      // Ctrl+R in a terminal is history search, where it cannot reload.
+      if (
+        isBrowserChromeKey(event) &&
+        !chromeKeyGoesToTerminal(event, {
+          terminal: isTerminalTarget(event.target),
+          nativeGuard: NATIVE_RELOAD_GUARD,
+        })
+      ) {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();

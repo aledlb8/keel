@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  chromeKeyGoesToTerminal,
   isAppModalOpen,
   isBrowserChromeKey,
+  isTerminalTarget,
   isWindowManagementAction,
+  nativeReloadGuard,
   radixDialogOpen,
   shouldIgnoreAppShortcut,
   type ShortcutEvent,
@@ -71,6 +74,57 @@ describe("isBrowserChromeKey", () => {
     );
     assert.equal(isBrowserChromeKey(key("KeyN", { ctrlKey: true })), false);
     assert.equal(isBrowserChromeKey(key("Tab", { ctrlKey: true })), false);
+  });
+});
+
+describe("chromeKeyGoesToTerminal", () => {
+  const guarded = { terminal: true, nativeGuard: true };
+
+  it("lets Ctrl+R reach a terminal where it cannot reload", () => {
+    assert.equal(chromeKeyGoesToTerminal(key("KeyR", { ctrlKey: true }), guarded), true);
+  });
+
+  it("keeps blocking it outside a terminal and without the native guard", () => {
+    const chord = key("KeyR", { ctrlKey: true });
+    assert.equal(chromeKeyGoesToTerminal(chord, { terminal: false, nativeGuard: true }), false);
+    assert.equal(chromeKeyGoesToTerminal(chord, { terminal: true, nativeGuard: false }), false);
+  });
+
+  it("keeps blocking the hard reload, Cmd+R, F5 and zoom even in a terminal", () => {
+    for (const chord of [
+      key("KeyR", { ctrlKey: true, shiftKey: true }),
+      key("KeyR", { metaKey: true }),
+      key("KeyR", { ctrlKey: true, altKey: true }),
+      key("F5"),
+      key("Equal", { ctrlKey: true }),
+      key("Digit0", { ctrlKey: true }),
+    ]) {
+      assert.equal(chromeKeyGoesToTerminal(chord, guarded), false, chord.code);
+    }
+  });
+});
+
+describe("nativeReloadGuard", () => {
+  it("holds on WebView2 on Windows only", () => {
+    assert.equal(
+      nativeReloadGuard("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/131.0"),
+      true,
+    );
+    assert.equal(nativeReloadGuard("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)"), false);
+    assert.equal(nativeReloadGuard("Mozilla/5.0 (X11; Linux x86_64)"), false);
+  });
+});
+
+describe("isTerminalTarget", () => {
+  it("is xterm's helper textarea and nothing else", () => {
+    const xterm = {
+      classList: { contains: (name: string) => name === "xterm-helper-textarea" },
+    } as unknown as EventTarget;
+    const field = { classList: { contains: () => false } } as unknown as EventTarget;
+    assert.equal(isTerminalTarget(xterm), true);
+    assert.equal(isTerminalTarget(field), false);
+    assert.equal(isTerminalTarget({} as EventTarget), false);
+    assert.equal(isTerminalTarget(null), false);
   });
 });
 

@@ -46,8 +46,11 @@ import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { AskHost } from "@/components/AskHost";
 import {
+  chromeKeyGoesToTerminal,
   isAppModalOpen,
   isBrowserChromeKey,
+  isTerminalTarget,
+  nativeReloadGuard,
   radixDialogOpen,
   shouldIgnoreAppShortcut,
 } from "@/lib/appShortcuts";
@@ -84,6 +87,7 @@ import { useWorkspace } from "@/state/workspace";
 
 const SIDEBAR_KEY = "keel.sidebar";
 const INSPECTOR_KEY = "keel.inspector";
+const NATIVE_RELOAD_GUARD = nativeReloadGuard(navigator.userAgent);
 
 export default function App() {
   const launching = useKeel((state) => state.launcher);
@@ -273,7 +277,14 @@ export default function App() {
 
       // WebView2 would otherwise reload (F5 / Ctrl+R) or zoom. Do this even
       // on repeat so holding F5 cannot slip through after the first press.
-      if (isBrowserChromeKey(event)) {
+      // Ctrl+R in a terminal is history search, where it cannot reload.
+      if (
+        isBrowserChromeKey(event) &&
+        !chromeKeyGoesToTerminal(event, {
+          terminal: isTerminalTarget(event.target),
+          nativeGuard: NATIVE_RELOAD_GUARD,
+        })
+      ) {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
