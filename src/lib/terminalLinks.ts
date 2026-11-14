@@ -588,3 +588,22 @@ export function createProber<T>(
     return result;
   };
 }
+
+/**
+ * The paths a selection could mean, for "Open in editor". Besides what the
+ * scan finds, the whole selection counts, since selecting is how a path with
+ * spaces in it gets picked out.
+ */
+export function pathsInSelection(selection: string): PathMatch[] {
+  const text = selection.trim();
+  if (!text || text.length > 1024 || /[\r\n]/.test(text)) return [];
+  const found = findPaths(text);
+  const whole = /^(["'`]?)(.+?)\1$/.exec(text);
+  if (whole && SPACE.test(whole[2]!)) {
+    const inner = whole[2]!;
+    const location = /:(\d{1,7})(?::(\d{1,7}))?$/.exec(inner);
+    const path = location && location.index > 1 ? inner.slice(0, location.index) : inner;
+    push(found, 0, text.length, path, num(location?.[1]), num(location?.[2]));
+  }
+  return found;
+}

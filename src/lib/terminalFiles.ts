@@ -159,6 +159,19 @@ export async function openPaneFileAt(
   openPaneFile(paneId, found.path, line, column);
 }
 
+/** The first file a selection names, for "Open in editor". */
+export async function openSelectedPath(paneId: string, matches: readonly PathMatch[]): Promise<void> {
+  const files = await resolveFiles(paneId, matches);
+  const best = [...files].sort(
+    (a, b) => b.match.end - b.match.start - (a.match.end - a.match.start),
+  )[0];
+  if (!best) {
+    toast.error("Couldn't find that file");
+    return;
+  }
+  openPaneFile(paneId, best.path, best.match.line, best.match.column);
+}
+
 export function openWebLink(url: string) {
   void openUrl(url).catch(() => toast.error("Couldn't open that link"));
 }

@@ -11,6 +11,7 @@ import {
   joinPath,
   normalizePath,
   pathCandidates,
+  pathsInSelection,
   pickLinks,
   plausiblePath,
   quotePath,
@@ -456,6 +457,22 @@ describe("isLinkGesture", () => {
     assert.equal(isLinkGesture({ ctrlKey: true, metaKey: false }), true);
     assert.equal(isLinkGesture({ ctrlKey: false, metaKey: true }), true);
     assert.equal(isLinkGesture({ ctrlKey: false, metaKey: false }), false);
+  });
+});
+
+describe("pathsInSelection", () => {
+  it("takes a selected path with spaces whole", () => {
+    const found = pathsInSelection("  C:\\Program Files\\App\\log.txt:3 ");
+    assert.ok(found.some((match) => match.path === "C:\\Program Files\\App\\log.txt" && match.line === 3));
+  });
+
+  it("finds a path in a selected phrase", () => {
+    assert.ok(pathsInSelection("error in src/a.ts:4").some((match) => match.path === "src/a.ts"));
+  });
+
+  it("refuses selections across lines or of nothing", () => {
+    assert.deepEqual(pathsInSelection("src/a.ts\nsrc/b.ts"), []);
+    assert.deepEqual(pathsInSelection("   "), []);
   });
 });
 

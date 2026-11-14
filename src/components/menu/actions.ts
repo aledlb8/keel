@@ -28,6 +28,7 @@ import {
   Folders,
   FolderOutput,
   FileSearch,
+  FileText,
   Forward,
   Keyboard,
   Layers,
@@ -63,6 +64,8 @@ import type { TitlebarActions } from "@/components/Titlebar";
 import { WorkspaceGlyph } from "@/components/WorkspaceMark";
 import { pickProjectFolder as pickRegisteredFolder } from "@/lib/backend";
 import { canHandOff, handoffTargets, targetLabel } from "@/lib/handoff";
+import { openSelectedPath } from "@/lib/terminalFiles";
+import { pathsInSelection } from "@/lib/terminalLinks";
 import { agentAccent } from "@/lib/tokens";
 import type { Agent } from "@/lib/types";
 import { lookingAt, waitingPanes } from "@/lib/island";
@@ -990,6 +993,9 @@ export function paneMenu(
 /** Right-clicking the terminal itself: text first, then the pane's actions. */
 export function terminalMenu(projectId: string, paneId: string): MenuEntry[] {
   const terminal = terminalCommands(paneId);
+  // A selected path opens the way Ctrl+clicking it would; whether the file is
+  // there is only asked once you pick it.
+  const selectedPaths = terminal.hasSelection() ? pathsInSelection(terminal.selection()) : [];
   return [
     {
       kind: "item",
@@ -999,6 +1005,16 @@ export function terminalMenu(projectId: string, paneId: string): MenuEntry[] {
       disabled: !terminal.hasSelection(),
       onSelect: terminal.copy,
     },
+    ...(selectedPaths.length > 0
+      ? ([
+          {
+            kind: "item",
+            label: "Open in editor",
+            icon: FileText,
+            onSelect: () => void openSelectedPath(paneId, selectedPaths),
+          },
+        ] satisfies MenuEntry[])
+      : []),
     {
       kind: "item",
       label: "Paste",

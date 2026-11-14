@@ -364,6 +364,7 @@ export function terminalCommands(paneId: string) {
   const api = () => slot()?.find.current;
   return {
     hasSelection: () => term()?.hasSelection() ?? false,
+    selection: () => term()?.getSelection() ?? "",
     copy: () => {
       const current = term();
       if (current?.hasSelection()) {
