@@ -6,6 +6,7 @@
 import { listen } from "@tauri-apps/api/event";
 
 import { invoke } from "./invoke.ts";
+import type { NoticeWindow } from "./usageAlerts.ts";
 
 export type AssistantPhase = "off" | "connecting" | "online" | "error";
 export type AssistantForward = "never" | "background" | "always";
@@ -126,9 +127,11 @@ export const assistantIpc = {
     invoke<void>("assistant_answer", { question, choice }),
   /**
    * A usage warning the desktop just showed, for the phone as a plain notice.
-   * Rust sends it only to a paired phone, unpaused, with the setting on.
+   * Rust sends it only to a paired phone, unpaused, with the setting on, and
+   * only once per window of that login — across launches and Keels.
    */
-  usageNotice: (text: string) => invoke<void>("assistant_usage_notice", { text }),
+  usageNotice: (text: string, notice: NoticeWindow) =>
+    invoke<void>("assistant_usage_notice", { text, notice }),
   /** Whether any Keel window has focus, whenever that changes. */
   focus: (focused: boolean) => invoke<void>("assistant_focus", { focused }),
   toolResult: (callId: string, ok: boolean, text: string) =>

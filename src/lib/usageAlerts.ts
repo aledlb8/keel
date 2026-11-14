@@ -136,6 +136,30 @@ function limitName(label: string): string {
 }
 
 /**
+ * Which window of which login a phone notice is about. The desktop warns once
+ * per launch, which is fine for a toast but spam on a phone, so Rust keeps
+ * the notices it sent on disk and sends each window's once (see
+ * src-tauri/src/usage_notices.rs).
+ */
+export interface NoticeWindow {
+  /** `usageKey` of the login. */
+  login: string;
+  /** The window's label: "5h", "wk", a model's name. */
+  window: string;
+  resetsAt: number | null;
+  windowMinutes: number;
+}
+
+export function noticeWindow(alert: UsageAlert): NoticeWindow {
+  return {
+    login: alert.key,
+    window: alert.window.label,
+    resetsAt: alert.window.resetsAt,
+    windowMinutes: alert.window.windowMinutes,
+  };
+}
+
+/**
  * The same alert as one line for the phone: "Claude Code (Work) has used 92%
  * of its 5-hour limit. Resets today at 14:30."
  */

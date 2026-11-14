@@ -10,7 +10,9 @@
  *
  * Each poll also checks for windows worth a warning (`usageAlerts`) and raises
  * one toast per window per login. The memory of what was warned about lives
- * at module level, so it lasts the whole launch whatever remounts.
+ * at module level, so it lasts the whole launch whatever remounts. A paired
+ * phone gets the same warning once per window, not once per launch: Rust
+ * keeps what it sent on disk.
  *
  * Each poll tells the backend which logins have their CLI running right now
  * (`liveLogins`): a running CLI renews its own expired sign-in, so the backend
@@ -45,7 +47,13 @@ import {
   type UsageSnapshot,
 } from "@/lib/usage";
 import { assistantIpc } from "@/lib/assistant";
-import { alertMessage, alertNotice, usageAlerts, type AlertMemory } from "@/lib/usageAlerts";
+import {
+  alertMessage,
+  alertNotice,
+  noticeWindow,
+  usageAlerts,
+  type AlertMemory,
+} from "@/lib/usageAlerts";
 import { quietActive } from "@/lib/settings";
 
 let alertMemory: AlertMemory = new Map();
@@ -57,9 +65,10 @@ function warn(logins: Iterable<LoginUsage>, accounts: AgentAccount[]): void {
   const now = Date.now();
   const { alerts, memory } = usageAlerts(alertMemory, logins, now);
   alertMemory = memory;
-  // The same warnings reach a paired phone as plain notices: the decision
-  // above is the only one, so the phone hears each exactly when the toast
-  // shows. Rust checks pairing, pause and the setting again before sending.
+  // The same warnings reach a paired phone as plain notices, decided above.
+  // The toast comes back each launch; Rust remembers on disk what the phone
+  // was sent and sends each window once, and checks pairing, pause and the
+  // setting again before sending.
   const assistant = useAssistant.getState().snapshot;
   const phone = Boolean(
     assistant?.tokenSet && assistant.owner && assistant.enabled && assistant.usageNotices,
@@ -73,7 +82,11 @@ function warn(logins: Iterable<LoginUsage>, accounts: AgentAccount[]): void {
     const login = profileLabel(alert.accountId, accounts);
     const { title, description } = alertMessage(alert, login, now);
     if (!quiet) toast.warning(title, { description, duration: WARNING_MS });
-    if (phone) void assistantIpc.usageNotice(alertNotice(alert, login, now)).catch(() => {});
+    if (phone) {
+      void assistantIpc
+        .usageNotice(alertNotice(alert, login, now), noticeWindow(alert))
+        .catch(() => {});
+    }
   }
 }
 

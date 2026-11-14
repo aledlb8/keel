@@ -3203,11 +3203,16 @@ pub async fn assistant_send(manager: Assistant<'_>, text: String) -> Result<(), 
 
 /// A login crossed 90% of a usage window, or is on course to run out before
 /// it resets: the same fact the desktop just toasted, sent to the phone as a
-/// plain Keel notice. No model turn, so it costs no tokens. The window decides
-/// when (once per window per login); this only decides whether it goes.
-/// Paused, nothing goes, and nothing is kept for later: by then it's old news.
+/// plain Keel notice. No model turn, so it costs no tokens. The desktop warns
+/// once per launch; the phone hears each window of each login once, across
+/// launches and Keels (`usage_notices`). Paused, nothing goes, and nothing is
+/// kept for later: by then it's old news.
 #[tauri::command]
-pub async fn assistant_usage_notice(manager: Assistant<'_>, text: String) -> Result<(), String> {
+pub async fn assistant_usage_notice(
+    manager: Assistant<'_>,
+    text: String,
+    notice: crate::usage_notices::NoticeWindow,
+) -> Result<(), String> {
     let inner = manager.inner.clone();
     crate::blocking::run(move || {
         let text = text.trim().to_string();
@@ -3217,6 +3222,15 @@ pub async fn assistant_usage_notice(manager: Assistant<'_>, text: String) -> Res
             .map(|s| s.usage_notices_go())
             .unwrap_or(false);
         if text.is_empty() || !goes {
+            return Ok(());
+        }
+        let first = inner
+            .app
+            .path()
+            .app_config_dir()
+            .map(|dir| crate::usage_notices::claim(&dir, &notice, now_ms()))
+            .unwrap_or(true);
+        if !first {
             return Ok(());
         }
         inner.log("event", format!("Sent to your phone: {text}"));

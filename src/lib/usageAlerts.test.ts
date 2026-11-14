@@ -6,6 +6,7 @@ import {
   alertMessage,
   alertNotice,
   formatResetAt,
+  noticeWindow,
   usageAlerts,
   type AlertMemory,
   type UsageAlert,
@@ -156,6 +157,15 @@ describe("alertMessage", () => {
       alertNotice(alert("hot", win(92.4, now + 2.5 * HOUR)), "Work", now, clock),
       "Claude (Work) has used 92% of its 5-hour limit. Resets today at 14:30.",
     );
+  });
+
+  it("names the login and window the phone notice is about, for sending it once", () => {
+    assert.deepEqual(noticeWindow(alert("pace", win(78, now + 2 * HOUR, "wk", 10_080))), {
+      login: "claude:work",
+      window: "wk",
+      resetsAt: now + 2 * HOUR,
+      windowMinutes: 10_080,
+    });
   });
 });
 

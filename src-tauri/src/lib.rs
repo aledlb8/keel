@@ -34,6 +34,7 @@ mod trail;
 mod trail_read;
 mod trash;
 mod usage;
+mod usage_notices;
 mod vpn;
 mod vpn_profile;
 mod vpn_proxy;
