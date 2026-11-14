@@ -3300,7 +3300,7 @@ export function startAttentionTracking(): () => void {
     ) {
       useKeel.setState({ status: next, doneAt: nextDoneAt });
     }
-    // Apart, so a turn's clock never re-renders what only reads status.
+    // Written only when a turn starts, ends or goes quiet: never once a tick.
     const turnChanged = !sameTimes(nextTurn, state.turnStart);
     const quietChanged = !sameTimes(nextQuiet, state.quietSince);
     if (turnChanged || quietChanged) {
