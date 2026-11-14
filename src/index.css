@@ -336,6 +336,24 @@
     --keel-ease-fold: cubic-bezier(0.32, 0.72, 0, 1);
 
     /*
+     * Four durations beside the curves, so things that move alike take the
+     * same time.
+     *
+     *   quick   a tint answering the pointer: hover, press, a colour change
+     *   brief   something small coming or going: a chip, a tip, a fade
+     *   settle  something opening into place: a row, a fold, a new pane
+     *   fold    a shape changing size: a dock folding to its rail
+     *
+     * The few motions with a character of their own — the island's stretch,
+     * swap and shake, the working light, the window fading while you are
+     * away — keep their own times.
+     */
+    --keel-dur-quick: 110ms;
+    --keel-dur-brief: 160ms;
+    --keel-dur-settle: 220ms;
+    --keel-dur-fold: 420ms;
+
+    /*
      * Two lifts, and the shadow things rest on. A dock and an unfocused pane
      * sit on `lift-rest`; the focused pane gets the first lift; the top of the
      * stack — menus, dialogs, toasts — gets the second.
@@ -541,8 +559,8 @@
         text-align: left;
         cursor: default;
         transition:
-            background-color 110ms ease,
-            color 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     /*
@@ -588,7 +606,7 @@
         text-overflow: ellipsis;
         white-space: nowrap;
         color: var(--keel-text-dim);
-        transition: color 110ms ease;
+        transition: color var(--keel-dur-quick) ease;
     }
 
     .k-row:hover .k-row-name,
@@ -655,13 +673,13 @@
      */
     .k-row[data-motion="enter"] {
         overflow: hidden;
-        animation: k-row-in 220ms var(--keel-ease-settle) both;
+        animation: k-row-in var(--keel-dur-settle) var(--keel-ease-settle) both;
     }
 
     .k-row[data-motion="leave"] {
         overflow: hidden;
         pointer-events: none;
-        animation: k-row-out 170ms var(--keel-ease-leave) forwards;
+        animation: k-row-out var(--keel-dur-brief) var(--keel-ease-leave) forwards;
     }
 
     /*
@@ -679,8 +697,8 @@
         grid-template-rows: 0fr;
         opacity: 0;
         transition:
-            grid-template-rows 200ms var(--keel-ease-settle),
-            opacity 140ms ease;
+            grid-template-rows var(--keel-dur-settle) var(--keel-ease-settle),
+            opacity var(--keel-dur-brief) ease;
     }
 
     .k-fold[data-open="true"] {
@@ -690,14 +708,14 @@
 
     /* Shutting is quicker than opening — you already know what is in there. */
     .k-fold:not([data-open="true"]) {
-        transition-duration: 160ms, 120ms;
+        transition-duration: var(--keel-dur-brief), var(--keel-dur-quick);
     }
 
     .k-fold-body {
         min-height: 0;
         overflow: hidden;
         transform: translateY(-3px);
-        transition: transform 200ms var(--keel-ease-settle);
+        transition: transform var(--keel-dur-settle) var(--keel-ease-settle);
     }
 
     .k-fold[data-open="true"] > .k-fold-body {
@@ -715,8 +733,8 @@
     .k-drop-zone {
         border-radius: var(--keel-r-control);
         transition:
-            background-color 120ms ease,
-            box-shadow 120ms ease;
+            background-color var(--keel-dur-quick) ease,
+            box-shadow var(--keel-dur-quick) ease;
     }
 
     .k-drop-zone[data-drop="true"] {
@@ -737,8 +755,8 @@
      */
     .k-pane-head {
         transition:
-            background-color 140ms ease,
-            box-shadow 140ms ease;
+            background-color var(--keel-dur-brief) ease,
+            box-shadow var(--keel-dur-brief) ease;
     }
 
     .k-pane-head[data-focused="true"] {
@@ -750,7 +768,7 @@
 
     .k-pane-title {
         color: var(--keel-text-faint);
-        transition: color 140ms ease;
+        transition: color var(--keel-dur-brief) ease;
     }
 
     .k-pane-head[data-focused="true"] .k-pane-title {
@@ -770,16 +788,16 @@
     /* A closing pane shrinks back into the ground before it is removed. */
     .k-pane-out {
         pointer-events: none;
-        animation: k-pane-out 170ms var(--keel-ease-leave) forwards;
+        animation: k-pane-out var(--keel-dur-brief) var(--keel-ease-leave) forwards;
     }
 
     /* The drop preview on the canvas settles in rather than popping. */
     .k-fade-in {
-        animation: k-fade-in 140ms ease-out both;
+        animation: k-fade-in var(--keel-dur-brief) ease-out both;
     }
 
     .k-chip-in {
-        animation: k-chip-in 180ms var(--keel-ease-settle) both;
+        animation: k-chip-in var(--keel-dur-brief) var(--keel-ease-settle) both;
     }
 
     /* Quiet heading over a group of rows. Sentence case, never tracked-out caps. */
@@ -798,8 +816,8 @@
         border-radius: var(--keel-r-chip);
         color: var(--keel-text-faint);
         transition:
-            background-color 110ms ease,
-            color 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     .k-icon-btn:hover {
@@ -880,7 +898,7 @@
         box-shadow:
             inset 0 1px 0 0 var(--keel-sheen),
             var(--keel-lift-rest);
-        transition: width 420ms var(--k-fold);
+        transition: width var(--keel-dur-fold) var(--k-fold);
     }
 
     .k-dock[data-collapsed="true"] {
@@ -911,7 +929,7 @@
         flex-direction: column;
         transition:
             opacity 260ms ease,
-            transform 420ms var(--k-fold),
+            transform var(--keel-dur-fold) var(--k-fold),
             filter 260ms ease;
     }
 
@@ -935,7 +953,7 @@
         opacity: 0;
         filter: blur(4px);
         pointer-events: none;
-        transition-duration: 140ms, 420ms, 140ms;
+        transition-duration: var(--keel-dur-brief), var(--keel-dur-fold), var(--keel-dur-brief);
     }
 
     .k-dock[data-side="left"] > .k-dock-rail {
@@ -951,7 +969,7 @@
         opacity: 0;
         filter: blur(4px);
         pointer-events: none;
-        transition-duration: 180ms, 420ms, 180ms;
+        transition-duration: var(--keel-dur-brief), var(--keel-dur-fold), var(--keel-dur-brief);
     }
 
     .k-dock[data-side="left"][data-collapsed="true"] > .k-dock-panel {
@@ -967,7 +985,7 @@
         transform: none;
         filter: none;
         pointer-events: auto;
-        transition-duration: 300ms, 420ms, 300ms;
+        transition-duration: 300ms, var(--keel-dur-fold), 300ms;
         transition-delay: 120ms;
     }
 
@@ -991,10 +1009,10 @@
         z-index: 1;
         top: 10px;
         transition:
-            left 420ms var(--k-fold),
-            right 420ms var(--k-fold),
-            background-color 110ms ease,
-            color 110ms ease;
+            left var(--keel-dur-fold) var(--k-fold),
+            right var(--keel-dur-fold) var(--k-fold),
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     .k-dock[data-side="left"] > .k-dock-toggle {
@@ -1017,7 +1035,7 @@
     .k-dock-toggle .k-chevron {
         transform-box: fill-box;
         transform-origin: center;
-        transition: transform 420ms var(--k-fold);
+        transition: transform var(--keel-dur-fold) var(--k-fold);
     }
 
     .k-dock[data-collapsed="true"] > .k-dock-toggle .k-chevron {
@@ -1075,8 +1093,8 @@
         border-radius: var(--keel-r-control);
         cursor: default;
         transition:
-            background-color 110ms ease,
-            box-shadow 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            box-shadow var(--keel-dur-quick) ease;
     }
 
     .k-scope:hover,
@@ -1102,7 +1120,7 @@
         border-radius: var(--keel-r-chip);
         background: var(--keel-veil-1);
         box-shadow: inset 0 0 0 1px transparent;
-        transition: box-shadow 110ms ease;
+        transition: box-shadow var(--keel-dur-quick) ease;
     }
 
     .k-filter:focus-within {
@@ -1127,8 +1145,8 @@
         color: var(--keel-text-faint);
         border-radius: var(--keel-r-chip);
         transition:
-            background-color 120ms ease,
-            box-shadow 120ms ease;
+            background-color var(--keel-dur-quick) ease,
+            box-shadow var(--keel-dur-quick) ease;
     }
 
     .k-group-head:first-child {
@@ -1161,7 +1179,7 @@
         margin-left: -3px;
         border-radius: var(--keel-r-nub);
         color: var(--keel-text-faint);
-        transition: color 110ms ease;
+        transition: color var(--keel-dur-quick) ease;
     }
 
     .k-twisty:hover:not(:disabled) {
@@ -1183,7 +1201,7 @@
          * AgentMark), and this is the outline of where one would be. */
         border-radius: 5px;
         border: 1px dashed var(--keel-line-strong);
-        transition: border-color 120ms ease;
+        transition: border-color var(--keel-dur-quick) ease;
     }
 
     .k-row:hover .k-add-glyph {
@@ -1202,8 +1220,8 @@
         border-radius: var(--keel-r-control);
         text-align: left;
         transition:
-            background-color 120ms ease,
-            border-color 120ms ease;
+            background-color var(--keel-dur-quick) ease,
+            border-color var(--keel-dur-quick) ease;
     }
 
     .k-empty-target:hover {
@@ -1225,7 +1243,7 @@
         font-size: var(--keel-type-small);
         color: var(--keel-text-faint);
         cursor: default;
-        transition: color 110ms ease;
+        transition: color var(--keel-dur-quick) ease;
     }
 
     .k-elsewhere:hover {
@@ -1239,7 +1257,7 @@
         text-decoration-color: var(--keel-line-strong);
         text-underline-offset: 3px;
         cursor: default;
-        transition: color 110ms ease;
+        transition: color var(--keel-dur-quick) ease;
     }
 
     .k-link:hover {
@@ -1264,9 +1282,9 @@
         letter-spacing: 0.01em;
         line-height: 1;
         transition:
-            background-color 110ms ease,
-            box-shadow 110ms ease,
-            color 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            box-shadow var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     .k-workspace-mark[data-current="true"] {
@@ -1295,8 +1313,8 @@
         font-variant-numeric: tabular-nums;
         line-height: 1;
         transition:
-            background-color 110ms ease,
-            color 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     .k-deck-no[data-active="true"] {
@@ -1330,9 +1348,9 @@
         box-shadow: inset 0 0 0 1px var(--keel-line);
         color: var(--keel-text-faint);
         transition:
-            background-color 120ms ease,
-            box-shadow 120ms ease,
-            color 120ms ease;
+            background-color var(--keel-dur-quick) ease,
+            box-shadow var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     .k-field:focus-within {
@@ -1380,8 +1398,8 @@
         background: var(--keel-veil-1);
         box-shadow: inset 0 0 0 1px var(--keel-line);
         transition:
-            background-color 120ms ease,
-            box-shadow 120ms ease;
+            background-color var(--keel-dur-quick) ease,
+            box-shadow var(--keel-dur-quick) ease;
     }
 
     .k-composer:focus-within {
@@ -1421,7 +1439,7 @@
         border-radius: var(--keel-r-chip);
         background: var(--keel-text);
         color: var(--keel-void);
-        transition: opacity 120ms ease;
+        transition: opacity var(--keel-dur-quick) ease;
     }
 
     .k-split[data-disabled="true"] {
@@ -1434,7 +1452,7 @@
         gap: 5px;
         font-size: var(--keel-type-body);
         font-weight: 500;
-        transition: background-color 110ms ease;
+        transition: background-color var(--keel-dur-quick) ease;
     }
 
     .k-split > button:hover:not(:disabled) {
@@ -1542,8 +1560,8 @@
 
     button.k-tag {
         transition:
-            background-color 110ms ease,
-            color 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     button.k-tag:hover {
@@ -1614,8 +1632,8 @@
         font-size: var(--keel-type-body);
         font-weight: 500;
         transition:
-            background-color 110ms ease,
-            color 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     .k-seg-btn:hover:not(:disabled) {
@@ -1673,8 +1691,8 @@
         color: var(--keel-text-dim);
         font-size: var(--keel-type-body);
         transition:
-            background-color 110ms ease,
-            color 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     .k-tab:hover {
@@ -1718,8 +1736,8 @@
         font-size: var(--keel-type-body);
         font-weight: 500;
         transition:
-            background-color 110ms ease,
-            color 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     .k-gitnav-btn:hover {
@@ -1862,7 +1880,7 @@
         padding-right: 8px;
         border-radius: var(--keel-r-control);
         cursor: default;
-        transition: background-color 110ms ease;
+        transition: background-color var(--keel-dur-quick) ease;
     }
 
     .k-commit:hover {
@@ -1879,7 +1897,7 @@
         color: var(--keel-text-dim);
         text-overflow: ellipsis;
         white-space: nowrap;
-        transition: color 110ms ease;
+        transition: color var(--keel-dur-quick) ease;
     }
 
     .k-commit:hover .k-commit-subject,
@@ -1925,7 +1943,7 @@
         box-shadow:
             var(--keel-lift),
             inset 0 0 0 1px var(--keel-line-strong);
-        animation: k-chip-in 180ms var(--keel-ease-settle) both;
+        animation: k-chip-in var(--keel-dur-brief) var(--keel-ease-settle) both;
     }
 
     .k-selbar-btn {
@@ -1939,8 +1957,8 @@
         font-size: var(--keel-type-body);
         font-weight: 500;
         transition:
-            background-color 110ms ease,
-            color 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     .k-selbar-btn:hover {
@@ -1965,8 +1983,8 @@
         box-shadow: inset 0 0 0 1px var(--keel-line-strong);
         color: var(--keel-void);
         transition:
-            background-color 110ms ease,
-            box-shadow 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            box-shadow var(--keel-dur-quick) ease;
     }
 
     .k-check[aria-checked="true"] {
@@ -2013,9 +2031,9 @@
         border-radius: var(--keel-r-chip);
         color: var(--keel-text-faint);
         transition:
-            background-color 110ms ease,
-            color 110ms ease,
-            box-shadow 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease,
+            box-shadow var(--keel-dur-quick) ease;
     }
 
     .k-search-toggle:hover {
@@ -2205,8 +2223,8 @@
         color: var(--keel-text-faint);
         font-size: var(--keel-type-small);
         transition:
-            background-color 110ms ease,
-            color 110ms ease;
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     .k-diff-bar-btn:hover,
@@ -2246,9 +2264,9 @@
         font-size: var(--keel-type-small);
         opacity: 0;
         transition:
-            opacity 110ms ease,
-            background-color 110ms ease,
-            color 110ms ease;
+            opacity var(--keel-dur-quick) ease,
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease;
     }
 
     section:hover > .k-diff-hunk .k-diff-hunk-btn,
@@ -2404,10 +2422,10 @@
         letter-spacing: 0.01em;
         cursor: default;
         transition:
-            background-color 110ms ease,
-            color 110ms ease,
+            background-color var(--keel-dur-quick) ease,
+            color var(--keel-dur-quick) ease,
             opacity 300ms ease,
-            transform 420ms var(--k-fold);
+            transform var(--keel-dur-fold) var(--k-fold);
     }
 
     .k-rail-tile:hover {
@@ -2503,7 +2521,7 @@
      * is about to do. flex-grow animates where a width in a flex row cannot.
      */
     .k-pane-in {
-        animation: k-pane-in 240ms var(--keel-ease-settle) both;
+        animation: k-pane-in var(--keel-dur-settle) var(--keel-ease-settle) both;
     }
 
     /* The caret in the newest pane on the stage. */
@@ -2521,7 +2539,7 @@
         box-shadow: inset 0 1px 0 0 var(--keel-sheen);
         transition:
             width 560ms var(--keel-ease-fold),
-            background-color 220ms ease;
+            background-color var(--keel-dur-settle) ease;
     }
 
     /*
@@ -2766,7 +2784,7 @@
 
 .k-tip[data-ready] {
     opacity: 1;
-    animation: k-tip-in 140ms var(--keel-ease-settle);
+    animation: k-tip-in var(--keel-dur-brief) var(--keel-ease-settle);
 }
 
 .k-tip[data-side="bottom"] {
@@ -2878,7 +2896,7 @@
     background: var(--keel-text);
     color: var(--keel-void);
     font-size: var(--keel-type-body);
-    transition: background-color 110ms ease;
+    transition: background-color var(--keel-dur-quick) ease;
 }
 
 .k-toaster [data-sonner-toast][data-styled="true"] [data-button]:hover {
