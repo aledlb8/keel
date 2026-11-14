@@ -73,6 +73,15 @@ function display(name: string, x: number): Display {
   };
 }
 
+/** A window filling monitor `x`. */
+function on(x: number): WindowBounds {
+  return { x: x + 10, y: 10, width: 1800, height: 1000, maximized: false, monitor: null };
+}
+
+const settle = async () => {
+  for (let index = 0; index < 5; index++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
 let calls: { cmd: string; payload: unknown }[] = [];
 let monitors: Display[] = [];
 let places: [string, WindowBounds][] = [];
@@ -172,5 +181,65 @@ describe("closing a popped-out pane's deck", () => {
     assert.equal(state().closed.length, 1);
     // The popped-out window is left alone.
     assert.equal(state().screens.length, 1);
+  });
+});
+
+describe("sending a deck to a monitor that has a screen on it", () => {
+  /** The main window on A, deck `two` on B, deck `three` on C. */
+  function twoScreens(extra: Partial<Project> = {}) {
+    useKeel.setState({
+      ready: true,
+      projects: [
+        project("web", [deck("one", ["b"]), deck("two", ["c"]), deck("three", ["d"]), deck("pop", ["a"])], extra),
+      ],
+      activeProjectId: "web",
+      screens: [
+        { id: "s1", projectId: "web", deckId: "two" },
+        { id: "s2", projectId: "web", deckId: "three" },
+      ],
+    });
+    places = [["main", on(0)], ["screen-s1", on(1920)], ["screen-s2", on(3840)]];
+  }
+
+  it("shows it there, closes its old window, and sends what was there to the main window", async () => {
+    twoScreens();
+    state().sendDeckToward("screen-s1", "two", "right");
+    await settle();
+    assert.deepEqual(state().screens.map((item) => [item.id, item.deckId]), [["s2", "two"]]);
+    assert.deepEqual(closedWindows(), ["s1"]);
+    // `three` is a deck of the main window again; nothing was stopped.
+    assert.equal(state().screens.some((item) => item.deckId === "three"), false);
+    assert.deepEqual(killed(), []);
+    assert.deepEqual(called("window_focus"), [{ label: "screen-s2" }]);
+  });
+
+  it("takes a popped-out pane's deck along, still going home when that window closes", async () => {
+    twoScreens();
+    useKeel.setState({
+      screens: [
+        { id: "s1", projectId: "web", deckId: "pop", returnTo: "one" },
+        { id: "s2", projectId: "web", deckId: "three" },
+      ],
+    });
+    state().showDeckOn("pop", "C");
+    await settle();
+    assert.deepEqual(state().screens, [{ id: "s2", projectId: "web", deckId: "pop", returnTo: "one" }]);
+    assert.deepEqual(closedWindows(), ["s1"]);
+    assert.equal(paneHome("a"), "pop");
+    assert.deepEqual(killed(), []);
+    assert.deepEqual(state().closed, []);
+
+    state().closeScreen("s2");
+    assert.equal(paneHome("a"), "one");
+    assert.equal(state().projects[0]!.decks.some((item) => item.id === "pop"), false);
+  });
+
+  it("from the main window, puts it on that screen and the main window moves on", async () => {
+    twoScreens();
+    state().showDeckOn("one", "C");
+    await settle();
+    assert.deepEqual(state().screens.map((item) => [item.id, item.deckId]), [["s1", "two"], ["s2", "one"]]);
+    assert.deepEqual(closedWindows(), []);
+    assert.equal(state().projects[0]!.activeDeckId, "three");
   });
 });

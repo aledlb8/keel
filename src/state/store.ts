@@ -1201,6 +1201,36 @@ export const useKeel = create<KeelState>((set, get) => {
   }
 
   /**
+   * Show `deckId` on screen `screenId`, taking it out of the window of its
+   * own it is in, if any. That window closes without sending anything home —
+   * the deck is moving, not going back — so a popped-out pane stays on its
+   * deck, which still goes home when the window it moved to closes. What the
+   * screen showed before goes back to the main window.
+   */
+  function moveDeckToScreen(screenId: string, deckId: string) {
+    const state = get();
+    const own = screenOfDeck(state.screens, deckId);
+    // In the main window: the screen shows it, and the main window moves on.
+    if (!own) {
+      get().showOnScreen(screenId, deckId);
+      return;
+    }
+    const project = state.projects.find((item) => item.decks.some((deck) => deck.id === deckId));
+    if (!project || own.id === screenId || !state.screens.some((item) => item.id === screenId)) return;
+    set({
+      screens: state.screens.flatMap((item) => {
+        if (item.id === own.id) return [];
+        if (item.id !== screenId) return [item];
+        const { returnTo: _returnTo, ...rest } = item;
+        return [{ ...rest, projectId: project.id, deckId, ...(own.returnTo ? { returnTo: own.returnTo } : {}) }];
+      }),
+    });
+    persist();
+    // Already off the list, so its window closing sends nothing home.
+    void closeScreenWindow(own.id).catch(() => {});
+  }
+
+  /**
    * Put a deck on monitor `target`: onto the screen there, home to the main
    * window if that is there, or into a window of its own filling it.
    */
@@ -1220,8 +1250,7 @@ export const useKeel = create<KeelState>((set, get) => {
     const own = screenOfDeck(state.screens, deckId);
     if (screenThere) {
       if (own?.id === screenThere.id) return;
-      get().showOnScreen(screenThere.id, deckId);
-      if (own) get().closeScreen(own.id);
+      moveDeckToScreen(screenThere.id, deckId);
       await focusWindow(screenLabel(screenThere.id));
       return;
     }
