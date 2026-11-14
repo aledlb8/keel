@@ -418,6 +418,9 @@ export function DiffBody({
         tabIndex={0}
         className="k-diff min-h-0 flex-1 overflow-auto outline-none"
         data-layout={layout}
+        // Alt+↑/↓ step through the changes here rather than moving the focus
+        // to another pane, and F7 stays the diff's whatever else it is bound to.
+        data-local-keys="Alt+ArrowUp Alt+ArrowDown F7 Shift+F7"
         onKeyDown={(event) => {
           if (matchesBinding(event, bindingFor("sendToAgent"))) {
             event.preventDefault();

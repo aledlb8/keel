@@ -40,6 +40,7 @@ import { ZoomHint } from "@/components/ZoomHint";
 import {
   chromeKeyGoesToTerminal,
   isBrowserChromeKey,
+  isLocalKey,
   isTerminalTarget,
   nativeReloadGuard,
   zoomStep,
@@ -445,6 +446,8 @@ function useScreenShortcuts(label: string, screenId: string) {
       if (event.repeat) return;
       const state = useKeel.getState();
       if (state.launcher || document.querySelector("[role='dialog']")) return;
+      // The diff view's Alt+↑/↓ and the like stay with the pane (see `isLocalKey`).
+      if (isLocalKey(event, event.target)) return;
 
       const screen = state.screens.find((item) => item.id === screenId);
       const project = state.projects.find((item) => item.id === screen?.projectId);

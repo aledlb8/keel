@@ -60,6 +60,7 @@ import {
   chromeKeyGoesToTerminal,
   isAppModalOpen,
   isBrowserChromeKey,
+  isLocalKey,
   isTerminalTarget,
   nativeReloadGuard,
   pausedByOverview,
@@ -401,6 +402,10 @@ export default function App() {
         event.stopImmediatePropagation();
         return;
       }
+
+      // A chord the pane's content keeps for itself, like the diff view's
+      // Alt+↑/↓, is left to it (see `isLocalKey`).
+      if (isLocalKey(event, event.target)) return;
 
       // The focused pane's menu: the context-menu key, or its chord. Only from
       // a terminal — a sidebar row opens its own menu on the same keys.

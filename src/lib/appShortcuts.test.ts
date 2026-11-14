@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  chordName,
   chromeKeyGoesToTerminal,
   isAppModalOpen,
   isBrowserChromeKey,
+  isLocalKey,
   isTerminalTarget,
   isWindowManagementAction,
   nativeReloadGuard,
@@ -416,6 +418,53 @@ describe("pausedByOverview", () => {
     ]) {
       assert.equal(pausedByOverview(chord, false), false, chord.code);
     }
+  });
+});
+
+describe("isLocalKey", () => {
+  /** An element with `data-local-keys`, inside `parent` if given. */
+  function owner(keys: string | null, parent: object | null = null) {
+    const node = {
+      getAttribute: (name: string) => (name === "data-local-keys" ? keys : null),
+      parentElement: parent
+        ? { closest: (selector: string) => (selector === "[data-local-keys]" ? parent : null) }
+        : null,
+      closest: (selector: string) => (selector === "[data-local-keys]" && keys !== null ? node : null),
+    };
+    return node;
+  }
+  /** Something focusable inside `host`. */
+  const inside = (host: object | null) =>
+    ({ closest: (selector: string) => (selector === "[data-local-keys]" ? host : null) }) as unknown as EventTarget;
+
+  it("leaves the diff view's Alt+↑/↓ to it", () => {
+    const diff = inside(owner("Alt+ArrowUp Alt+ArrowDown F7"));
+    assert.equal(isLocalKey(key("ArrowDown", { altKey: true }), diff), true);
+    assert.equal(isLocalKey(key("ArrowUp", { altKey: true }), diff), true);
+    assert.equal(isLocalKey(key("F7"), diff), true);
+    // Its other keys, and other chords on the same keys, are the window's.
+    assert.equal(isLocalKey(key("ArrowLeft", { altKey: true }), diff), false);
+    assert.equal(isLocalKey(key("ArrowDown", { altKey: true, ctrlKey: true }), diff), false);
+    assert.equal(isLocalKey(key("ArrowDown"), diff), false);
+  });
+
+  it("is nothing from a terminal or the chrome", () => {
+    assert.equal(isLocalKey(key("ArrowDown", { altKey: true }), inside(null)), false);
+    assert.equal(isLocalKey(key("ArrowDown", { altKey: true }), null), false);
+    assert.equal(isLocalKey(key("ArrowDown", { altKey: true }), {} as EventTarget), false);
+  });
+
+  it("looks past the nearest owner to the ones around it", () => {
+    const outer = owner("Alt+ArrowUp");
+    const inner = owner("F7", outer);
+    assert.equal(isLocalKey(key("ArrowUp", { altKey: true }), inside(inner)), true);
+    assert.equal(isLocalKey(key("ArrowDown", { altKey: true }), inside(inner)), false);
+  });
+
+  it("names chords the way the attribute lists them", () => {
+    assert.equal(chordName(key("KeyA", { ctrlKey: true, shiftKey: true })), "Ctrl+Shift+KeyA");
+    assert.equal(chordName(key("ArrowUp", { altKey: true })), "Alt+ArrowUp");
+    assert.equal(chordName(key("F7", { shiftKey: true })), "Shift+F7");
   });
 });
 

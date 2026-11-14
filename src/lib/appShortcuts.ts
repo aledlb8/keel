@@ -170,6 +170,49 @@ export function zoomStep(event: ZoomKey): -1 | 0 | 1 | null {
   return ZOOM_CHARACTERS.get(event.key) ?? null;
 }
 
+/** A chord as `data-local-keys` writes it: "Alt+ArrowUp", "Ctrl+Shift+KeyA", "F7". */
+export function chordName(event: Chord): string {
+  const parts: string[] = [];
+  if (event.ctrlKey) parts.push("Ctrl");
+  if (event.shiftKey) parts.push("Shift");
+  if (event.altKey) parts.push("Alt");
+  if (event.metaKey) parts.push("Meta");
+  parts.push(event.code);
+  return parts.join("+");
+}
+
+interface KeyOwner {
+  getAttribute(name: string): string | null;
+  parentElement: { closest(selector: string): KeyOwner | null } | null;
+}
+
+const LOCAL_KEYS = "[data-local-keys]";
+
+/**
+ * Keys a pane's content keeps for itself, checked here for every window.
+ *
+ * Content that gives a chord a meaning of its own — the diff view's Alt+↑/↓,
+ * which step through the changes — lists it in `data-local-keys` on its
+ * element ("Alt+ArrowUp Alt+ArrowDown", see `chordName`). A keydown from
+ * inside it is then left to it by the window's shortcuts, whatever they bind
+ * the chord to, so Alt+arrows move the focus between panes from a terminal or
+ * the chrome and step through changes in a diff. Text fields, the code editor
+ * among them, need no list: the window leaves their keys alone already.
+ */
+export function isLocalKey(event: Chord, target: EventTarget | null): boolean {
+  const name = chordName(event);
+  let owner =
+    (target as { closest?: (selector: string) => KeyOwner | null } | null)?.closest?.(
+      LOCAL_KEYS,
+    ) ?? null;
+  while (owner) {
+    const keys = owner.getAttribute("data-local-keys") ?? "";
+    if (keys.split(/\s+/).includes(name)) return true;
+    owner = owner.parentElement?.closest(LOCAL_KEYS) ?? null;
+  }
+  return false;
+}
+
 /** The keydown landed in a terminal: xterm's helper textarea has the caret. */
 export function isTerminalTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== "object") return false;
