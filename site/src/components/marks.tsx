@@ -216,27 +216,102 @@ export function KeelMark({
   );
 }
 
+/**
+ * The app's status colours: amber while an agent works, blue while it waits
+ * for your input, green once it has finished and you have not been back, red
+ * when its turn stopped on an error, grey at rest.
+ */
 export const STATUS_COLOR = {
   working: "var(--k-working)",
+  waiting: "var(--k-waiting)",
   done: "var(--k-done)",
+  failed: "var(--k-dead)",
   idle: "var(--k-idle)",
 } as const;
 
 export type PaneStatus = keyof typeof STATUS_COLOR;
 
+/** The states that mean an agent is waiting on you, in the order F8 visits them. */
+export type NeedsYou = "waiting" | "failed" | "done";
+
+const NEEDS_YOU_RANK: Record<NeedsYou, number> = { waiting: 0, failed: 1, done: 2 };
+
+export function needsYou(status: PaneStatus | undefined): status is NeedsYou {
+  return status === "waiting" || status === "failed" || status === "done";
+}
+
+/** Lower goes first: a question, then a failure, then a finish. */
+export function needsYouRank(status: NeedsYou): number {
+  return NEEDS_YOU_RANK[status];
+}
+
+/** The most urgent state among these that needs you, or null. */
+export function mostUrgent(statuses: Iterable<PaneStatus | undefined>): NeedsYou | null {
+  let best: NeedsYou | null = null;
+  for (const status of statuses) {
+    if (needsYou(status) && (best === null || NEEDS_YOU_RANK[status] < NEEDS_YOU_RANK[best])) {
+      best = status;
+    }
+  }
+  return best;
+}
+
+const ATTENTION_RANK: Record<Exclude<PaneStatus, "idle">, number> = {
+  waiting: 4,
+  failed: 3,
+  working: 2,
+  done: 1,
+};
+
+/**
+ * The one dot that sums up a deck or a project, as the sidebar draws it: work
+ * under way outranks a finish you have not seen, but not an agent that has
+ * stopped and needs you.
+ */
+export function loudest(statuses: Iterable<PaneStatus | undefined>): Exclude<PaneStatus, "idle"> | null {
+  let best: Exclude<PaneStatus, "idle"> | null = null;
+  for (const status of statuses) {
+    if (!status || status === "idle") continue;
+    if (best === null || ATTENTION_RANK[status] > ATTENTION_RANK[best]) best = status;
+  }
+  return best;
+}
+
+/** "needs input", "stopped on an error", "finished": what follows an agent's name. */
+export function needsYouPhrase(status: NeedsYou): string {
+  return status === "waiting" ? "needs input" : status === "failed" ? "stopped on an error" : "finished";
+}
+
+/** The fill, or for waiting the ring, of a status mark `size` pixels across. */
+export function statusMark(status: PaneStatus, size: number): CSSProperties {
+  const color = STATUS_COLOR[status];
+  return status === "waiting"
+    ? { background: "transparent", boxShadow: `inset 0 0 0 ${Math.max(1.5, size / 4)}px ${color}` }
+    : { background: color };
+}
+
+/**
+ * What an agent is doing, in six pixels. Waiting, the state that blocks an
+ * agent until you act, is the one drawn as a hollow ring rather than a dot.
+ */
 export function StatusDot({
   status,
   size = 6,
+  className = "",
+  title,
 }: {
   status: PaneStatus;
   size?: number;
+  className?: string;
+  title?: string;
 }) {
   return (
     <span
       aria-hidden
+      title={title}
       // Inline-block: wrapped in a plain span, an inline dot has no size at all.
-      className={`inline-block shrink-0 rounded-full align-middle ${status === "working" ? "pulse-dot" : ""}`}
-      style={{ width: size, height: size, background: STATUS_COLOR[status] }}
+      className={`inline-block shrink-0 rounded-full align-middle ${status === "working" ? "pulse-dot" : ""} ${className}`}
+      style={{ width: size, height: size, ...statusMark(status, size) }}
     />
   );
 }

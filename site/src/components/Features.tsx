@@ -11,6 +11,7 @@ import {
   KeelMark,
   StatusDot,
   gridRects,
+  loudest,
   type AgentId,
   type PaneStatus,
 } from "./marks";
@@ -45,7 +46,7 @@ const PANE_STATUS: Partial<Record<AgentId, PaneStatus>> = {
   codex: "done",
   goose: "working",
   pi: "done",
-  crush: "working",
+  crush: "waiting",
 };
 
 /** Three decks, all live, and every so often a running pane moves between them. */
@@ -69,7 +70,8 @@ function DecksVisual() {
     <div ref={ref} className="flex h-full items-center gap-2.5 px-5 sm:gap-3 sm:px-7">
       {decks.map((panes, i) => {
         const rects = gridRects(panes.length, 100, 100, 3);
-        const busy = panes.some((a) => PANE_STATUS[a] === "working");
+        // One dot sums up the deck, as its sidebar row does.
+        const attention = loudest(panes.map((a) => PANE_STATUS[a]));
         return (
           <div
             key={DECKS[i]}
@@ -78,7 +80,7 @@ function DecksVisual() {
             <div className="mb-2 flex items-center gap-1.5 px-0.5 text-[11px] text-faint">
               <span className="text-dim tabular-nums">{i + 1}</span>
               <span className="truncate">{DECKS[i]}</span>
-              {busy && <span className="ml-auto"><StatusDot status="working" size={5} /></span>}
+              {attention && <span className="ml-auto flex"><StatusDot status={attention} size={5} /></span>}
             </div>
             <div className="relative aspect-[16/11]">
               {panes.map((agent, j) => {

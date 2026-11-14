@@ -25,6 +25,7 @@
   --color-veil-3: var(--k-veil-3);
 
   --color-working: var(--k-working);
+  --color-waiting: var(--k-waiting);
   --color-done: var(--k-done);
   --color-idle: var(--k-idle);
   --color-dead: var(--k-dead);
@@ -53,7 +54,9 @@
   --k-sheen: rgba(255, 255, 255, 0.07);
   --k-focus: rgba(255, 255, 255, 0.45);
 
+  /* Amber in progress, blue waiting on you, green ready, grey at rest, red broken. */
   --k-working: #e9a23b;
+  --k-waiting: #6c9bf5;
   --k-done: #4cc38a;
   --k-idle: #707070;
   --k-dead: #ec5d5e;
