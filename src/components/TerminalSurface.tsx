@@ -45,6 +45,7 @@ import {
   type OutputChannel,
 } from "@/lib/pty";
 import { filesOf, pasteFiles } from "@/lib/terminalFiles";
+import { readClipboardPaste } from "@/lib/clipboardPaste";
 import {
   terminalFindAction,
   TERMINAL_SEARCH_DECORATIONS,
@@ -374,11 +375,15 @@ export function terminalCommands(paneId: string) {
       current?.focus();
     },
     paste: () => {
-      void navigator.clipboard
-        .readText()
-        // `paste` goes through the same path as typing, bracketed when the
-        // program asked for that.
-        .then((text) => text && term()?.paste(pasteable(text)))
+      // What Ctrl+V does: the text, or a screenshot saved and its path pasted
+      // (see `readClipboardPaste`). `paste` goes through the same path as
+      // typing, bracketed when the program asked for that.
+      void readClipboardPaste(navigator.clipboard)
+        .then((got) => {
+          if (!got) return;
+          if ("text" in got) term()?.paste(pasteable(got.text));
+          else void pasteFiles(paneId, got.files, (text) => term()?.paste(text));
+        })
         .catch(() => {});
       term()?.focus();
     },
