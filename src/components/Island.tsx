@@ -4,8 +4,8 @@
  * At rest it says where you are. It grows to say the one thing that needs you —
  * an agent finished, terminals are coming back, the tunnel is coming up, the
  * host stopped answering — and it takes you there when you click it. Resting
- * on the waiting agents peeks at the next one's screen (`usePeekTrigger`).
- * Click it
+ * on the waiting agents peeks at the next one's screen and answers it there
+ * (`usePeekTrigger`). Click it
  * at rest and a switcher drops out of it: every waiting and working agent, every
  * terminal, deck, project and workspace, and the app's actions, a few keystrokes
  * away.

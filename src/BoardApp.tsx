@@ -7,8 +7,8 @@
  * can read an agent's conversation, its row also says what it is doing, or
  * what it last said (`trailLine`). Clicking a row goes to that agent in
  * whichever window it is in; resting on one, or Ctrl+Space, peeks at its
- * screen (`PeekItem`). Like a screen it holds no state of its own; it
- * mirrors the main window's.
+ * screen and answers it there (`PeekItem`). Like a screen it holds no state of
+ * its own; it mirrors the main window's.
  */
 
 import { useEffect, useMemo } from "react";

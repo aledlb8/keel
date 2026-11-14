@@ -1,17 +1,27 @@
 /**
  * A pane's screen, seen from somewhere else: the last rows of its terminal as
- * plain text in the terminal's face, dim, the agent's own layout kept, with
- * one way on — go to it.
+ * plain text in the terminal's face, dim, the agent's own layout kept. A pane
+ * waiting on you gets an answer bar under it (`AnswerBar`); any other pane is
+ * read-only, with one way on — go to it.
  */
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { ArrowUpRight } from "lucide-react";
 
 import { AgentMark } from "@/components/AgentMark";
 import { StatusDot } from "@/components/StatusDot";
+import { AnswerBar } from "@/components/peek/AnswerBar";
 import { usePaneScreen } from "@/components/peek/usePaneScreen";
 import { paneRefs } from "@/lib/island";
-import { PEEK_ROWS, peekStatusWords, runsAgentNow } from "@/lib/peek";
+import {
+  answerNotice,
+  equalQuestions,
+  PEEK_ROWS,
+  peekStatusWords,
+  runsAgentNow,
+  type AnswerResult,
+  type Question,
+} from "@/lib/peek";
 import { agentAccent } from "@/lib/tokens";
 import { useKeel } from "@/state/store";
 
@@ -41,7 +51,16 @@ export function PanePeek({
     [projects, paneId],
   );
   const agent = ref?.agentId ? agents.find((item) => item.id === ref.agentId) : undefined;
-  const { screen } = usePaneScreen(paneId, glance);
+  const { screen, refresh } = usePaneScreen(paneId, glance);
+  const [notice, setNotice] = useState<{ result: AnswerResult; question: Question | null } | null>(
+    null,
+  );
+  // What the last answer did stays said until the agent asks something new.
+  const question = screen?.question ?? null;
+  const result =
+    notice && (question === null || equalQuestions(question, notice.question))
+      ? notice.result
+      : null;
 
   const title = ref?.title ?? "Closed terminal";
   const where = ref
@@ -50,6 +69,8 @@ export function PanePeek({
       : ref.projectName
     : "";
   const hasAgent = ref?.agentId != null;
+  // Only an agent asking something can be answered; a plain shell never is.
+  const asking = live && status === "waiting";
 
   return (
     <div className="flex w-[min(560px,calc(100vw-16px))] flex-col overflow-hidden rounded-window border border-line-strong bg-popover text-foreground shadow-[var(--keel-lift-strong)]">
@@ -104,12 +125,23 @@ export function PanePeek({
       </div>
 
       <footer className="flex items-start gap-2 px-3 pb-2.5 pt-2">
-        <span className="flex-1" />
+        {asking ? (
+          <AnswerBar
+            title={title}
+            shown={question}
+            refresh={refresh}
+            onResult={(answered, about) =>
+              setNotice(answered ? { result: answered, question: about } : null)
+            }
+          />
+        ) : (
+          <span className="flex-1" />
+        )}
         {ref ? (
           <button
             type="button"
-            // The one thing to do here; the keyboard lands on it.
-            data-peek-autofocus
+            // Read-only, it is the one thing to do here; the keyboard lands on it.
+            data-peek-autofocus={asking ? undefined : true}
             onClick={() => onGo(paneId)}
             className="flex h-[var(--keel-h-control)] shrink-0 items-center gap-1 rounded-full bg-foreground pl-2.5 pr-2 text-small font-medium text-background transition-opacity hover:opacity-85"
           >
@@ -118,6 +150,12 @@ export function PanePeek({
           </button>
         ) : null}
       </footer>
+      <p
+        aria-live="polite"
+        className={result ? "px-3 pb-2.5 text-small text-dim" : "sr-only"}
+      >
+        {result ? answerNotice(result) : ""}
+      </p>
     </div>
   );
 }
