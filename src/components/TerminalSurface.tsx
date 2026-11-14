@@ -8,7 +8,8 @@
  *  2. Bytes from Rust go straight into `write()`. No decoding, no line
  *     splitting. Activity reads parsed cells after writes have drained.
  *  3. The grid is resized in exactly one place, `refit`, and everything that can
- *     change a cell's size — layout, a renderer swap — goes through it. A grid
+ *     change a cell's size — layout, a renderer swap, a font from the
+ *     preferences — goes through it. A grid
  *     that disagrees with the PTY by a single column is what garbles agent TUIs.
  */
 
@@ -28,7 +29,6 @@ import {
   type PacedPainting,
   type RowRefresher,
 } from "@/lib/paintPace";
-import { onReducedMotionChange, prefersReducedMotion } from "@/lib/motion";
 import { createPromptDraft, type TitleSource } from "@/lib/paneTitle";
 import { armPassKey, wasPassedOn } from "@/lib/passKey";
 import { capPaste, PASTE_MAX_CHARS } from "@/lib/pasteLimits";
@@ -52,6 +52,7 @@ import {
 import { AGENT_NEWLINE, runsAgent, terminalKeyAction } from "@/lib/terminalKeys";
 import { attachTerminalLinks } from "@/lib/terminalLinkProvider";
 import type { PaneActivity } from "@/lib/types";
+import { terminalLook, watchTerminalLook } from "@/state/settings";
 import { deckOfPane, useKeel } from "@/state/store";
 
 /**
@@ -672,20 +673,18 @@ export const TerminalSurface = memo(function TerminalSurface({
     if (!host) return;
     let disposed = false;
 
+    // Font, size, line height and cursor come from the preferences (their
+    // defaults, and why — 15px, a line height of exactly 1 — are in
+    // `lib/settings.ts`); `watchTerminalLook` below keeps them current.
+    const look = terminalLook();
     const term = new Terminal({
       allowProposedApi: true,
-      fontFamily: getComputedStyle(document.documentElement)
-        .getPropertyValue("--keel-font-term")
-        .trim(),
-      // 15px is 11.25pt, Alacritty's default, so a pane matches that terminal.
-      fontSize: 15,
-      // Exactly 1. Agent TUIs draw their boxes and bars out of line-drawing
-      // glyphs, and any extra leading shows up as a gap through every one of them.
-      lineHeight: 1,
+      fontFamily: look.fontFamily,
+      fontSize: look.fontSize,
+      lineHeight: look.lineHeight,
       letterSpacing: 0,
-      // A blinking cursor is motion; with motion reduced it holds still.
-      cursorBlink: !prefersReducedMotion(),
-      cursorStyle: "bar",
+      cursorBlink: look.cursorBlink,
+      cursorStyle: look.cursorStyle,
       cursorWidth: 2,
       cursorInactiveStyle: "outline",
       // Nerd Font icons are wider than a cell. Squeeze them into it rather than
@@ -971,8 +970,17 @@ export const TerminalSurface = memo(function TerminalSurface({
       attributes: true,
       attributeFilter: ["class", "style", "data-theme"],
     });
-    const stopMotionWatch = onReducedMotionChange((reduce) => {
-      term.options.cursorBlink = !reduce;
+    // A new look from the preferences (or reduced motion stilling the cursor)
+    // reaches every terminal in the same tick, once the settings hold still.
+    // A new cell size goes through `refit` like any other resize: one grid
+    // change here, one PTY resize after it. A hidden pane catches up when shown.
+    const stopLookWatch = watchTerminalLook((next, cellChanged) => {
+      term.options.fontFamily = next.fontFamily;
+      term.options.fontSize = next.fontSize;
+      term.options.lineHeight = next.lineHeight;
+      term.options.cursorStyle = next.cursorStyle;
+      term.options.cursorBlink = next.cursorBlink;
+      if (cellChanged) refit("commit");
     });
 
     return () => {
@@ -991,7 +999,7 @@ export const TerminalSurface = memo(function TerminalSurface({
       clearPreviewScale();
       layout.disconnect();
       palette.disconnect();
-      stopMotionWatch();
+      stopLookWatch();
       pane.removeEventListener("pointerenter", pointIn);
       pane.removeEventListener("pointerleave", pointOut);
       pane.removeEventListener("focusin", syncUse);

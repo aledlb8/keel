@@ -7,6 +7,7 @@ import BoardApp from "./BoardApp";
 import ScreenApp from "./ScreenApp";
 import { startMirror } from "./lib/mirror";
 import { BOARD_WINDOW, screenIdOf } from "./lib/screens";
+import { startSettingsEffects } from "./state/settings";
 import { useKeel } from "./state/store";
 import "./index.css";
 
@@ -30,6 +31,9 @@ const label = getCurrentWindow().label;
 const screenId = screenIdOf(label);
 const board = label === BOARD_WINDOW;
 if (screenId || board) startMirror(label);
+// Every window applies the preferences to itself; only the main window, which
+// owns them, ever changes them on its own (quiet mode running out).
+startSettingsEffects(!screenId && !board);
 
 // No StrictMode. Its double-invoked effects would spawn every PTY twice and
 // rebuild every xterm on mount — the one place in this app where "run the effect
