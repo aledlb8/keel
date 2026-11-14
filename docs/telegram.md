@@ -16,7 +16,7 @@ Telegram** (**Finish pairing** once a token is set). Pairing takes two steps:
    send `/newbot`, and paste the token into Keel. Use a bot made for Keel:
    Telegram lets only one program read a bot's messages.
 2. **Pair your phone.** Keel shows a QR code and a six-digit code for 15
-   minutes. Scan the code with the phone's camera and tap Start in Telegram,
+   minutes. Scan the QR code with the phone's camera and tap Start in Telegram,
    use **Open on this PC**, or send the bot the code. The first account to send
    it is paired; everyone else is ignored without a reply. Five wrong codes void
    the code, and **New code** makes another.
