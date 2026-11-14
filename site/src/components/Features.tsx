@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, MotionConfig, motion, useInView } from "motion/react";
-import { Lock } from "lucide-react";
+import { Gauge, Lock } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 
 import {
@@ -450,13 +450,80 @@ function TunnelVisual() {
   );
 }
 
+/* ---- Your own programs come first ---------------------------------------- */
+
+/** CPU share for each row, calm and busy; heaviest first either way. */
+const LOAD_ROWS: [AgentId, string, string, string, [string, string]][] = [
+  ["claude", "Persist queue", "node ×6, python ×2", "1.2 GB", ["12%", "38%"]],
+  ["codex", "Session ids", "cargo ×3, rustc ×2", "840 MB", ["8.4%", "31%"]],
+  ["grok", "Docs pass", "rg ×2, node ×1", "310 MB", ["2.1%", "6.5%"]],
+];
+
+/** The Load view's rows, and the status bar's gauge growing words when the CPU is busy. */
+function LoadVisual() {
+  const { ref, tick } = useTicker(2200);
+  const busy = tick % 2 === 1;
+  const cols = "grid grid-cols-[minmax(0,1fr)_54px_42px] items-center gap-2";
+  return (
+    <div ref={ref} className="flex h-full flex-col justify-center gap-2.5 px-5 sm:px-7">
+      <div className="overflow-hidden rounded-[11px] bg-slab shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_0_0_1px_rgba(255,255,255,0.06)]">
+        <div className="flex h-7 items-center px-3 text-[11.5px] font-semibold text-ink">
+          Load
+          <span className="ml-auto flex rounded-[6px] bg-black/30 p-[2px] text-[10px] font-medium">
+            <span className="rounded-[4px] bg-veil-3 px-1.5 text-ink">CPU</span>
+            <span className="px-1.5 text-faint">Memory</span>
+          </span>
+        </div>
+        <div className={`${cols} px-3 pb-0.5 text-[10px] text-faint`}>
+          <span>Terminal</span>
+          <span className="text-right">Memory</span>
+          <span className="text-right">CPU</span>
+        </div>
+        {LOAD_ROWS.map(([agent, title, names, memory, cpu]) => (
+          <div key={agent} className={`${cols} px-3 py-[3px]`}>
+            <span className="flex min-w-0 items-center gap-2">
+              <AgentMark agent={agent} size={14} />
+              <span className="flex min-w-0 flex-col leading-[1.3]">
+                <span className="truncate text-[11.5px] text-ink">{title}</span>
+                <span className="truncate text-[10px] text-faint">keel · {names}</span>
+              </span>
+            </span>
+            <span className="text-right text-[11px] text-dim tabular-nums">{memory}</span>
+            <span className="text-right text-[11px] text-ink tabular-nums">{cpu[busy ? 1 : 0]}</span>
+          </div>
+        ))}
+        <div className="h-1.5" />
+      </div>
+      <div className="flex h-6 items-center justify-end gap-2 text-[11px] text-dim">
+        <span className="flex h-[22px] items-center gap-1.5 rounded-[5px] px-1.5 transition-colors duration-300" style={{ background: busy ? "var(--k-veil-2)" : undefined }}>
+          <Gauge size={12} />
+          <AnimatePresence initial={false}>
+            {busy && (
+              <motion.span
+                key="busy"
+                initial={{ opacity: 0, width: 0 }}
+                animate={{ opacity: 1, width: "auto" }}
+                exit={{ opacity: 0, width: 0 }}
+                transition={{ duration: 0.3, ease: EASE }}
+                className="overflow-hidden font-medium whitespace-nowrap"
+              >
+                CPU busy
+              </motion.span>
+            )}
+          </AnimatePresence>
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------------- */
 
 const FEATURES: { title: string; body: string; span: string; visual: ReactNode }[] = [
   {
     title: "Decks keep running",
-    body: "Split a project into decks of panes. Switch away and every process keeps going, its screen and scrollback held by Keel itself. The overview shows all of them at once and lets you move a running terminal to another deck. Park a project you are done with for now: its terminals stop, and its layout and conversations wait for you to wake it.",
-    span: "md:col-span-2 lg:col-span-4",
+    body: "Split a project into decks. Switch away and every process keeps going; the overview shows them all and moves a running terminal between them. Park a project for later: its terminals stop, and its layout and conversations wait for you to wake it.",
+    span: "md:col-span-2 lg:col-span-2",
     visual: <DecksVisual />,
   },
   {
@@ -484,6 +551,12 @@ const FEATURES: { title: string; body: string; span: string; visual: ReactNode }
     visual: <QuotaVisual />,
   },
   {
+    title: "Your own programs come first",
+    body: "On Windows, agents and everything they start run at lower priority than your own programs, except the one you are typing into, so a busy machine still answers you. The status bar says when the CPU is busy or memory is nearly full, and Load shows what each terminal's processes are using.",
+    span: "lg:col-span-2",
+    visual: <LoadVisual />,
+  },
+  {
     title: "It steps back when you do",
     body: "The window fades once it has been out of focus a while, enough to see what is behind it, never so much that running agents become unreadable. How soon and how far are in Preferences, with the font, text size and sounds.",
     span: "lg:col-span-2",
@@ -498,7 +571,7 @@ const FEATURES: { title: string; body: string; span: string; visual: ReactNode }
   {
     title: "A private tunnel on Windows",
     body: "Optionally route Keel's traffic through an isolated OpenVPN tunnel without replacing your machine's default route.",
-    span: "md:col-span-2 lg:col-span-2",
+    span: "lg:col-span-2",
     visual: <TunnelVisual />,
   },
 ];
