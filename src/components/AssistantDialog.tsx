@@ -52,6 +52,7 @@ import {
   type AssistantLogEntry,
   type AssistantSnapshot,
 } from "@/lib/assistant";
+import { agentAccent } from "@/lib/tokens";
 import type { Agent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useAssistant } from "@/state/assistant";
@@ -375,7 +376,7 @@ function Paired({ snapshot }: { snapshot: AssistantSnapshot }) {
     <div className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_288px]">
       <section className="flex min-h-0 flex-col">
         <header className="flex items-center gap-3 border-b border-line px-5 py-3.5">
-          <AgentMark agentId={agent?.id} name={name} accent={agent?.accent ?? ""} size={30} />
+          <AgentMark agentId={agent?.id} name={name} accent={agentAccent(agent?.accent)} size={30} />
           <div className="min-w-0 flex-1">
             <DialogTitle className="truncate text-title font-semibold tracking-[-0.01em]">{name}</DialogTitle>
             <DialogDescription className="truncate text-small text-faint">
@@ -455,7 +456,7 @@ function Transcript({ snapshot, agent }: { snapshot: AssistantSnapshot; agent: A
       )}
       {snapshot.busy ? (
         <div className="flex items-center gap-2 py-1 text-body text-faint">
-          <AgentMark agentId={agent?.id} name={agent?.name} accent={agent?.accent ?? ""} size={16} variant="glyph" />
+          <AgentMark agentId={agent?.id} name={agent?.name} accent={agentAccent(agent?.accent)} size={16} variant="glyph" />
           <span className="k-shimmer-text truncate">{snapshot.activity ?? "Thinking"}…</span>
           {snapshot.queued > 0 ? <span className="shrink-0">· {snapshot.queued} waiting</span> : null}
         </div>
