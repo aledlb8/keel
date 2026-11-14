@@ -79,9 +79,9 @@ describe("matchShortcut", () => {
     assert.equal(shortcutById("quietMode").defaults, null);
     assert.equal(resolveBindings({}).quietMode, null);
     assert.equal(isCustomized("quietMode", {}), false);
-    const given = withOverride({}, "quietMode", binding("KeyM", { ctrl: true, shift: true }));
+    const given = withOverride({}, "quietMode", binding("KeyU", { ctrl: true, shift: true }));
     assert.deepEqual(
-      matchShortcut(chord("KeyM", { ctrlKey: true, shiftKey: true }), resolveBindings(given)),
+      matchShortcut(chord("KeyU", { ctrlKey: true, shiftKey: true }), resolveBindings(given)),
       { action: "quietMode" },
     );
     assert.equal(isCustomized("quietMode", given), true);
