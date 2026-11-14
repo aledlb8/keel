@@ -424,8 +424,11 @@ describe("saved editor tabs", () => {
       { kind: "diff", rel: "a.ts", staged: false, rev: end },
       { kind: "diff", rel: "a.ts", staged: false, base: start, rev: end },
       { kind: "diff", rel: "b.ts", staged: false, base: start },
-      // Not a checkpoint: dropped, leaving a plain working-tree diff.
+      { kind: "diff", rel: "new.ts", staged: false, base: start, rev: end, origPath: "old.ts" },
+      // Not a checkpoint: the tab goes, rather than coming back as a plain
+      // working-tree diff (or, with its end kept, a "commit" of everything).
       { kind: "diff", rel: "c.ts", staged: false, base: "--output=x" },
+      { kind: "diff", rel: "d.ts", staged: false, base: "--output=x", rev: end },
     ] as EditorRef[];
     const document: PersistedState = {
       version: 5,
@@ -446,7 +449,7 @@ describe("saved editor tabs", () => {
       { kind: "diff", rel: "a.ts", staged: false, rev: end },
       { kind: "diff", rel: "a.ts", staged: false, rev: end, base: start },
       { kind: "diff", rel: "b.ts", staged: false, base: start },
-      { kind: "diff", rel: "c.ts", staged: false },
+      { kind: "diff", rel: "new.ts", staged: false, rev: end, base: start, origPath: "old.ts" },
     ]);
   });
 });

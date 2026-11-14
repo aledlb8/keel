@@ -496,6 +496,7 @@ export function EditorBody({
   const staged = active?.staged;
   const rev = active?.rev;
   const base = active?.base;
+  const origPath = active?.origPath;
   useEffect(() => {
     if (!here || !visible || !kind || rel === undefined || known) return;
     void useWorkspace.getState().ensureDocument({
@@ -504,8 +505,9 @@ export function EditorBody({
       staged: Boolean(staged),
       ...(rev ? { rev } : {}),
       ...(base ? { base } : {}),
+      ...(origPath ? { origPath } : {}),
     });
-  }, [here, visible, kind, rel, staged, rev, base, known]);
+  }, [here, visible, kind, rel, staged, rev, base, origPath, known]);
 
   return (
     <div

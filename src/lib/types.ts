@@ -99,6 +99,8 @@ export interface EditorRef {
    * now. Either way it is read-only.
    */
   base?: string | undefined;
+  /** For a turn's diff: where a file the turn renamed came from. */
+  origPath?: string | undefined;
 }
 
 /** What an editor pane shows. Only this is saved; the text is read from disk. */

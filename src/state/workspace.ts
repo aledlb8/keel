@@ -613,6 +613,9 @@ function revealInLayout(root: string, tab: EditorTab) {
     staged: tab.staged,
     ...(tab.rev ? { rev: tab.rev } : {}),
     ...(tab.base ? { base: tab.base } : {}),
+    // Kept with the layout, so the rename is still followed after the tab is
+    // read again — coming back to the project, or after a restart.
+    ...(tab.base && tab.origPath ? { origPath: tab.origPath } : {}),
   });
 }
 
@@ -1539,7 +1542,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     staged: false,
     ...(rev ? { rev } : {}),
     base,
-    origPath: file.origPath,
+    ...(file.origPath ? { origPath: file.origPath } : {}),
     name: fileName(file.path),
   }, set, get),
   openCommitDiff: (rev, file) => openEditor({
@@ -1861,6 +1864,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         staged: ref.staged,
         ...(ref.rev ? { rev: ref.rev } : {}),
         ...(ref.base ? { base: ref.base } : {}),
+        ...(ref.base && ref.origPath ? { origPath: ref.origPath } : {}),
         name: fileName(ref.rel),
       },
       set,

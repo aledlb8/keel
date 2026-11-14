@@ -15,7 +15,7 @@
  * goes back to, and what the close dialog can honestly promise.
  */
 
-import { editorRefId, isRev } from "./editorRefs.ts";
+import { editorRefId, isRev, turnDiffIntact, turnParts } from "./editorRefs.ts";
 import { isSessionId } from "./launch.ts";
 import {
   ancestorsOf,
@@ -347,14 +347,17 @@ function readEditor(raw: unknown): PaneEditor | undefined {
       if (typeof tab.rel !== "string" || (tab.kind !== "file" && tab.kind !== "diff")) {
         return [];
       }
-      return [
-        {
-          kind: tab.kind,
-          rel: tab.rel,
-          staged: tab.staged === true,
-          ...(tab.kind === "diff" && isRev(tab.rev) ? { rev: tab.rev } : {}),
-        } satisfies EditorRef,
-      ];
+      return turnDiffIntact(tab)
+        ? [
+            {
+              kind: tab.kind,
+              rel: tab.rel,
+              staged: tab.staged === true,
+              ...(tab.kind === "diff" && isRev(tab.rev) ? { rev: tab.rev } : {}),
+              ...(tab.kind === "diff" ? turnParts(tab) : {}),
+            } satisfies EditorRef,
+          ]
+        : [];
     },
   );
   if (tabs.length === 0) return undefined;

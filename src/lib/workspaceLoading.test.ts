@@ -271,6 +271,22 @@ it("discards against the diff the lines were picked from, never one redrawn sinc
   assert.deepEqual(applied!.fingerprints, ["old-one", "old-two"]);
 });
 
+it("reads a renamed file's turn diff from both names when its tab is read again", async () => {
+  let asked: Record<string, unknown> | null = null;
+  mockIPC((cmd, args) => {
+    if (cmd === "checkpoint_diff") { asked = args as Record<string, unknown>; return diff; }
+    if (cmd === "git_status") return status;
+    return [];
+  });
+  // What an editor pane asks for when it shows the tab again — after a
+  // project switch, or a restart — from the tab as the layout keeps it.
+  await state().ensureDocument({
+    kind: "diff", rel: "new.ts", staged: false, base: "a".repeat(40), rev: "b".repeat(40), origPath: "old.ts",
+  });
+  assert.equal(asked!.path, "new.ts");
+  assert.equal(asked!.origPath, "old.ts");
+});
+
 it("redraws an open diff when its file is rewritten without the status changing", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 5_000_000 });
   let diffs = 0;

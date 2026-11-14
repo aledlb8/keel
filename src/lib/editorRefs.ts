@@ -30,6 +30,30 @@ export function isRev(value: unknown): value is string {
 }
 
 /**
+ * Whether a saved tab that was a turn's diff can still be one. Without its
+ * start checkpoint it would come back as another kind of diff — its end
+ * checkpoint read as a commit (which shows everything uncommitted then), or
+ * the working tree — so a tab whose checkpoints don't read back is dropped
+ * instead. Any other tab is intact.
+ */
+export function turnDiffIntact(tab: { kind?: unknown; base?: unknown; rev?: unknown }): boolean {
+  if (tab.kind !== "diff" || tab.base === undefined) return true;
+  return isRev(tab.base) && (tab.rev === undefined || isRev(tab.rev));
+}
+
+/**
+ * A saved turn's diff tab's own parts: its start checkpoint, and where a file
+ * the turn renamed came from — without that, the rename reads as a new file.
+ */
+export function turnParts(tab: { base?: unknown; origPath?: unknown }): Pick<EditorRef, "base" | "origPath"> {
+  if (!isRev(tab.base)) return {};
+  return {
+    base: tab.base,
+    ...(typeof tab.origPath === "string" && tab.origPath ? { origPath: tab.origPath } : {}),
+  };
+}
+
+/**
  * A diff of the working tree or the index, which lines can be staged and
  * discarded from — not a commit's, nor a turn's.
  */

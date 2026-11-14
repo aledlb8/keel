@@ -68,7 +68,7 @@ import {
   isGenericLabel,
   type TitleSource,
 } from "../lib/paneTitle.ts";
-import { editorRefId, editorRefName, isRev } from "../lib/editorRefs.ts";
+import { editorRefId, editorRefName, isRev, turnDiffIntact, turnParts } from "../lib/editorRefs.ts";
 import {
   atLaunch,
   awakeProjects,
@@ -723,14 +723,15 @@ function normalizeEditor(editor: PaneEditor): PaneEditor {
       (tab) =>
         tab &&
         typeof tab.rel === "string" &&
-        (tab.kind === "file" || tab.kind === "diff"),
+        (tab.kind === "file" || tab.kind === "diff") &&
+        turnDiffIntact(tab),
     )
     .map((tab) => ({
       kind: tab.kind,
       rel: tab.rel,
       staged: tab.staged === true,
       ...(tab.kind === "diff" && isRev(tab.rev) ? { rev: tab.rev } : {}),
-      ...(tab.kind === "diff" && isRev(tab.base) ? { base: tab.base } : {}),
+      ...(tab.kind === "diff" ? turnParts(tab) : {}),
     }));
   const ids = tabs.map(editorRefId);
   return {

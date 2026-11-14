@@ -342,4 +342,42 @@ describe("readClosed", () => {
     assert.deepEqual(readClosed(undefined, new Set(["web"])), []);
     assert.deepEqual(readClosed({}, new Set(["web"])), []);
   });
+
+  it("brings a turn's diff back as a turn's diff, or not at all", () => {
+    const start = "a".repeat(40);
+    const end = "b".repeat(40);
+    const editor = closedPaneOf(
+      pane("ed", {
+        agentId: null,
+        editor: {
+          tabs: [
+            { kind: "diff", rel: "new.ts", staged: false, base: start, rev: end, origPath: "old.ts" },
+            { kind: "diff", rel: "a.ts", staged: false, base: start },
+            { kind: "file", rel: "a.ts", staged: false },
+          ],
+          active: null,
+        },
+      }),
+    )!;
+    const broken = closed({
+      agentId: null,
+      editor: {
+        tabs: [
+          { kind: "diff", rel: "b.ts", staged: false, base: "--output=x", rev: end },
+          { kind: "file", rel: "b.ts", staged: false },
+        ],
+        active: null,
+      },
+    });
+    const raw = JSON.parse(JSON.stringify([paneEntry("ed", { pane: editor }), paneEntry("broken", { pane: broken })]));
+    const [kept, dropped] = readClosed(raw, new Set(["web"])) as ClosedPaneEntry[];
+    // Its start, its end and the name it was renamed from all survive a
+    // restart; without `base` the end would read as a commit of everything.
+    assert.deepEqual(kept?.pane.editor?.tabs, [
+      { kind: "diff", rel: "new.ts", staged: false, rev: end, base: start, origPath: "old.ts" },
+      { kind: "diff", rel: "a.ts", staged: false, base: start },
+      { kind: "file", rel: "a.ts", staged: false },
+    ]);
+    assert.deepEqual(dropped?.pane.editor?.tabs, [{ kind: "file", rel: "b.ts", staged: false }]);
+  });
 });
