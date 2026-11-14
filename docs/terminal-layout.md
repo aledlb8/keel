@@ -32,6 +32,10 @@ monitor aspect ratio or terminal font size. Window resizing retains the chosen
 arrangement. Manual resizing and dragging work as before; the next normal launch
 rebalances the deck. Explicit directional splits continue to divide only the
 chosen pane. Closing panes retains the existing close-and-collapse behavior.
+Reopening a closed pane (`Ctrl+Shift+T`) splits the pane it sat beside again,
+on the side it was on, without rebalancing; when that pane is gone, the
+reopened one is added the way a new terminal is (`placeReopened` in
+`src/lib/closedPanes.ts`).
 
 The launch preview and actual layout share `gridRows`. Reflow changes only the
 layout tree; pane IDs and existing pane records remain unchanged. The canvas
