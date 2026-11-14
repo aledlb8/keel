@@ -111,6 +111,20 @@ fn unique_temp(file: &Path) -> PathBuf {
     file.with_file_name(format!("keel.{}.{stamp}.json.tmp", std::process::id()))
 }
 
+/// Whether `name` is one of `write_atomic`'s temporary files,
+/// `keel.<pid>.<nanos>.json.tmp`. A crash between writing one and renaming it
+/// leaves it behind, holding whatever was being written.
+pub(crate) fn is_temp_name(name: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let Some(middle) = name
+        .strip_prefix("keel.")
+        .and_then(|rest| rest.strip_suffix(".json.tmp"))
+    else {
+        return false;
+    };
+    matches!(middle.split_once('.'), Some((pid, stamp)) if digits(pid) && digits(stamp))
+}
+
 pub(crate) fn write_atomic(file: &Path, text: &str) -> Result<(), String> {
     let temp = unique_temp(file);
     {
@@ -615,6 +629,24 @@ mod tests {
             .iter()
             .any(|name| name.starts_with("keel.json.broken-")));
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn knows_its_own_temporary_files() {
+        let temp = unique_temp(&PathBuf::from("auth.json"));
+        assert!(is_temp_name(&temp.file_name().unwrap().to_string_lossy()));
+        assert!(is_temp_name("keel.123.456.json.tmp"));
+        for name in [
+            "keel.json",
+            "keel.json.tmp",
+            "keel.123.json.tmp",
+            "keel.1.2.3.json.tmp",
+            "keel.a.2.json.tmp",
+            "auth.json.tmp",
+            ".keel-day-2026-11-14.json.1.2.tmp",
+        ] {
+            assert!(!is_temp_name(name), "{name}");
+        }
     }
 
     #[test]

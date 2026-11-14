@@ -51,6 +51,9 @@ const GROK_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 
 /// A renewal lock left behind by a crash stops counting after this long.
 const LOCK_STALE: Duration = Duration::from_secs(60);
+/// A temporary file of Keel's this old in a CLI's folder is a crash's
+/// leftover, never a write in progress.
+const TEMP_STALE: Duration = Duration::from_secs(60);
 
 /// The CLIs whose rotating sign-ins Keel may renew for an idle login.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,6 +357,9 @@ pub(super) fn commit_refresh(
         }
     }
     write_fresh(cli, &mut root, fresh, now).ok_or("the sign-in file has an unexpected shape")?;
+    if let Some(dir) = path.parent() {
+        sweep_temps(dir);
+    }
     // Keep the file's own style: indented stays indented, one line stays one line.
     let text = if original.contains('\n') {
         serde_json::to_string_pretty(&root)
@@ -373,6 +379,30 @@ pub(super) fn commit_refresh(
         }
     }
     last.map(|()| Committed::Wrote)
+}
+
+/// Remove Keel's own temporary files (`store::write_atomic`) that a crash
+/// between writing and renaming left in a CLI's folder: they hold tokens.
+/// Only ones old enough that no write can still be using them; nothing of the
+/// CLI's own is touched.
+fn sweep_temps(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        if !crate::store::is_temp_name(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > TEMP_STALE);
+        if stale {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// One Keel at a time renews a given sign-in file. Released when dropped.
@@ -848,6 +878,38 @@ mod tests {
             engine.encode(b"{\"alg\":\"none\"}"),
             engine.encode(json!({ "exp": exp }).to_string())
         )
+    }
+
+    #[test]
+    fn renewing_clears_temporary_files_a_crash_left_holding_tokens() {
+        let dir = scratch("leftovers");
+        let path = dir.join("auth.json");
+        write(
+            &path,
+            &json!({ "tokens": { "access_token": "a", "refresh_token": "r" } }),
+        );
+        let age = |file: &Path, secs: u64| {
+            fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(secs))
+                .unwrap();
+        };
+        let crashed = dir.join("keel.4242.1700000000000000000.json.tmp");
+        fs::write(&crashed, "{\"tokens\":{\"refresh_token\":\"old\"}}").unwrap();
+        age(&crashed, 3_600);
+        // Another write may still be using a fresh one; the CLI's own are not ours.
+        let writing = dir.join("keel.4243.1700000000000000001.json.tmp");
+        fs::write(&writing, "{}").unwrap();
+        let theirs = dir.join("auth.json.tmp");
+        fs::write(&theirs, "{}").unwrap();
+        age(&theirs, 3_600);
+        commit_refresh(Cli::Codex, &path, "r", &fresh(Some("r2")), NOW).unwrap();
+        assert!(!crashed.exists());
+        assert!(writing.exists());
+        assert!(theirs.exists());
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
