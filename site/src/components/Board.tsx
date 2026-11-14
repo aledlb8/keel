@@ -36,7 +36,7 @@ const POINTS: { icon: ReactNode; title: string; body: string }[] = [
   {
     icon: <Timer size={16} />,
     title: "How long, and how full",
-    body: "Working 4m, or Quiet 12m once nothing has printed for five minutes. Each pane's header says how full its context window is, louder from 70%.",
+    body: "Working 4m, or Quiet 12m once nothing has printed for five minutes. The pane's header shows how full the agent's context window is, louder from 70%.",
   },
   {
     icon: <Eye size={16} />,
