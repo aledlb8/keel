@@ -43,6 +43,7 @@ import {
   writePty,
   type OutputChannel,
 } from "@/lib/pty";
+import { filesOf, pasteFiles } from "@/lib/terminalFiles";
 import {
   terminalFindAction,
   TERMINAL_SEARCH_DECORATIONS,
@@ -936,16 +937,17 @@ export const TerminalSurface = memo(function TerminalSurface({
       return false;
     });
 
-    // A clipboard holding only an image has no text for xterm to paste. Agents
-    // such as Claude Code read images off the clipboard themselves when they
-    // receive ^V, so send them that instead of nothing.
+    // A clipboard holding only an image — a screenshot — has no text for xterm
+    // to paste. It is saved as a file and its path pasted instead: every agent
+    // CLI reads an image from a path, and few take one off the clipboard.
     const pasteImage = (event: ClipboardEvent) => {
       const data = event.clipboardData;
       if (!data || data.getData("text/plain")) return;
-      if (!Array.from(data.items).some((item) => item.kind === "file")) return;
+      const files = filesOf(data);
+      if (files.length === 0) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      void writePty(paneId, "\x16").catch(() => {});
+      void pasteFiles(paneId, files, (text) => term.paste(text));
     };
     const pasteCap = (event: ClipboardEvent) => {
       const data = event.clipboardData;

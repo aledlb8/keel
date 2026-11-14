@@ -11,8 +11,8 @@
  * many candidates that hovering a row gets expensive — so things that are
  * plainly not files (times, version numbers, URLs, dates) never get that far.
  *
- * Also here, because it shares the same idea of a path: what an OSC 8
- * hyperlink points at.
+ * Also here, because they share the same idea of a path: what a dropped file
+ * is typed as, and what an OSC 8 hyperlink points at.
  */
 
 import { cwdFromOsc7, pathWithin } from "./terminalCwd.ts";
@@ -429,6 +429,36 @@ function segmentsOf(path: string): string[] {
 export function relativeTo(path: string, base: string, windows: boolean): string | null {
   if (!pathWithin(path, base)) return null;
   return segmentsOf(path).slice(segmentsOf(base).length).join(windows ? "\\" : "/");
+}
+
+/** What a dropped file is typed as: Windows Terminal's rule, quoted only when it has a space. */
+export function quotePath(path: string): string {
+  return SPACE.test(path) ? `"${path}"` : path;
+}
+
+/**
+ * Dropped paths as typed at a prompt: relative to the shell's folder when they
+ * are inside it, absolute otherwise, separated by spaces.
+ */
+export function formatDroppedPaths(paths: readonly string[], cwd: string | null, windows: boolean): string {
+  return paths
+    .map((path) => {
+      const rel = cwd ? relativeTo(path, cwd, windows) : null;
+      return quotePath(rel === null ? normalizePath(path, windows) : rel || ".");
+    })
+    .join(" ");
+}
+
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]);
+const IMAGE_NAME = /\.(?:png|jpe?g|webp|gif)$/i;
+
+/** The images a pane is handed as files: the kinds every agent CLI can read. */
+export function isImageType(type: string): boolean {
+  return IMAGE_TYPES.has(type.toLowerCase());
+}
+
+export function isImageFile(file: { type: string; name: string }): boolean {
+  return isImageType(file.type) || (!file.type && IMAGE_NAME.test(file.name));
 }
 
 /**

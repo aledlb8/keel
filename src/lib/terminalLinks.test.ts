@@ -4,6 +4,8 @@ import { describe, it } from "node:test";
 import {
   createProber,
   findPaths,
+  formatDroppedPaths,
+  isImageFile,
   isLinkGesture,
   isRunnable,
   joinPath,
@@ -11,6 +13,7 @@ import {
   pathCandidates,
   pickLinks,
   plausiblePath,
+  quotePath,
   relativeTo,
   uriTarget,
   type PathMatch,
@@ -400,6 +403,25 @@ describe("relativeTo", () => {
   });
 });
 
+describe("formatDroppedPaths", () => {
+  it("types paths the way a prompt wants them", () => {
+    const cwd = "C:\\code\\keel";
+    assert.equal(formatDroppedPaths(["C:\\code\\keel\\src\\a.ts"], cwd, true), "src\\a.ts");
+    assert.equal(formatDroppedPaths(["D:\\shots\\one.png"], cwd, true), "D:\\shots\\one.png");
+    assert.equal(
+      formatDroppedPaths(["C:\\code\\keel\\my notes.md", "C:\\code\\keel\\b.ts"], cwd, true),
+      '"my notes.md" b.ts',
+    );
+    assert.equal(
+      formatDroppedPaths(["C:\\Users\\dev\\My Pictures\\a.png"], cwd, true),
+      '"C:\\Users\\dev\\My Pictures\\a.png"',
+    );
+    assert.equal(formatDroppedPaths(["C:\\code\\keel"], cwd, true), ".");
+    assert.equal(formatDroppedPaths(["/home/dev/a.ts"], null, false), "/home/dev/a.ts");
+    assert.equal(quotePath("plain"), "plain");
+  });
+});
+
 describe("isRunnable", () => {
   it("knows what the system would run", () => {
     for (const path of ["C:\\x\\setup.exe", "run.BAT", "/x/deploy.sh", "C:\\x\\s.ps1", "a.lnk", "x.js", "tool.py"]) {
@@ -434,6 +456,17 @@ describe("isLinkGesture", () => {
     assert.equal(isLinkGesture({ ctrlKey: true, metaKey: false }), true);
     assert.equal(isLinkGesture({ ctrlKey: false, metaKey: true }), true);
     assert.equal(isLinkGesture({ ctrlKey: false, metaKey: false }), false);
+  });
+});
+
+describe("isImageFile", () => {
+  it("takes the images agents read", () => {
+    assert.equal(isImageFile({ type: "image/png", name: "image.png" }), true);
+    assert.equal(isImageFile({ type: "image/webp", name: "x" }), true);
+    assert.equal(isImageFile({ type: "", name: "shot.JPG" }), true);
+    assert.equal(isImageFile({ type: "image/svg+xml", name: "a.svg" }), false);
+    assert.equal(isImageFile({ type: "application/pdf", name: "a.png" }), false);
+    assert.equal(isImageFile({ type: "", name: "notes.txt" }), false);
   });
 });
 

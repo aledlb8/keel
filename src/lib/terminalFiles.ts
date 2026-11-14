@@ -1,5 +1,6 @@
 /**
- * What a terminal pane does with the files its output names: opens them.
+ * What a terminal pane does with files: open the ones its output names, and
+ * turn files it is handed into paths it can type.
  *
  * `terminalLinks.ts` is the pure half — what counts as a path, and what it
  * means. This is the half that asks Rust and moves the app.
@@ -19,6 +20,8 @@ import { errorMessage } from "./preview.ts";
 import { MAIN_WINDOW } from "./screens.ts";
 import {
   createProber,
+  formatDroppedPaths,
+  isImageFile,
   isRunnable,
   pathCandidates,
   pickLinks,
@@ -38,6 +41,9 @@ export interface ProbedPath {
   path: string;
   dir: boolean;
 }
+
+/** Matches the cap in `terminal_files.rs`. */
+export const IMAGE_MAX_BYTES = 32 * 1024 * 1024;
 
 const probe = createProber<ProbedPath>(
   (paths) => invoke<(ProbedPath | null)[]>("terminal_path_probe", { paths }),
@@ -155,4 +161,51 @@ export async function openPaneFileAt(
 
 export function openWebLink(url: string) {
   void openUrl(url).catch(() => toast.error("Couldn't open that link"));
+}
+
+/** Save an image a pane was handed where Keel keeps them; resolves to its path. */
+async function saveImage(file: Blob): Promise<string> {
+  if (file.size > IMAGE_MAX_BYTES) throw new Error("it is larger than 32 MB");
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  return invoke<string>("terminal_image_save", bytes);
+}
+
+/** The files on a clipboard or in a drop. Read while the event is live. */
+export function filesOf(data: DataTransfer): File[] {
+  const files = Array.from(data.files);
+  if (files.length > 0) return files;
+  return Array.from(data.items)
+    .filter((item) => item.kind === "file")
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => file !== null);
+}
+
+/**
+ * Type files from outside Keel into a pane. The webview hands over their bytes
+ * but never where they live, so images are saved as files of Keel's own and
+ * typed as those paths; anything else cannot be, and gets a word about the
+ * file tree instead.
+ */
+export async function pasteFiles(
+  paneId: string,
+  files: readonly File[],
+  paste: (text: string) => void,
+): Promise<void> {
+  const images = files.filter(isImageFile);
+  if (images.length < files.length) {
+    toast.info(
+      images.length > 0
+        ? "Only the images were added. Drag other files in from the file tree."
+        : "Only images can come in from outside Keel. Drag other files in from the file tree.",
+    );
+  }
+  const saved: string[] = [];
+  for (const image of images) {
+    try {
+      saved.push(await saveImage(image));
+    } catch (error) {
+      toast.error(`Couldn't add ${image.name || "the image"}: ${errorMessage(error)}`);
+    }
+  }
+  if (saved.length > 0) paste(formatDroppedPaths(saved, paneContext(paneId)?.cwd ?? null, isWindows));
 }

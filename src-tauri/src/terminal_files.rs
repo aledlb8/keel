@@ -1,4 +1,4 @@
-//! Files a terminal pane points at.
+//! Files a terminal pane points at, and files it is handed.
 //!
 //! Agents print paths all day, and a pane turns the ones that exist into links.
 //! `terminal_path_probe` is how the webview finds out which do. It answers
@@ -6,18 +6,34 @@
 //! contents — and it refuses to look anywhere that looking would leak
 //! something: a network share (asking Windows about `\\host\share` sends your
 //! credentials to `host`), a device name, a stream.
+//!
+//! People hand agents screenshots, and every agent CLI can read an image from a
+//! path. The webview can give Rust a pasted or dropped image's bytes but never a
+//! path, so `terminal_image_save` writes them to a folder Keel owns and returns
+//! where. The folder is in the cache directory, not the roaming config one: the
+//! files are throwaway, and old ones are cleared out at startup.
 
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use tauri::{AppHandle, Manager};
 
 use crate::paths::strip_verbatim;
 
 /// Paths per question. A row of output never needs more.
 const MAX_PROBE: usize = 64;
 const MAX_PATH_CHARS: usize = 1024;
+/// A screenshot of a large monitor is a few megabytes; this is plenty.
+const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+const IMAGE_DIR: &str = "pasted-images";
+const IMAGE_PREFIX: &str = "image-";
+const IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "webp", "gif"];
+/// Saved images are kept this long; an agent has read them by then.
+const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -117,6 +133,158 @@ fn refused_name(_name: &OsStr) -> bool {
     false
 }
 
+/// The extension an image is saved under, from what its bytes say it is.
+fn image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(b"\xFF\xD8\xFF") {
+        Some("jpg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()) {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+fn check_image(bytes: &[u8]) -> Result<&'static str, String> {
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err("it is larger than 32 MB".into());
+    }
+    image_extension(bytes).ok_or_else(|| "only PNG, JPEG, WebP and GIF images can be added".into())
+}
+
+/// `YYYYMMDD-HHMMSS-mmm` in UTC, so names sort in the order they were made.
+fn utc_stamp(time: SystemTime) -> String {
+    let millis = time
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let secs = i64::try_from(millis / 1000).unwrap_or(0);
+    let ms = millis % 1000;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Days since 1970 to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}-{ms:03}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// Write an image under a fresh name in `dir`; never over another file.
+fn save_image(
+    dir: &Path,
+    bytes: &[u8],
+    extension: &str,
+    now: SystemTime,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|err| format!("couldn't make its folder: {err}"))?;
+    let stamp = utc_stamp(now);
+    for attempt in 0u32..100 {
+        let name = if attempt == 0 {
+            format!("{IMAGE_PREFIX}{stamp}.{extension}")
+        } else {
+            format!("{IMAGE_PREFIX}{stamp}-{attempt}.{extension}")
+        };
+        let path = dir.join(name);
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        };
+        if let Err(err) = file.write_all(bytes).and_then(|_| file.flush()) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(err.to_string());
+        }
+        return Ok(path);
+    }
+    Err("couldn't find a free name for it".into())
+}
+
+fn images_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_cache_dir()
+        .map(|dir| dir.join(IMAGE_DIR))
+        .map_err(|err| format!("no cache folder: {err}"))
+}
+
+/// Save a pasted or dropped image, sent as the raw request body; resolves to
+/// its path. The name is Keel's choice, never the caller's.
+#[tauri::command]
+pub async fn terminal_image_save(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("the image did not arrive".into());
+    };
+    let extension = check_image(bytes)?;
+    let dir = images_dir(&app)?;
+    let bytes = bytes.clone();
+    crate::blocking::run(move || {
+        save_image(&dir, &bytes, extension, SystemTime::now())
+            .map(|path| strip_verbatim(path).to_string_lossy().into_owned())
+    })
+    .await
+}
+
+/// A name `save_image` gives.
+fn is_saved_image(name: &str) -> bool {
+    name.strip_prefix(IMAGE_PREFIX)
+        .and_then(|rest| rest.rsplit_once('.'))
+        .is_some_and(|(_, extension)| IMAGE_EXTENSIONS.contains(&extension))
+}
+
+/// Delete saved images older than `KEEP`. Only Keel's own names, only plain
+/// files; nothing else in the folder is touched.
+fn prune_dir(dir: &Path, now: SystemTime) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        if !is_saved_image(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > KEEP);
+        if meta.is_file() && old && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// At startup, off the main thread: clear out images nobody needs any more.
+pub fn prune_saved_images(app: &AppHandle) {
+    let Ok(dir) = images_dir(app) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        prune_dir(&dir, SystemTime::now());
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +381,77 @@ mod tests {
     fn too_many_paths_is_an_error() {
         let paths = vec!["/a".to_string(); MAX_PROBE + 1];
         assert!(tauri::async_runtime::block_on(terminal_path_probe(paths)).is_err());
+    }
+
+    #[test]
+    fn images_are_known_by_their_bytes() {
+        assert_eq!(image_extension(b"\x89PNG\r\n\x1a\n\0\0"), Some("png"));
+        assert_eq!(image_extension(b"\xFF\xD8\xFF\xE0"), Some("jpg"));
+        assert_eq!(image_extension(b"GIF89a.."), Some("gif"));
+        assert_eq!(image_extension(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+        assert_eq!(image_extension(b"RIFF\0\0\0\0WAVEfmt "), None);
+        assert_eq!(image_extension(b"BM\0\0"), None);
+        assert_eq!(image_extension(b"MZ\x90\0"), None);
+        assert_eq!(image_extension(b""), None);
+        assert!(check_image(b"%PDF-1.7").is_err());
+        let mut huge = b"\x89PNG\r\n\x1a\n".to_vec();
+        huge.resize(MAX_IMAGE_BYTES + 1, 0);
+        assert!(check_image(&huge).unwrap_err().contains("32 MB"));
+    }
+
+    #[test]
+    fn stamps_are_civil_utc_dates() {
+        assert_eq!(utc_stamp(UNIX_EPOCH), "19700101-000000-000");
+        let later = UNIX_EPOCH + Duration::from_millis(1_000_000_000_123);
+        assert_eq!(utc_stamp(later), "20010909-014640-123");
+        // A leap day.
+        let leap = UNIX_EPOCH + Duration::from_secs(1_709_164_800);
+        assert_eq!(utc_stamp(leap), "20240229-000000-000");
+    }
+
+    #[test]
+    fn saving_never_overwrites() {
+        let dir = Scratch::new("save");
+        let now = UNIX_EPOCH + Duration::from_secs(1_709_164_800);
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let first = save_image(&dir.0.join("images"), png, "png", now).expect("first");
+        let second = save_image(&dir.0.join("images"), png, "png", now).expect("second");
+        assert_ne!(first, second);
+        assert_eq!(
+            first.file_name().unwrap().to_string_lossy(),
+            "image-20240229-000000-000.png"
+        );
+        assert_eq!(
+            second.file_name().unwrap().to_string_lossy(),
+            "image-20240229-000000-000-1.png"
+        );
+        assert_eq!(fs::read(&first).unwrap(), png);
+    }
+
+    #[test]
+    fn pruning_takes_only_old_images_of_ours() {
+        let dir = Scratch::new("prune");
+        let now = SystemTime::now();
+        let age = |name: &str, days: u64| {
+            let path = dir.0.join(name);
+            fs::write(&path, "x").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(now - Duration::from_secs(days * 24 * 60 * 60))
+                .unwrap();
+            path
+        };
+        let old = age("image-20240101-000000-000.png", 9);
+        let fresh = age("image-20240301-000000-000.jpg", 1);
+        let theirs = age("notes.png", 30);
+        let odd = age("image-old.txt", 30);
+        assert_eq!(prune_dir(&dir.0, now), 1);
+        assert!(!old.exists());
+        assert!(fresh.exists());
+        assert!(theirs.exists());
+        assert!(odd.exists());
+        assert_eq!(prune_dir(&dir.0.join("missing"), now), 0);
     }
 }
