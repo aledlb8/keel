@@ -94,6 +94,27 @@ it("tells an interrupted turn from a failed one", async () => {
   ]);
 });
 
+it("reports an aborted run as cancelled, though Pi skips the settle boundary for it", async () => {
+  const pi = fakePi();
+  keelStatus(pi.api);
+  await pi.fire("agent_start");
+  // Pi 1.4's run loop breaks out before agent_before_settle on an abort.
+  await pi.fire("agent_settled", { type: "agent_settled", aborted: true });
+  assert.deepEqual(posted.map((event) => event.hook_event_name), ["UserPromptSubmit", "StopCancelled"]);
+});
+
+it("says nothing about a dialog shown while no run is going", async () => {
+  const pi = fakePi();
+  keelStatus(pi.api);
+  await pi.fire("ui_prompt_start", { type: "ui_prompt_start", kind: "select", title: "Model" });
+  await pi.fire("ui_prompt_end");
+  await pi.fire("agent_start");
+  await pi.fire("agent_settled", { type: "agent_settled", aborted: false });
+  await pi.fire("ui_prompt_start", { type: "ui_prompt_start", kind: "select", title: "Model" });
+  await pi.fire("ui_prompt_end");
+  assert.deepEqual(posted.map((event) => event.hook_event_name), ["UserPromptSubmit", "Stop"]);
+});
+
 it("follows a new session and says when one ends", async () => {
   const pi = fakePi();
   keelStatus(pi.api);

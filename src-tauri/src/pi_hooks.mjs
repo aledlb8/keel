@@ -6,6 +6,9 @@ export default function keelStatus(pi) {
   if (!port || !token || typeof pi?.on !== "function") return;
   // How the run that is settling ended, from the last boundary before it.
   let outcome = "completed";
+  // Between agent_start and agent_settled. A prompt outside a run (a command's
+  // dialog while idle) is not the agent waiting on you, and its end is not work.
+  let running = false;
   let queue = Promise.resolve();
   const send = (name, ctx) => {
     let id;
@@ -25,19 +28,26 @@ export default function keelStatus(pi) {
   pi.on("session_start", (_event, ctx) => send("SessionStart", ctx));
   pi.on("agent_start", (_event, ctx) => {
     outcome = "completed";
+    running = true;
     send("UserPromptSubmit", ctx);
   });
   pi.on("tool_execution_end", (_event, ctx) => send("PostToolUse", ctx));
-  // A blocking question or confirmation: Pi waits on you.
-  pi.on("ui_prompt_start", (_event, ctx) => send("PermissionRequest", ctx));
-  pi.on("ui_prompt_end", (_event, ctx) => send("PostToolUse", ctx));
+  // A blocking question or confirmation during a run: Pi waits on you.
+  pi.on("ui_prompt_start", (_event, ctx) => {
+    if (running) send("PermissionRequest", ctx);
+  });
+  pi.on("ui_prompt_end", (_event, ctx) => {
+    if (running) send("PostToolUse", ctx);
+  });
   pi.on("agent_before_settle", (event) => {
     if (event && typeof event.outcome === "string") outcome = event.outcome;
   });
   // Only once nothing will continue on its own: no retry, compaction or queue.
-  pi.on("agent_settled", (_event, ctx) => send(
-    outcome === "aborted" ? "StopCancelled" : outcome === "error" ? "StopFailure" : "Stop",
-    ctx,
-  ));
+  // An abort skips agent_before_settle, so the settled event's own flag says it.
+  pi.on("agent_settled", (event, ctx) => {
+    running = false;
+    const aborted = event?.aborted === true || outcome === "aborted";
+    send(aborted ? "StopCancelled" : outcome === "error" ? "StopFailure" : "Stop", ctx);
+  });
   pi.on("session_shutdown", (_event, ctx) => send("SessionEnd", ctx));
 }
