@@ -243,6 +243,7 @@ export interface Agent extends AgentSpec {
 
 import type { ClosedEntry } from "./closedPanes";
 import type { KeybindingOverrides } from "./keymap";
+import type { SettingsPatch } from "./settings";
 
 /**
  * The pane's identity before the user ran a CLI in its shell.
@@ -382,6 +383,8 @@ export interface PersistedState {
   vpn?: VpnSettings | undefined;
   /** Only the shortcuts you changed; everything else follows the defaults. */
   keybindings?: KeybindingOverrides | undefined;
+  /** Only the preferences you changed; everything else follows the defaults. */
+  settings?: SettingsPatch | undefined;
   /** Decks open in windows of their own. */
   screens?: Screen[] | undefined;
   /** Where the main window was. */

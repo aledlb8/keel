@@ -51,6 +51,14 @@ import {
 import { isSessionId, unboundSession } from "../lib/launch.ts";
 import { PersistQueue } from "../lib/persistQueue.ts";
 import {
+  DEFAULT_SETTINGS,
+  mergeSettings,
+  resolveSettings,
+  settingsToSave,
+  type Settings,
+  type SettingsPatch,
+} from "../lib/settings.ts";
+import {
   briefFromOsc,
   briefFromPrompt,
   isGenericLabel,
@@ -353,6 +361,15 @@ export interface KeelState {
   ) => void;
   resetKeybinding: (id: ShortcutId) => void;
   resetKeybindings: () => void;
+
+  /**
+   * Preferences, defaults filled in. Only what differs is written to disk; a
+   * screen or the board sees them through the mirror like any other state,
+   * and `state/settings.ts` applies them in every window.
+   */
+  settings: Settings;
+  /** Change any preferences at once. Values are clamped exactly as a file is read. */
+  changeSettings: (patch: SettingsPatch) => void;
 
   /** Which name is being edited in place, if any. */
   renaming: RenameTarget | null;
@@ -1006,12 +1023,14 @@ export const useKeel = create<KeelState>((set, get) => {
         accounts,
         vpn,
         keybindings,
+        settings,
         screens,
         mainBounds,
         arrangements,
         board,
         closed,
       } = get();
+      const changedSettings = settingsToSave(settings);
       const projectIds = new Set(projects.map((project) => project.id));
       const cleaned = normalizeWorkspaces(workspaces, projectIds);
       const document: PersistedState = {
@@ -1027,6 +1046,7 @@ export const useKeel = create<KeelState>((set, get) => {
           profileId: persistedProfileId(vpn.profileId),
         },
         keybindings,
+        ...(changedSettings ? { settings: changedSettings } : {}),
         screens,
         mainBounds,
         arrangements,
@@ -1321,6 +1341,7 @@ export const useKeel = create<KeelState>((set, get) => {
     turnStart: {},
     quietSince: {},
     keybindings: {},
+    settings: DEFAULT_SETTINGS,
     switcher: false,
     menubar: "",
     islandNudge: 0,
@@ -1446,6 +1467,7 @@ export const useKeel = create<KeelState>((set, get) => {
         vpn: emptyVpn(vpnSettings),
         keybindings,
         launchParked: launch.parked,
+        settings: resolveSettings(document?.settings),
       });
       persist(true);
       if (vpnSettings.autoConnect) {
@@ -1968,6 +1990,13 @@ export const useKeel = create<KeelState>((set, get) => {
     resetKeybindings() {
       setKeybindingOverrides({});
       set({ keybindings: {} });
+      persist();
+    },
+
+    changeSettings(patch) {
+      const settings = mergeSettings(get().settings, patch);
+      if (settings === get().settings) return;
+      set({ settings });
       persist();
     },
 
