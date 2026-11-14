@@ -76,7 +76,7 @@ Claude Code without starting a process** on, Keel writes `http` hooks into
 Claude Code's `settings.json` for every event that takes them, posting to
 `http://127.0.0.1:<port>/claude-hook`, and nothing is started per tool call.
 SessionStart stays a command hook, since Claude Code takes only command hooks
-there; it runs once per session. Keel turns the switch on only when every
+there; it runs once per session. The switch works on Windows only, and Keel turns it on only when every
 Claude Code install it can find is new enough, and says why under the switch
 when it can't be turned on (an older Claude Code, one whose version it can't
 read, settings that limit hook addresses or variables, another copy of Keel
