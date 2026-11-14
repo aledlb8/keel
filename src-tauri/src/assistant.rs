@@ -513,6 +513,12 @@ struct Inner {
     epoch: AtomicU64,
     /// Keel is closing: what's on file stays as it is.
     closing: AtomicBool,
+    /// The worker has a turn in hand: taken from the queue and not over yet,
+    /// whether or not its CLI has started.
+    in_hand: AtomicBool,
+    /// The queue's `stops` when the turn in hand was taken. Once they differ,
+    /// `/stop` came since, and the turn is called off.
+    taken: AtomicU64,
     running: Mutex<Option<Running>>,
     /// Who the running turn answers, for `tell_user`.
     turn: Mutex<TurnState>,
@@ -619,6 +625,8 @@ impl AssistantManager {
             generation: AtomicU64::new(0),
             epoch: AtomicU64::new(0),
             closing: AtomicBool::new(false),
+            in_hand: AtomicBool::new(false),
+            taken: AtomicU64::new(0),
             running: Mutex::new(None),
             turn: Mutex::new(TurnState::default()),
             auto_turns: Mutex::new(0),
@@ -1134,9 +1142,29 @@ impl Inner {
     }
 
     /// The turn in hand mustn't start its CLI, or carry on if it has: Keel is
-    /// closing.
+    /// closing, or `/stop` came since it was taken.
     fn called_off(&self) -> bool {
         self.closing.load(Ordering::SeqCst)
+            || self
+                .jobs
+                .lock()
+                .is_ok_and(|jobs| jobs.stops() != self.taken.load(Ordering::SeqCst))
+    }
+
+    /// `/stop`, from the phone or Keel's Stop button. The running turn ends; a
+    /// message still being prepared (downloaded, transcribed, or waiting for
+    /// the rest of its album) is called off before its CLI starts; what's
+    /// waiting is dropped. Returns whether anything was stopped, and how much
+    /// was dropped.
+    fn stop_all(&self) -> (bool, usize) {
+        let (dropped, in_hand) = match self.jobs.lock() {
+            Ok(mut jobs) => (jobs.stop(), self.in_hand.load(Ordering::SeqCst)),
+            Err(_) => (0, false),
+        };
+        let stopped = self.stop_turn() || in_hand;
+        self.save_queue();
+        self.publish();
+        (stopped, dropped)
     }
 
     fn stop_turn(&self) -> bool {
@@ -1438,11 +1466,8 @@ fn receive(inner: &Arc<Inner>, message: telegram::Message) {
                 return;
             }
             "stop" => {
-                let cleared = inner.jobs.lock().map(|mut jobs| jobs.clear());
-                let stopped = inner.stop_turn();
-                inner.save_queue();
-                inner.publish();
-                let answer = match (stopped, cleared.unwrap_or(0)) {
+                let (stopped, dropped) = inner.stop_all();
+                let answer = match (stopped, dropped) {
                     (true, 0) => "Stopped.".to_string(),
                     (true, n) => format!("Stopped, and dropped {n} waiting message(s)."),
                     (false, 0) => "Nothing is running.".to_string(),
@@ -1733,6 +1758,10 @@ fn work_forever(inner: &Arc<Inner>) {
                 if let Some(turn) = take_turn(&mut jobs, closing, inner.can_run(), |pane| {
                     waiting.contains(pane)
                 }) {
+                    // Noted under the queue's lock, as `/stop` reads them: a
+                    // stop from now on calls this turn off.
+                    inner.taken.store(jobs.stops(), Ordering::SeqCst);
+                    inner.in_hand.store(true, Ordering::SeqCst);
                     // On file as the message being worked on from the moment
                     // it leaves the queue, so Keel closing now can't lose it.
                     if let Turn::User(message) = &turn {
@@ -1768,6 +1797,7 @@ fn work_forever(inner: &Arc<Inner>) {
             }
             Turn::Panes(events) => run_panes(inner, &events),
         }
+        inner.in_hand.store(false, Ordering::SeqCst);
     }
 }
 
@@ -1817,13 +1847,12 @@ fn run_message(inner: &Arc<Inner>, mut message: Message) {
         inner.publish();
         inner.save_queue();
     }
-    // Keel began closing during the album's wait.
-    if inner.called_off() {
-        return;
+    // Called off during the album's wait: by `/stop`, or Keel closing.
+    if !inner.called_off() {
+        let channel = inner.resolve(message.channel);
+        begin_turn(inner, false, channel);
+        handle_message(inner, channel, &message);
     }
-    let channel = inner.resolve(message.channel);
-    begin_turn(inner, false, channel);
-    handle_message(inner, channel, &message);
     if !inner.closing.load(Ordering::SeqCst) {
         if let Ok(mut current) = inner.current.lock() {
             *current = None;
@@ -1881,6 +1910,11 @@ fn handle_message(inner: &Arc<Inner>, channel: Channel, message: &Message) {
     };
     let prepared = attachments(inner, &bot, chat, message);
     set_busy(inner, false, None);
+    // Stopped while it was downloading or being transcribed: whoever stopped
+    // it already said so.
+    if inner.called_off() {
+        return;
+    }
     match prepared {
         Ok((prompt, images)) => run_turn(inner, channel, &prompt, &images, true),
         Err(error) => inner.say_error(&error),
@@ -1901,6 +1935,10 @@ fn attachments(
     let mut images = Vec::new();
     let mut voices = Vec::new();
     for (index, item) in job.media.iter().enumerate() {
+        // Stopped meanwhile: the caller drops what's here.
+        if inner.called_off() {
+            break;
+        }
         let fallback = if item.is_audio() { "ogg" } else { "jpg" };
         let path = inbox.join(media::file_name(
             index,
@@ -1931,13 +1969,16 @@ fn attachments(
             .unwrap_or_default();
         let vocabulary = vocabulary(inner);
         for path in &voices {
+            if inner.called_off() {
+                break;
+            }
             bot.typing(chat);
             let transcript = media::transcribe(&whisper, path, &languages, &vocabulary, &home)?;
             inner.log(
                 "event",
                 format!("Heard ({}): {}", transcript.language, transcript.text),
             );
-            if !transcript.text.is_empty() {
+            if !transcript.text.is_empty() && !inner.called_off() {
                 // So a misheard word is caught before the agent acts on it.
                 let _ = bot.send(
                     chat,
@@ -3329,15 +3370,10 @@ pub fn assistant_new_conversation(manager: Assistant<'_>) -> Result<Snapshot, St
 pub async fn assistant_stop(manager: Assistant<'_>) -> Result<bool, String> {
     let inner = manager.inner.clone();
     crate::blocking::run(move || {
-        if let Ok(mut jobs) = inner.jobs.lock() {
-            jobs.clear();
-        }
-        let stopped = inner.stop_turn();
+        let (stopped, _) = inner.stop_all();
         if stopped {
             inner.log("event", "Stopped from Keel");
         }
-        inner.save_queue();
-        inner.publish();
         Ok(stopped)
     })
     .await

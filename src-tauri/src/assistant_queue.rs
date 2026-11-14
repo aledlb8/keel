@@ -168,6 +168,9 @@ enum Report {
 pub struct Queue {
     user: VecDeque<Message>,
     keel: VecDeque<Report>,
+    /// How many times `/stop` was used. A turn taken before the latest one
+    /// is called off, even if it hasn't started its CLI yet.
+    stops: u64,
 }
 
 impl Queue {
@@ -261,12 +264,20 @@ impl Queue {
         }
     }
 
-    /// Drop everything, as `/stop` does. Returns how much was dropped.
-    pub fn clear(&mut self) -> usize {
+    /// `/stop`: drop everything waiting, and call off the turn already taken
+    /// (`stops` moves on). Returns how much was dropped.
+    pub fn stop(&mut self) -> usize {
+        self.stops += 1;
         let count = self.len();
         self.user.clear();
         self.keel.clear();
         count
+    }
+
+    /// Changes with every `/stop`: a turn taken when it read differently has
+    /// been called off.
+    pub fn stops(&self) -> u64 {
+        self.stops
     }
 
     /// What survives a restart: the user's messages and reminders that have
@@ -422,6 +433,22 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_calls_off_the_turn_already_taken() {
+        let mut queue = Queue::default();
+        queue.push_message(said("🎤 a voice note, still being transcribed"));
+        queue.push_message(said("and then this"));
+        let Some(Turn::User(_)) = queue.pop(always) else {
+            panic!("the voice note");
+        };
+        // Taken, but not started: what the worker noted when it took it.
+        let taken = queue.stops();
+        assert_eq!(queue.stops(), taken, "taking a turn calls nothing off");
+        assert_eq!(queue.stop(), 1);
+        assert_ne!(queue.stops(), taken, "the voice note is called off");
+        assert!(queue.pop(always).is_none());
+    }
+
+    #[test]
     fn how_a_handoff_came_out_is_a_report_of_its_own() {
         let mut queue = Queue::default();
         // The notes turn finished in the pane being handed off…
@@ -460,7 +487,7 @@ mod tests {
         let rest = queue.take_group("g1");
         assert_eq!(rest.len(), 1);
         assert_eq!(rest[0].text, "second");
-        assert_eq!(queue.clear(), 3);
+        assert_eq!(queue.stop(), 3);
         assert_eq!(queue.len(), 0);
     }
 
