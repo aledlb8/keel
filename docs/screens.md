@@ -10,9 +10,9 @@ agents in it keep running wherever it goes.
 | | |
 | --- | --- |
 | A deck in its own window | **Open in its own window** in the deck's right-click menu, **View › Open the deck in its own window**, or `Ctrl+Shift+N` for the deck in front. It opens filling the primary monitor. |
-| Send a deck to the next monitor | `Ctrl+Alt+Shift+←/→/↑/↓`. If a screen is already on that monitor it shows the deck, and what it showed goes back to the main window; if the main window is there the deck goes back to it; otherwise a new window fills that monitor. |
+| Send a deck to the next monitor | `Ctrl+Alt+Shift+←/→/↑/↓`. If a screen is already on that monitor it shows the deck, the deck's old window closes, and what that screen showed goes back to the main window (a popped-out pane's deck moves the same way, and goes home when the window it moved to closes); if the main window is there the deck goes back to it; otherwise a new window fills that monitor. |
 | Go to the window on the next monitor | `Ctrl+Alt+←/→/↑/↓`. Works between two Keel windows side by side on one monitor too. |
-| Pop a pane out | **Pop out** in a pane's menu. The pane gets a small window of its own in the far corner of the window it came from, kept above other windows (the pin in its bar turns that off). Closing it puts the pane back on the deck it came from, still running; so does **Close deck** on the deck made for it, which asks nothing and lists nothing under **Recently closed**. |
+| Pop a pane out | **Pop out** in a pane's menu. The pane gets a small window of its own in the far corner of the window it came from, kept above other windows (the pin in its bar turns that off). Closing it puts the pane back on the deck it came from, still running; so does **Close deck** on the deck made for it, which asks nothing and lists nothing under **Recently closed**, unless the deck it came from is gone or in a window of its own, when it closes like any other. |
 | The agent board | **Go › Agent board**. A small window listing every agent in every project and window, with a **History** tab of what they did. It can float too, and comes back where you left it. See [below](#the-agent-board). |
 
 The main window never shows a deck a screen has. When its own deck leaves it
@@ -35,7 +35,7 @@ the main window. Its actions are the screen's own pane, deck and project menus,
 plus **Send the deck to the next screen**; files and the menu bar's commands
 are only in the main window's switcher. Going somewhere or reopening a pane is
 handed to the main window. `F8`, `Shift+F8`, `Ctrl+Shift+T`, `Alt+←/→/↑/↓` and
-`Ctrl+1…9` (which shows that deck in this screen) work there too.
+`Ctrl+1…9` (which shows that deck in this screen) work there too, held keys act once, and closing a running agent, a busy shell or an editor tab with unsaved changes asks first, as in the main window.
 
 A parked project has nothing running to show: parking it brings its decks home
 from their screens and its popped-out panes back to their decks, and while it is
@@ -68,9 +68,12 @@ returns. The clocks move every 30 seconds while the board is visible.
 **History** lists what agents did, newest first, under "Since you were last
 here" and "Earlier": each finish, stop on an error, question and exit, as
 "Finished after 12m · project / deck" with the agent's last line under it when
-Keel follows its conversation. A question from the pane you were looking at is
-not listed. The tab counts the entries you haven't seen; being at a pane marks
-its entries seen. The last 300 entries are kept, in memory only.
+Keel follows its conversation (an update in the next five seconds, before a new
+turn starts, brings that line up to date). A question from the pane you were
+looking at is not listed. The tab counts the entries you haven't seen; being at
+a pane marks its entries seen, and a pane's entries are marked seen when it
+closes or its project is parked, its rows then ending "· closed" or "· parked"
+and no longer going anywhere. The last 300 entries are kept, in memory only.
 
 **Peek** at an agent's screen without going to it:
 
