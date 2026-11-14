@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  AGENT_NEWLINE,
+  runsAgent,
   terminalKeyAction,
   type TerminalKey,
   type TerminalKeyContext,
@@ -11,8 +13,9 @@ function press(key: string, code: string, mods: Partial<TerminalKey> = {}): Term
   return { key, code, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...mods };
 }
 
-const shell: TerminalKeyContext = { selection: false };
-const selected: TerminalKeyContext = { selection: true };
+const shell: TerminalKeyContext = { selection: false, agent: false };
+const selected: TerminalKeyContext = { selection: true, agent: false };
+const agent: TerminalKeyContext = { selection: false, agent: true };
 
 describe("terminalKeyAction: copy", () => {
   it("copies on Ctrl+C with a selection and interrupts without one", () => {
@@ -58,15 +61,46 @@ describe("terminalKeyAction: paste", () => {
     );
     assert.equal(terminalKeyAction(press("c", "KeyC", { metaKey: true }), selected), null);
   });
+});
+
+describe("terminalKeyAction: Shift+Enter", () => {
+  it("is a new line in an agent", () => {
+    assert.equal(terminalKeyAction(press("Enter", "Enter", { shiftKey: true }), agent), "newline");
+    assert.equal(
+      terminalKeyAction(press("Enter", "NumpadEnter", { shiftKey: true }), agent),
+      "newline",
+    );
+    assert.equal(AGENT_NEWLINE, "\n");
+  });
+
+  it("stays what it was in a plain shell, and Enter stays a submit", () => {
+    assert.equal(terminalKeyAction(press("Enter", "Enter", { shiftKey: true }), shell), null);
+    assert.equal(terminalKeyAction(press("Enter", "Enter"), agent), null);
+    assert.equal(
+      terminalKeyAction(press("Enter", "Enter", { shiftKey: true, ctrlKey: true }), agent),
+      null,
+    );
+  });
 
   it("leaves every other key to xterm", () => {
     for (const event of [
       press("a", "KeyA"),
       press("r", "KeyR", { ctrlKey: true }),
       press("Insert", "Insert"),
-      press("Enter", "Enter", { shiftKey: true }),
+      press("Tab", "Tab", { shiftKey: true }),
     ]) {
-      assert.equal(terminalKeyAction(event, selected), null);
+      assert.equal(terminalKeyAction(event, { selection: true, agent: true }), null);
     }
+  });
+});
+
+describe("runsAgent", () => {
+  it("is true only while the pane's agent is running", () => {
+    assert.equal(runsAgent({ agentId: "claude", resumeAgent: true }, false), true);
+    assert.equal(runsAgent({ agentId: "claude", resumeAgent: false }, false), false);
+    assert.equal(runsAgent({ agentId: "claude", resumeAgent: true }, true), false);
+    assert.equal(runsAgent({ agentId: null, resumeAgent: false }, false), false);
+    assert.equal(runsAgent({ agentId: "claude", resumeAgent: true, editor: {} }, false), false);
+    assert.equal(runsAgent(undefined, false), false);
   });
 });

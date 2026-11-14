@@ -47,9 +47,9 @@ import {
   terminalFindAction,
   TERMINAL_SEARCH_DECORATIONS,
 } from "@/lib/terminalFind";
-import { terminalKeyAction } from "@/lib/terminalKeys";
+import { AGENT_NEWLINE, runsAgent, terminalKeyAction } from "@/lib/terminalKeys";
 import type { PaneActivity } from "@/lib/types";
-import { useKeel } from "@/state/store";
+import { deckOfPane, useKeel } from "@/state/store";
 
 /**
  * Every PTY resize makes ConPTY repaint the whole screen, and an agent TUI
@@ -73,6 +73,16 @@ function copySelection(term: Terminal) {
   if (!term.hasSelection()) return;
   void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
   term.clearSelection();
+}
+
+/** An agent CLI is running in this pane, not just its shell. */
+function paneRunsAgent(paneId: string): boolean {
+  const state = useKeel.getState();
+  for (const project of state.projects) {
+    const pane = deckOfPane(project, paneId)?.panes[paneId];
+    if (pane) return runsAgent(pane, paneId in state.exited);
+  }
+  return false;
 }
 
 /**
@@ -871,19 +881,29 @@ export const TerminalSurface = memo(function TerminalSurface({
     // text — bracketed, when the program asked for that. Ctrl+Shift+V and
     // Shift+Insert go the same way.
     //
-    // Copy is claimed here too (see `terminalKeys`), with preventDefault, so
-    // the browser does not go on to act on the chord itself.
+    // Copy, and Shift+Enter in an agent, are claimed here too (see
+    // `terminalKeys`). Each calls preventDefault: a keydown xterm is told to
+    // skip still produces the browser's keypress, and for Enter xterm would
+    // send that on as CR after all.
     //
     // Find is the same idea: Ctrl+F (and, while the bar is open, Ctrl+G / F3)
     // must not become ^F / ^G or an escape sequence. They only run while this
     // textarea is focused, so they cannot steal Ctrl+F from CodeMirror.
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
-      const own = terminalKeyAction(event, { selection: term.hasSelection() });
+      const own = terminalKeyAction(event, {
+        selection: term.hasSelection(),
+        agent: event.key === "Enter" && paneRunsAgent(paneId),
+      });
       if (own === "paste") return false;
       if (own === "copy") {
         event.preventDefault();
         copySelection(term);
+        return false;
+      }
+      if (own === "newline") {
+        event.preventDefault();
+        term.input(AGENT_NEWLINE);
         return false;
       }
       const action = terminalFindAction(event, searchOpenRef.current);
