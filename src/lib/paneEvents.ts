@@ -9,6 +9,8 @@
  */
 
 import type { AgentScreen } from "./agentActivity.ts";
+import { startClaudeHttpCheck } from "./claudeHooks.ts";
+import { claudeHttpCheck } from "./claudeHttpCheck.ts";
 import { briefFromOsc } from "./paneTitle.ts";
 import {
   onPtyActivity,
@@ -45,6 +47,7 @@ export function startPaneEvents(): () => void {
     void ptyScreenWanted(paneId, generation, needs).catch(() => {});
   };
 
+  const stopHttpCheck = startClaudeHttpCheck();
   const stops = [
     onPtyExit((paneId, generation) => {
       useKeel.getState().notePaneExit(paneId, generation);
@@ -56,6 +59,7 @@ export function startPaneEvents(): () => void {
       useKeel.getState().noteRunningAgent(paneId, generation, agentId, processId);
     }),
     onPtyAgentEvent((paneId, generation, event) => {
+      if (current(paneId, generation)) claudeHttpCheck.event(paneId, generation, event);
       useKeel.getState().noteAgentEvent(paneId, generation, event);
       reconcileScreen(paneId, generation);
     }),
@@ -64,6 +68,9 @@ export function startPaneEvents(): () => void {
       const keel = useKeel.getState();
       if (kind === "output") {
         keel.noteOutput(id);
+        // A Claude pane whose http hooks are on but unheard prints a turn
+        // and nothing else: read its screen again (cheap when unchanged).
+        if (claudeHttpCheck.wantsScreen(id)) reconcileScreen(id, generation);
         return;
       }
       const shown = screen ?? (screens.get(id)?.generation === generation ? screens.get(id)?.screen : undefined);
@@ -89,6 +96,7 @@ export function startPaneEvents(): () => void {
   ];
 
   return () => {
+    stopHttpCheck();
     for (const stop of stops) void stop.then((unlisten) => unlisten());
   };
 }

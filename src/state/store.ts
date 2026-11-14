@@ -12,6 +12,7 @@
 import { create } from "zustand";
 import { agentSignal, type AgentScreen } from "../lib/agentActivity.ts";
 import { AgentRuntime } from "../lib/agentRuntime.ts";
+import { claudeHttpCheck } from "../lib/claudeHttpCheck.ts";
 import { type AgentEvent } from "../lib/agentEvents.ts";
 import {
   notifyAgent,
@@ -3510,7 +3511,7 @@ export const useKeel = create<KeelState>((set, get) => {
 
     needsAgentScreen(paneId, generation) {
       return (get().generations[paneId] ?? 0) === generation &&
-        (activity.get(paneId)?.needsScreen ?? true);
+        ((activity.get(paneId)?.needsScreen ?? true) || claudeHttpCheck.wantsScreen(paneId));
     },
 
     noteOutput(paneId) {
@@ -3521,9 +3522,10 @@ export const useKeel = create<KeelState>((set, get) => {
       if ((get().generations[paneId] ?? 0) !== generation) return;
       const pane = findPane(paneId);
       if (!pane?.agentId || !pane.resumeAgent || pane.editor) return;
-      activity.get(paneId)?.screen(
-        agentSignal(pane.agentId, screen), performance.now(), screen.lines.join("\n"),
-      );
+      const signal = agentSignal(pane.agentId, screen);
+      const now = performance.now();
+      activity.get(paneId)?.screen(signal, now, screen.lines.join("\n"));
+      claudeHttpCheck.screen(paneId, generation, pane.agentId, signal, now);
     },
 
     noteActivity(paneId, kind, data) {
@@ -3552,6 +3554,7 @@ export const useKeel = create<KeelState>((set, get) => {
       const scripted = typingFor(paneId)?.submit === true;
       const signal = activity.get(paneId)?.input(data ?? "", performance.now(), scripted);
       if (data === "\r" || data === "\r\n") {
+        claudeHttpCheck.submit(paneId, performance.now());
         // Grok registers a chat, and Codex writes its rollout, once the first
         // message is sent.
         const enteredAt = Date.now();

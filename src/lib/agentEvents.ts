@@ -11,6 +11,8 @@ export interface AgentEvent {
   processId?: string;
   /** Provider turn identity when available (Codex). */
   turnId?: string;
+  /** "http": Claude Code posted it itself, with no helper process. */
+  transport?: "http";
 }
 
 export function hasAgentHooks(agentId: string): boolean {
