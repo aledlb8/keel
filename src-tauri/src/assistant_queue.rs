@@ -15,8 +15,8 @@
 //!   user runs themselves go to the agent as one turn, to sum up in one
 //!   message or none.
 //! - **Owed outcomes are kept.** How a pane the agent started, or passed the
-//!   user's request to, came out is never dropped or folded into a batch: the
-//!   agent promised the user that answer. A later outcome of the same pane
+//!   user's request to, came out is never dropped or folded into a batch, not
+//!   even by `/stop`: the agent promised the user that answer. A later outcome of the same pane
 //!   replaces it (the newer one says more); a question on the way doesn't.
 //!
 //! Pure, so the rules are tested without threads, a window or Telegram.
@@ -264,13 +264,15 @@ impl Queue {
         }
     }
 
-    /// `/stop`: drop everything waiting, and call off the turn already taken
-    /// (`stops` moves on). Returns how much was dropped.
+    /// `/stop`: drop the user's waiting messages, and call off the turn
+    /// already taken (`stops` moves on). Keel's own reports stay: how a pane
+    /// the agent started came out is owed to the user whatever was stopped,
+    /// and a reminder is one the user asked for. Returns how many messages
+    /// were dropped.
     pub fn stop(&mut self) -> usize {
         self.stops += 1;
-        let count = self.len();
+        let count = self.user.len();
         self.user.clear();
-        self.keel.clear();
         count
     }
 
@@ -449,6 +451,24 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_drops_the_users_messages_but_never_an_owed_outcome() {
+        let mut queue = Queue::default();
+        queue.push_pane(pane("mine", "done", Whose::Started));
+        queue.push_pane(pane("handed", "exited", Whose::Handed));
+        queue.push_reminder(reminder(4));
+        queue.push_message(said("then commit"));
+        queue.push_message(said("and push"));
+        assert_eq!(queue.stop(), 2);
+        assert_eq!(panes(queue.pop(always)), [("mine".into(), "done".into())]);
+        assert_eq!(
+            panes(queue.pop(always)),
+            [("handed".into(), "exited".into())]
+        );
+        assert!(matches!(queue.pop(always), Some(Turn::Reminder(_))));
+        assert!(queue.pop(always).is_none());
+    }
+
+    #[test]
     fn how_a_handoff_came_out_is_a_report_of_its_own() {
         let mut queue = Queue::default();
         // The notes turn finished in the pane being handed off…
@@ -487,8 +507,8 @@ mod tests {
         let rest = queue.take_group("g1");
         assert_eq!(rest.len(), 1);
         assert_eq!(rest[0].text, "second");
-        assert_eq!(queue.stop(), 3);
-        assert_eq!(queue.len(), 0);
+        assert_eq!(queue.stop(), 1);
+        assert_eq!(queue.len(), 2, "the owed outcome and the reminder stay");
     }
 
     #[test]

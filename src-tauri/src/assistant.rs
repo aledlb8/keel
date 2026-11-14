@@ -30,7 +30,8 @@
 //! with permission prompts off — the same way Keel launches agents in panes.
 //!
 //! Paused means paused: no turn starts and nothing goes to the phone until
-//! the bot is switched back on. What was waiting runs then.
+//! the bot is switched back on. What was waiting runs then, along with how
+//! the panes the agent owes the user an answer about came out meanwhile.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -3504,6 +3505,22 @@ pub fn assistant_tool_result(manager: Assistant<'_>, call_id: String, ok: bool, 
     }
 }
 
+/// Whether a pane's report goes to the agent. Work it handed out comes back
+/// to it whatever the forwarding setting, or "I'll send you the video when
+/// it's done" could not be kept; while paused too, to run once the bot is
+/// back on, since the window has stopped following the pane by then. The
+/// user's own panes go to it only to be texted, so only with a phone ready
+/// (paired, and not paused).
+fn report_goes(event: &PaneEvent, phone_ready: bool, forward: Forward) -> bool {
+    event.whose.owed()
+        || (phone_ready
+            && match forward {
+                Forward::Never => false,
+                Forward::Background => !event.window_focused,
+                Forward::Always => true,
+            })
+}
+
 /// An agent pane finished, stopped to ask something, or exited; or a handoff
 /// the agent started with notes came out.
 #[tauri::command]
@@ -3524,20 +3541,8 @@ pub fn assistant_pane_event(manager: Assistant<'_>, event: PaneEvent) {
             pane_moved_on(inner, &event.pane_id);
         }
     }
-    if !inner.can_run() {
-        return;
-    }
-    // Work the agent handed out comes back to it whatever the forwarding
-    // setting, or "I'll send you the video when it's done" could not be kept.
-    // The user's own panes go to it only to be texted, so only with a phone.
-    let send = event.whose.owed()
-        || (inner.phone_ready()
-            && match inner.settings.lock().map(|s| s.forward).unwrap_or_default() {
-                Forward::Never => false,
-                Forward::Background => !event.window_focused,
-                Forward::Always => true,
-            });
-    if send {
+    let forward = inner.settings.lock().map(|s| s.forward).unwrap_or_default();
+    if report_goes(&event, inner.phone_ready(), forward) {
         // The agent reads the screen and sums it up, so the phone gets what
         // happened, not just that something did.
         inner.log("event", report::pane_notice(&event));
@@ -3957,6 +3962,35 @@ mod tests {
             &[r#"{"type":"step_start","sessionID":"ses_1"}"#],
         );
         assert_eq!(ready_reply(&silent, true), None);
+    }
+
+    #[test]
+    fn what_the_agent_owes_is_kept_while_paused() {
+        use crate::assistant_queue::Whose;
+        let event = |whose| PaneEvent {
+            kind: "done".into(),
+            pane_id: "p1".into(),
+            title: "Fix login".into(),
+            agent: "Codex".into(),
+            project: "keel".into(),
+            whose,
+            tail: String::new(),
+            window_focused: false,
+            cwd: String::new(),
+            detail: String::new(),
+        };
+        // Paused, the phone isn't ready; what was owed still goes, to run
+        // when the bot is back.
+        assert!(report_goes(&event(Whose::Started), false, Forward::Never));
+        assert!(report_goes(
+            &event(Whose::Handed),
+            false,
+            Forward::Background
+        ));
+        assert!(!report_goes(&event(Whose::User), false, Forward::Always));
+        // The user's own panes go only as the forwarding setting says.
+        assert!(report_goes(&event(Whose::User), true, Forward::Background));
+        assert!(!report_goes(&event(Whose::User), true, Forward::Never));
     }
 
     #[test]
