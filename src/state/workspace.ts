@@ -359,6 +359,7 @@ interface WorkspaceState {
   startRename: (rel: string) => void;
   cancelRename: () => void;
   confirmRename: (name: string) => Promise<void>;
+  /** To the Recycle Bin, asking first if open tabs inside hold unsaved edits. */
   deleteEntry: (rel: string) => Promise<void>;
   /** Move a file or folder into another folder (`""` is the project root). */
   moveEntry: (rel: string, targetDir: string) => Promise<void>;
@@ -2024,20 +2025,29 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   deleteEntry: async (rel) => {
     const root = get().root;
     if (!root) return;
+    const prefix = rel + "/";
+    const inside = (tab: EditorTab) => tab.rel === rel || tab.rel.startsWith(prefix);
+    // The delete takes its open tabs with it; edits not yet saved are asked about.
+    const unsaved = get().editors.filter((tab) => inside(tab) && isDirty(get(), tab.id));
+    if (unsaved.length) {
+      const first = unsaved[0]!;
+      const ok = await ask(
+        unsaved.length === 1
+          ? `${first.name} has unsaved changes. They will be lost with it.`
+          : `${unsaved.length} open files in ${fileName(rel)} have unsaved changes. They will be lost with it.`,
+        { title: `Delete ${fileName(rel)}?`, confirm: "Delete", destructive: true },
+      );
+      if (!ok || get().root !== root) return;
+    }
     try {
       await api.workspaceDelete(root, rel);
-      const prefix = rel + "/";
       useKeel
         .getState()
         .rewriteEditorTabs(root, (ref) =>
           ref.rel === rel || ref.rel.startsWith(prefix) ? null : ref,
         );
-      set({
-        editors: get().editors.filter(
-          (tab) => tab.rel !== rel && !tab.rel.startsWith(prefix),
-        ),
-        ...pruneDir(get(), rel),
-      });
+      for (const tab of get().editors.filter(inside)) dropDocument(tab.id, set, get);
+      set(pruneDir(get(), rel));
       await get().loadDir(parentRel(rel));
       void get().refreshGit();
     } catch (error) {

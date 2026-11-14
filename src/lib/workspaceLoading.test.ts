@@ -607,6 +607,39 @@ it("takes a deleted folder's listing and fold away at once", async () => {
   assert.equal(state().selectedRel, null);
 });
 
+it("asks before a delete takes unsaved edits with it", async () => {
+  const deleted: string[] = [];
+  let answer = false;
+  const asked: string[] = [];
+  ipc({
+    workspace_read: () => contents,
+    workspace_delete: (args) => {
+      deleted.push(String(args.rel));
+      return null;
+    },
+  });
+  Object.assign((globalThis as unknown as { window: object }).window, {
+    confirm: (text: string) => {
+      asked.push(text);
+      return answer;
+    },
+  });
+  await state().openFile("src/a.ts");
+  const id = fileTabId("src/a.ts");
+  state().setBuffer(id, "unsaved");
+
+  await state().deleteEntry("src");
+  assert.equal(asked.length, 1);
+  assert.deepEqual(deleted, []);
+  assert.equal(state().buffers[id], "unsaved");
+
+  answer = true;
+  await state().deleteEntry("src");
+  assert.deepEqual(deleted, ["src"]);
+  assert.equal(state().editors.length, 0);
+  assert.equal(state().buffers[id], undefined);
+});
+
 it("brings back a project's open folders and selection when you return to it", async () => {
   ipc({
     workspace_list: (args) => {

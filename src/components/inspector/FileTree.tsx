@@ -46,6 +46,7 @@ import { InlineRename } from "@/components/InlineRename";
 import { FileIcon } from "@/components/inspector/FileIcon";
 import { GitLetter } from "@/components/inspector/GitLetter";
 import { RecentDot } from "@/components/inspector/RecentDot";
+import { IS_WINDOWS } from "@/components/inspector/git/shared";
 import {
   ContextMenuEntries,
   type MenuEntry,
@@ -71,6 +72,9 @@ import { canMoveInto, useWorkspace } from "@/state/workspace";
 
 /** Dragged tree rows carry this type, so nothing else mistakes them for text. */
 const DRAG_TYPE = "application/x-keel-file";
+
+/** What Delete asks on its second click: where the file is going. */
+const DELETE_CONFIRM = IS_WINDOWS ? "Move to the Recycle Bin?" : "Delete? This can't be undone";
 
 /** How long a dragged row hovers over a closed folder before it opens. */
 const SPRING_OPEN_MS = 600;
@@ -153,7 +157,7 @@ function fileMenu(rel: string): MenuEntry[] {
       label: "Delete",
       icon: Trash2,
       destructive: true,
-      confirm: "Delete?",
+      confirm: DELETE_CONFIRM,
       onSelect: () => void deleteEntry(rel),
     },
   ];
@@ -186,7 +190,7 @@ function folderMenu(rel: string): MenuEntry[] {
       label: "Delete",
       icon: Trash2,
       destructive: true,
-      confirm: "Delete?",
+      confirm: DELETE_CONFIRM,
       onSelect: () => void deleteEntry(rel),
     },
   ];

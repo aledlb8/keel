@@ -26,6 +26,7 @@ mod sessions;
 mod sqlite;
 mod store;
 mod telegram;
+mod trash;
 mod usage;
 mod vpn;
 mod vpn_profile;

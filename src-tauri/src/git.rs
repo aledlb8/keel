@@ -1347,88 +1347,11 @@ fn git_discard_blocking(root: String, paths: Vec<String>) -> Result<(), String> 
             &tracked,
         )?;
     }
+    // To the Recycle Bin; a link goes as itself, never followed out of the project.
     for rel in untracked {
-        delete_untracked(&root, &rel)?;
+        crate::trash::remove_rel(&root, &rel)?;
     }
     Ok(())
-}
-
-fn is_link(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
-/// Untracked path, already `rel_arg`-normalized. Deletes the link itself when
-/// `rel` is a symlink so we never follow it out of the project.
-fn delete_untracked(root: &Path, rel: &str) -> Result<(), String> {
-    let joined = root.join(normalize_rel(rel)?);
-    let meta = std::fs::symlink_metadata(&joined).map_err(|err| err.to_string())?;
-    if is_link(&meta) {
-        return delete_untracked_path(&joined, true);
-    }
-    let path = resolve_existing(root, rel)?;
-    delete_untracked_path(&path, false)
-}
-
-#[cfg(windows)]
-fn delete_untracked_path(path: &Path, _link: bool) -> Result<(), String> {
-    recycle_delete(path)
-}
-
-#[cfg(not(windows))]
-fn delete_untracked_path(path: &Path, link: bool) -> Result<(), String> {
-    if link || !path.is_dir() {
-        std::fs::remove_file(path).map_err(|err| err.to_string())
-    } else {
-        std::fs::remove_dir_all(path).map_err(|err| err.to_string())
-    }
-}
-
-#[cfg(windows)]
-fn recycle_delete(path: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use std::ptr;
-    use winapi::um::shellapi::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
-    };
-
-    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if from.contains(&0) {
-        return Err("That path is not valid.".into());
-    }
-    from.push(0);
-    from.push(0);
-
-    let mut op = SHFILEOPSTRUCTW {
-        hwnd: ptr::null_mut(),
-        wFunc: FO_DELETE as u32,
-        pFrom: from.as_ptr(),
-        pTo: ptr::null(),
-        fFlags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT,
-        fAnyOperationsAborted: 0,
-        hNameMappings: ptr::null_mut(),
-        lpszProgressTitle: ptr::null(),
-    };
-    let rc = unsafe { SHFileOperationW(&mut op) };
-    if rc != 0 || op.fAnyOperationsAborted != 0 {
-        Err(format!(
-            "Could not move {} to the Recycle Bin.",
-            path.display()
-        ))
-    } else {
-        Ok(())
-    }
 }
 
 #[derive(Debug, Default, Deserialize)]

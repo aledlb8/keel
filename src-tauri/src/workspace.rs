@@ -371,19 +371,12 @@ pub async fn workspace_delete(root: String, rel: String) -> Result<(), String> {
     crate::blocking::run(move || workspace_delete_blocking(root, rel)).await
 }
 
+/// To the Recycle Bin, the way the git panel discards untracked files: a
+/// delete from the tree used to be gone for good. A link goes as itself.
 fn workspace_delete_blocking(root: String, rel: String) -> Result<(), String> {
     let root = crate::roots::require(&root)?;
     rejects_git_component(&normalize_rel(&rel)?)?;
-    let path = resolve_existing(&root, &rel)?;
-    let root_canon = root;
-    if path == root_canon {
-        return Err("The project folder cannot be deleted from here.".into());
-    }
-    if path.is_dir() {
-        fs::remove_dir_all(&path).map_err(|err| err.to_string())
-    } else {
-        fs::remove_file(&path).map_err(|err| err.to_string())
-    }
+    crate::trash::remove_rel(&root, &rel)
 }
 
 #[tauri::command]
