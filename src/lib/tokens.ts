@@ -8,3 +8,10 @@ export function agentAccent(accent: string | null | undefined): string {
   const value = accent?.trim();
   return value ? value : KEEL_AGENT_FALLBACK;
 }
+
+/**
+ * The fold curve, `--keel-ease-fold`, for motion run from script: the Web
+ * Animations API takes an easing string and cannot read a `var()`. The test
+ * beside this holds it to the CSS token, so the two cannot drift apart.
+ */
+export const EASE_FOLD = "cubic-bezier(0.32, 0.72, 0, 1)";

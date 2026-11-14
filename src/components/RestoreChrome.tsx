@@ -17,7 +17,7 @@ export function RestoreChrome() {
   return (
     <>
       {persistError && !showFailed ? (
-        <div role="alert" className="absolute inset-x-3 top-3 z-40 flex items-center gap-3 rounded-lg border border-line-strong bg-[color:var(--keel-chrome-strong)] p-3 text-row shadow-lg">
+        <div role="alert" className="absolute inset-x-3 top-3 z-40 flex items-center gap-3 rounded-window border border-line-strong bg-[color:var(--keel-chrome-strong)] p-3 text-row shadow-[var(--keel-lift-strong)]">
           <p className="flex-1" title={persistError}>
             Workspace changes couldn&apos;t be saved. Recent chats may not reopen until saving succeeds.
           </p>

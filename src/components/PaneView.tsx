@@ -30,7 +30,7 @@ import {
 import { canHandOff } from "@/lib/handoff";
 import { prefersReducedMotion } from "@/lib/motion";
 import type { TitleSource } from "@/lib/paneTitle";
-import { agentAccent } from "@/lib/tokens";
+import { EASE_FOLD, agentAccent } from "@/lib/tokens";
 import type { Agent, AgentAccount, Pane, PaneActivity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useHandoff } from "@/state/handoff";
@@ -67,15 +67,16 @@ export interface PaneViewProps {
   onDragStart: (paneId: string, event: React.PointerEvent) => void;
 }
 
-// A hairline of light along the slab's own top edge. Same trick as the glass
-// chrome: without it a flat fill at this size reads as a hole in the window
-// rather than as a surface catching the light.
-const SHEEN = "inset 0 1px 0 0 rgba(255,255,255,0.045)";
+// A hairline of light along the slab's own top edge. Same trick, and the same
+// token, as the glass chrome and the docks: without it a flat fill at this
+// size reads as a hole in the window rather than as a surface catching the
+// light.
+const SHEEN = "inset 0 1px 0 0 var(--keel-sheen)";
 
 type PaneRect = { left: number; top: number; width: number; height: number };
 
 /** The docks' fold curve: quick to start, soft to land, no overshoot. */
-const GLIDE = "cubic-bezier(0.32, 0.72, 0, 1)";
+const GLIDE = EASE_FOLD;
 const MOVE_MS = 320;
 const ENTER_MS = 260;
 
@@ -218,7 +219,7 @@ export const PaneView = memo(function PaneView({
             }`,
             boxShadow: focused
               ? `${SHEEN}, var(--keel-lift)`
-              : `${SHEEN}, 0 2px 10px -6px rgba(0,0,0,0.6)`,
+              : `${SHEEN}, var(--keel-lift-rest)`,
           }}
         >
           {isEditor ? (

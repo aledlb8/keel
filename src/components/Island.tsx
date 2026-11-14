@@ -613,7 +613,7 @@ function MarkStack({
         return (
           <span
             key={entry.paneId}
-            className={cn("rounded-[7px]", index > 0 && "-ml-[5px]")}
+            className={cn("rounded-chip", index > 0 && "-ml-[5px]")}
             style={{
               zIndex: panes.length - index,
               // Cut out of the pill's own fill, so each card reads as lying on it.
