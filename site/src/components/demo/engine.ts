@@ -323,7 +323,7 @@ export type Action =
   | { type: "interrupt"; paneId: string }
   | { type: "answer"; paneId: string; choice: number }
   | { type: "close"; paneId: string }
-  | { type: "launch"; agents: AgentId[] }
+  | { type: "launch"; agents: AgentId[]; prompt?: string }
   | { type: "deck"; deck: string }
   | { type: "add-deck" }
   | { type: "overlay"; overlay: DemoState["overlay"] }
@@ -670,7 +670,12 @@ export function reducer(state: DemoState, action: Action): DemoState {
     }
     case "launch": {
       let seq = state.seq;
-      const fresh = action.agents.map((a) => makePane(`p${++seq}`, a, state.deck));
+      const prompt = action.prompt?.trim() ?? "";
+      // The first prompt is typed into each agent once it is ready; shells don't get it.
+      const fresh = action.agents.map((a) => {
+        const p = makePane(`p${++seq}`, a, state.deck);
+        return prompt && a !== "shell" ? beginWork(p, scriptFromPrompt(prompt, seq), state.now, seq) : p;
+      });
       return {
         ...state,
         seq,

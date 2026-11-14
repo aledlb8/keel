@@ -122,6 +122,7 @@ function LaunchDialog({
   dispatch: Dispatch<Action>;
 }) {
   const [counts, setCounts] = useState<Partial<Record<AgentId, number>>>({ claude: 1 });
+  const [prompt, setPrompt] = useState("");
   const choices: AgentId[] = ["claude", "codex", "gemini", "opencode", "grok", "aider", "goose", "shell"];
   const picked = choices.flatMap((a) => Array.from({ length: counts[a] ?? 0 }, () => a));
   const onDeck = state.panes.filter((p) => p.deck === state.deck);
@@ -194,6 +195,25 @@ function LaunchDialog({
           </p>
         </div>
       </div>
+      <label className="flex flex-col gap-1.5 px-5 pb-4">
+        <span className="text-[11px] font-medium text-faint">
+          First prompt<span className="font-normal"> · optional</span>
+        </span>
+        <input
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && picked.length > 0 && !full) {
+              dispatch({ type: "launch", agents: picked, prompt });
+            }
+          }}
+          spellCheck={false}
+          autoComplete="off"
+          aria-label="First prompt"
+          placeholder="Typed into each agent once it's ready. Shells don't get it."
+          className="h-8 rounded-[8px] bg-black/30 px-2.5 text-[12px] text-ink shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] outline-none placeholder:text-faint focus:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.2)]"
+        />
+      </label>
       <div className="flex items-center justify-end gap-2 bg-black/20 px-5 py-3">
         <button
           type="button"
@@ -205,7 +225,7 @@ function LaunchDialog({
         <button
           type="button"
           disabled={picked.length === 0 || full}
-          onClick={() => dispatch({ type: "launch", agents: picked })}
+          onClick={() => dispatch({ type: "launch", agents: picked, prompt })}
           className="h-8 rounded-[8px] bg-ink px-3.5 text-[12px] font-semibold text-black hover:bg-white disabled:opacity-40"
         >
           Launch {picked.length || ""} {picked.length === 1 ? "terminal" : "terminals"}
