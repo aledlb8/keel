@@ -14,7 +14,15 @@
  * is reachable from the keyboard and draws the one focus ring.
  */
 
-import { useId, useMemo, useRef, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import {
   ArchiveRestore,
   ChevronRight,
@@ -48,6 +56,7 @@ import {
 } from "@/components/ui/select";
 import { SwitchTrack } from "@/components/ui/switch";
 import { playChime, type ChimeTone } from "@/lib/chime";
+import { claudeHooksStatus, setClaudeHooks, type ClaudeHooksStatus } from "@/lib/claudeHooks";
 import { familyInstalled, forgetFonts, installedChoices } from "@/lib/fontProbe";
 import { prefersReducedMotion } from "@/lib/motion";
 import { showBackups } from "@/lib/recovery";
@@ -171,7 +180,7 @@ export function PreferencesDialog({
           <EditorSection settings={settings} />
           <AlertsSection settings={settings} />
           <WindowSection settings={settings} />
-          <PerformanceSection settings={settings} onShowLoad={goTo(openLoad)} />
+          <PerformanceSection settings={settings} onShowLoad={goTo(openLoad)} open={open} />
 
           <section className="pt-4">
             <h3 className="px-1 pb-1.5 text-small font-medium text-faint">More settings</h3>
@@ -557,9 +566,11 @@ const ON_WINDOWS = /Windows/i.test(navigator.userAgent);
 function PerformanceSection({
   settings,
   onShowLoad,
+  open,
 }: {
   settings: Settings;
   onShowLoad: () => void;
+  open: boolean;
 }) {
   const performance = settings.performance;
   const priority = PRIORITIES.find((option) => option.value === performance.agentPriority);
@@ -593,7 +604,65 @@ function PerformanceSection({
           />
         )}
       />
+      <ClaudeHooksRow open={open} />
     </Section>
+  );
+}
+
+/**
+ * Claude Code posting its events itself, instead of a helper per tool call.
+ * Not in keel.json, and not reset with the section: the switch rewrites
+ * Claude Code's own settings, so the backend keeps it.
+ */
+function ClaudeHooksRow({ open }: { open: boolean }) {
+  const [claude, setClaude] = useState<ClaudeHooksStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  // Asked each time the sheet opens: Claude Code may have been updated.
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    setFailure(null);
+    void claudeHooksStatus()
+      .then((status) => {
+        if (alive) setClaude(status);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [open]);
+
+  const switchClaude = (enabled: boolean) => {
+    setBusy(true);
+    setFailure(null);
+    void setClaudeHooks(enabled)
+      .then(setClaude)
+      .catch((error: unknown) => setFailure(String(error)))
+      .finally(() => setBusy(false));
+  };
+
+  const enabled = claude?.enabled ?? false;
+  const problem = failure ?? claude?.problem ?? null;
+  // It can always be turned off; on only where nothing stands in the way.
+  const locked = busy || claude === null || (!enabled && problem !== null);
+  return (
+    <Row
+      label="Hear from Claude Code without starting a process"
+      hint={
+        "Claude Code sends each event straight to Keel, instead of Keel starting a small " +
+        "program for every tool call. This changes your Claude Code settings and needs Claude Code " +
+        `${claude?.minVersion ?? "2.1.63"} or later. If Keel closes unexpectedly, Claude Code ` +
+        "outside Keel shows a hook error, and can wait up to a second, on each step until Keel " +
+        "starts again."
+      }
+      below={problem ? <p className="ml-2 text-small leading-snug text-dim">{problem}</p> : null}
+      disabled={locked && !enabled}
+      control={(labelId) => (
+        <Toggle labelId={labelId} checked={enabled} disabled={locked} onChange={switchClaude} />
+      )}
+    />
   );
 }
 
