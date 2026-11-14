@@ -225,7 +225,7 @@ fn receive(stream: &mut TcpStream, routes: &Routes, snapshots: &mut Snapshots) -
 }
 
 pub fn normalize(source: &str, body: &Value) -> Option<AgentEvent> {
-    if !matches!(source, "claude" | "codex" | "grok" | "opencode") {
+    if !matches!(source, "claude" | "codex" | "grok" | "opencode" | "pi") {
         return None;
     }
     // Child turns must never bind their identity or finish their parent's pane.
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn normalizes_provider_identity_and_drops_children() {
-        for source in ["claude", "codex", "grok", "opencode"] {
+        for source in ["claude", "codex", "grok", "opencode", "pi"] {
             let body = json!({"session_id":"chat-1", "hook_event_name":"Stop"});
             let event = normalize(source, &body).unwrap();
             assert_eq!(event.session_id, "chat-1");

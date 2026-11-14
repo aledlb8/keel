@@ -14,5 +14,5 @@ export interface AgentEvent {
 }
 
 export function hasAgentHooks(agentId: string): boolean {
-  return ["claude", "codex", "grok", "opencode"].includes(agentId);
+  return ["claude", "codex", "grok", "opencode", "pi"].includes(agentId);
 }

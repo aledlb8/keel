@@ -17,7 +17,7 @@ const EVENTS: &[(&str, &str)] = &[
 ];
 
 pub fn supported(agent: &str) -> bool {
-    matches!(agent, "claude" | "codex" | "grok" | "opencode")
+    matches!(agent, "claude" | "codex" | "grok" | "opencode" | "pi")
 }
 
 pub fn install(
@@ -47,6 +47,20 @@ pub fn install(
         return write_changed(
             &config.join("plugins/keel-status.js"),
             include_str!("opencode_hooks.mjs"),
+        );
+    }
+    // Pi loads user extensions from its agent folder into its own process, so
+    // nothing runs per event and no console opens. Plain JavaScript, which Pi
+    // reads as TypeScript.
+    if agent == "pi" {
+        let dir = account
+            .map(Path::to_path_buf)
+            .or_else(|| variable("PI_CODING_AGENT_DIR").map(PathBuf::from))
+            .or_else(|| crate::pty::home_dir().map(|p| p.join(".pi").join("agent")))
+            .ok_or("no Pi agent directory")?;
+        return write_changed(
+            &dir.join("extensions").join("keel-status.ts"),
+            include_str!("pi_hooks.mjs"),
         );
     }
     // Codex's managed daemon, and Grok's hook runner, have no console of their
@@ -367,6 +381,31 @@ fn write_changed(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_gets_its_extension_in_the_profiles_agent_folder() {
+        let scratch =
+            std::env::temp_dir().join(format!("keel-pi-extension-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let profile = scratch.join("profile");
+        install("pi", Some(&profile), &HashMap::new()).unwrap();
+        let installed = profile.join("extensions").join("keel-status.ts");
+        assert_eq!(
+            std::fs::read_to_string(&installed).unwrap(),
+            include_str!("pi_hooks.mjs")
+        );
+        // The default login: wherever PI_CODING_AGENT_DIR points.
+        let own = scratch.join("own");
+        let env = HashMap::from([(
+            "PI_CODING_AGENT_DIR".to_string(),
+            own.to_string_lossy().into_owned(),
+        )]);
+        install("pi", None, &env).unwrap();
+        assert!(own.join("extensions").join("keel-status.ts").is_file());
+        // A second install with nothing new leaves the file alone.
+        install("pi", Some(&profile), &HashMap::new()).unwrap();
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
 
     #[test]
     fn preserves_user_hooks_and_updates_own_group_in_place() {
