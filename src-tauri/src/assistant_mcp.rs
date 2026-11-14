@@ -401,7 +401,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "remind_me",
-            "Wake yourself up later: after `minutes`, you get a [Keel] message with the note, and can do what it says. With `times` above 1 it repeats every `minutes`, for check-ins like 'look at the Codex pane every 10 minutes'. Reminders are lost if Keel closes.",
+            "Wake yourself up later: after `minutes`, you get a [Keel] message with the note, and can do what it says. With `times` above 1 it repeats every `minutes`, for check-ins like 'look at the Codex pane every 10 minutes'. Reminders are kept if Keel closes; one that comes due meanwhile fires once, late, when Keel is back.",
             json!({
                 "minutes": { "type": "integer", "minimum": 1, "maximum": 1440 },
                 "note": { "type": "string", "description": "What to do or tell the user when it fires, in enough detail to act on cold." },

@@ -9,7 +9,9 @@ import {
   describeWindows,
   describeWorkspace,
   findProject,
+  leftWaiting,
   paneChanges,
+  restoredPaneSets,
   type WorkspaceView,
 } from "./assistantView.ts";
 import type { Agent, Display, Pane, Project } from "./types.ts";
@@ -204,6 +206,37 @@ describe("paneChanges", () => {
     const before = { status: { a: "working" as const, b: "working" as const }, exited: {} };
     const after = { status: { a: "idle" as const, b: "idle" as const }, exited: {} };
     assert.deepEqual(paneChanges(before, after, new Set(["a"])), [{ paneId: "a", kind: "done" }]);
+  });
+});
+
+describe("leftWaiting", () => {
+  it("names panes whose question was answered or that closed", () => {
+    const before = {
+      status: { a: "waiting" as const, b: "waiting" as const, c: "waiting" as const, d: "working" as const },
+    };
+    const after = { status: { a: "working" as const, c: "waiting" as const, d: "done" as const } };
+    assert.deepEqual(leftWaiting(before, after), ["a", "b"]);
+  });
+});
+
+describe("restoredPaneSets", () => {
+  it("keeps last run's panes that still exist, with what was marked since", () => {
+    const sets = restoredPaneSets(
+      { started: ["p1", "gone"], handed: ["p2", "p3", "old"] },
+      { delegated: new Set(["p4"]), handed: new Set(["p5"]) },
+      (paneId) => !["gone", "old"].includes(paneId),
+    );
+    assert.deepEqual([...sets.delegated], ["p1", "p4"]);
+    assert.deepEqual([...sets.handed], ["p2", "p3", "p5"]);
+  });
+
+  it("never counts a pane it started as one it was handed", () => {
+    const sets = restoredPaneSets(
+      { started: [], handed: ["p1"] },
+      { delegated: new Set(["p1"]), handed: new Set() },
+      () => true,
+    );
+    assert.deepEqual([...sets.handed], []);
   });
 });
 

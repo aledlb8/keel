@@ -34,6 +34,11 @@ export interface AssistantSnapshot {
   voice: string | null;
   /** Languages voice messages may be in, as Whisper codes. Empty means any. */
   languages: string[];
+  /**
+   * Replies and notices that haven't reached the phone yet. Keel keeps them
+   * and sends them when Telegram answers again.
+   */
+  unsent: number;
 }
 
 export type AssistantLogKind = "in" | "out" | "tool" | "event" | "error";
@@ -75,6 +80,14 @@ export interface AssistantPaneEvent {
   whose: AssistantPaneWhose;
   tail: string;
   windowFocused: boolean;
+  /** The pane's folder, so a finished pane's report can say what changed in it. */
+  cwd: string;
+}
+
+/** Panes the main agent started, and the user's panes it passed a request to. */
+export interface AssistantPaneSets {
+  started: string[];
+  handed: string[];
 }
 
 /** Catalogue ids that can be the main agent. Mirrors `assistant_agents::SUPPORTED`. */
@@ -95,6 +108,12 @@ export const assistantIpc = {
   toolResult: (callId: string, ok: boolean, text: string) =>
     invoke<void>("assistant_tool_result", { callId, ok, text }),
   paneEvent: (event: AssistantPaneEvent) => invoke<void>("assistant_pane_event", { event }),
+  /** A pane stopped waiting for input, so a queued question about it is moot. */
+  paneStatus: (paneId: string, waiting: boolean) =>
+    invoke<void>("assistant_pane_status", { paneId, waiting }),
+  /** The pane sets as last saved, kept across restarts beside `assistant.json`. */
+  panes: () => invoke<AssistantPaneSets>("assistant_panes"),
+  setPanes: (panes: AssistantPaneSets) => invoke<void>("assistant_set_panes", { panes }),
 };
 
 export function onAssistantSnapshot(handler: (snapshot: AssistantSnapshot) => void) {

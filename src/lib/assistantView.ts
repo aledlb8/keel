@@ -221,6 +221,35 @@ export function paneChanges(
   return changes;
 }
 
+/**
+ * Panes that were waiting for input and no longer are: answered, or closed.
+ * A report about their question still queued for the main agent is moot.
+ */
+export function leftWaiting(
+  before: { status: Record<string, PaneStatus> },
+  after: { status: Record<string, PaneStatus> },
+): string[] {
+  return Object.entries(before.status)
+    .filter(([paneId, status]) => status === "waiting" && after.status[paneId] !== "waiting")
+    .map(([paneId]) => paneId);
+}
+
+/**
+ * The main agent's pane sets as saved last run, kept to panes that still
+ * exist, and added to whatever it has marked since this run began.
+ */
+export function restoredPaneSets(
+  saved: { started: readonly string[]; handed: readonly string[] },
+  current: { delegated: ReadonlySet<string>; handed: ReadonlySet<string> },
+  exists: (paneId: string) => boolean,
+): { delegated: Set<string>; handed: Set<string> } {
+  const delegated = new Set([...saved.started.filter(exists), ...current.delegated]);
+  const handed = new Set(
+    [...saved.handed.filter(exists), ...current.handed].filter((id) => !delegated.has(id)),
+  );
+  return { delegated, handed };
+}
+
 const DIGITS = Array.from({ length: 9 }, (_, index) => `${index + 1}`);
 
 /**

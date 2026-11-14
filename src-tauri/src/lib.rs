@@ -4,6 +4,9 @@ mod assistant;
 mod assistant_agents;
 mod assistant_mcp;
 mod assistant_media;
+mod assistant_persist;
+mod assistant_queue;
+mod assistant_report;
 mod blocking;
 mod git;
 mod git_ops;
@@ -169,6 +172,9 @@ pub fn run() {
             assistant::assistant_send,
             assistant::assistant_tool_result,
             assistant::assistant_pane_event,
+            assistant::assistant_pane_status,
+            assistant::assistant_panes,
+            assistant::assistant_set_panes,
             handoff::handoff_begin,
             handoff::handoff_notes_ready,
             handoff::handoff_write,

@@ -42,7 +42,9 @@ import {
   describeWindows,
   describeWorkspace,
   findProject,
+  leftWaiting,
   paneChanges,
+  restoredPaneSets,
 } from "@/lib/assistantView";
 import { invoke } from "@/lib/invoke";
 import { buildUsageQueries, type UsageSnapshot } from "@/lib/usage";
@@ -66,11 +68,12 @@ interface AssistantState {
   snapshot: AssistantSnapshot | null;
   log: AssistantLogEntry[];
   dialogOpen: boolean;
-  /** Panes the main agent started this session. */
+  /** Panes the main agent started. Kept across restarts (`assistant_panes`). */
   delegated: Set<string>;
   /**
    * Panes the user opened that the main agent passed a request to, and owes
    * the outcome of. Cleared when the pane finishes, exits or is interrupted.
+   * Kept across restarts too.
    */
   handed: Set<string>;
   openDialog: () => void;
@@ -131,13 +134,61 @@ function terminalPane(paneId: string): { project: Project; pane: Pane } {
 }
 
 function mark(list: "delegated" | "handed", paneId: string, on: boolean) {
+  if (useAssistant.getState()[list].has(paneId) === on) return;
   useAssistant.setState((state) => {
-    if (state[list].has(paneId) === on) return state;
     const next = new Set(state[list]);
     if (on) next.add(paneId);
     else next.delete(paneId);
     return list === "delegated" ? { delegated: next } : { handed: next };
   });
+  savePaneSets();
+}
+
+/** Last run's sets are merged in before anything is saved over them. */
+let paneSetsLoaded = false;
+
+function savePaneSets() {
+  if (!paneSetsLoaded) return;
+  const { delegated, handed } = useAssistant.getState();
+  void assistantIpc.setPanes({ started: [...delegated], handed: [...handed] }).catch(() => {});
+}
+
+/**
+ * Bring back the panes the agent started or passed a request to before Keel
+ * restarted, once the layout is loaded and it's known which panes still exist.
+ * Without them it couldn't close its own panes, and would take their outcomes
+ * for the user's.
+ */
+function restorePaneSets(alive: () => boolean): () => void {
+  let stop = () => {};
+  const apply = (saved: { started: string[]; handed: string[] }) => {
+    if (!alive()) return;
+    const state = useAssistant.getState();
+    useAssistant.setState(restoredPaneSets(saved, state, (paneId) => locate(paneId) !== null));
+    paneSetsLoaded = true;
+    savePaneSets();
+  };
+  // A layout that failed to load has no panes; pruning against it would
+  // forget them all, so wait for one that loaded.
+  const loaded = () => {
+    const keel = useKeel.getState();
+    return keel.ready && keel.restoreStatus !== "failed";
+  };
+  void assistantIpc
+    .panes()
+    .catch(() => ({ started: [], handed: [] }))
+    .then((saved) => {
+      if (loaded()) {
+        apply(saved);
+        return;
+      }
+      stop = useKeel.subscribe(() => {
+        if (!loaded()) return;
+        stop();
+        apply(saved);
+      });
+    });
+  return () => stop();
 }
 
 /** The agent passed a pane the user's request: it now owes them the outcome. */
@@ -363,6 +414,7 @@ function watchPanes(): () => void {
         project: found.project.name,
         whose,
         windowFocused: keelFocused(),
+        cwd: found.pane.cwd ?? found.project.path,
       };
       inOrder(change.paneId, async () => {
         await terminalQuiet(change.paneId, REPORT_SETTLE);
@@ -371,6 +423,11 @@ function watchPanes(): () => void {
           tail: (await terminalText(change.paneId, TAIL_LINES)) ?? "",
         });
       });
+    }
+    // Behind any report still on its way, so a question answered meanwhile is
+    // known to be answered when its turn comes.
+    for (const paneId of leftWaiting(previous, state)) {
+      inOrder(paneId, () => assistantIpc.paneStatus(paneId, false));
     }
   });
 }
@@ -398,10 +455,12 @@ export function startAssistant(): () => void {
     })
     .catch(() => {});
   const stopPanes = watchPanes();
+  const stopRestore = restorePaneSets(() => alive);
 
   return () => {
     alive = false;
     stopPanes();
+    stopRestore();
     for (const stop of stops) stop();
   };
 }
