@@ -16,6 +16,12 @@ const EVENTS: &[(&str, &str)] = &[
     ("Stop", "stop"),
 ];
 
+/// Marks the one handler in each group that is Keel's own.
+const KEEL_STATUS: &str = "Keel activity";
+
+/// Pane spawns and the http-hooks switch both rewrite the same files.
+static INSTALL_LOCK: Mutex<()> = Mutex::new(());
+
 pub fn supported(agent: &str) -> bool {
     matches!(agent, "claude" | "codex" | "grok" | "opencode" | "pi")
 }
@@ -25,7 +31,6 @@ pub fn install(
     account: Option<&Path>,
     env: &HashMap<String, String>,
 ) -> Result<(), String> {
-    static INSTALL_LOCK: Mutex<()> = Mutex::new(());
     let _guard = INSTALL_LOCK.lock().map_err(|e| e.to_string())?;
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let variable = |key: &str| {
@@ -90,7 +95,16 @@ pub fn install(
     let path = home.join(filename);
     let command = hook_command(&executable, agent);
     let mut config = read_json(&path)?;
-    let positions = merge_hooks(&mut config, agent, &command)?;
+    let url = if agent == "claude" {
+        match crate::claude_http::claude_mode(&config) {
+            crate::claude_http::Mode::Leave => return Ok(()),
+            crate::claude_http::Mode::Http(url) => Some(url),
+            crate::claude_http::Mode::Command => None,
+        }
+    } else {
+        None
+    };
+    let positions = merge_hooks(&mut config, agent, &command, url.as_deref())?;
     // Validate TOML before touching hooks.json. Malformed user config stays intact.
     let trust = if agent == "codex" {
         let config_path = home.join("config.toml");
@@ -114,10 +128,102 @@ pub fn install(
         &path,
         &serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?,
     )?;
+    if agent == "claude" {
+        crate::claude_http::note_written(&path, url.is_some());
+    }
     if let Some((path, content)) = trust {
         write_changed(&path, &content)?;
     }
     Ok(())
+}
+
+/// Swap Keel's Claude groups in one settings file between command and http
+/// hooks, as `claude_http` decides now (`to_commands` forces command hooks).
+/// A file without Keel's groups is left alone; user groups keep their places.
+pub fn refresh_claude(path: &Path, to_commands: bool) -> Result<(), String> {
+    let _guard = INSTALL_LOCK.lock().map_err(|e| e.to_string())?;
+    let mut config = read_json(path)?;
+    if !has_keel_claude_groups(&config) {
+        return Ok(());
+    }
+    let url = if to_commands {
+        // Only take back hooks that point at this Keel; another may own them now.
+        let served = crate::claude_http::served_port();
+        if keel_http_port(&config).is_none_or(|port| Some(port) != served) {
+            crate::claude_http::note_written(path, false);
+            return Ok(());
+        }
+        None
+    } else {
+        match crate::claude_http::claude_mode(&config) {
+            crate::claude_http::Mode::Leave => return Ok(()),
+            crate::claude_http::Mode::Http(url) => Some(url),
+            crate::claude_http::Mode::Command => None,
+        }
+    };
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    merge_hooks(
+        &mut config,
+        "claude",
+        &hook_command(&executable, "claude"),
+        url.as_deref(),
+    )?;
+    write_changed(
+        path,
+        &serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?,
+    )?;
+    crate::claude_http::note_written(path, url.is_some());
+    Ok(())
+}
+
+fn keel_groups(config: &Value) -> impl Iterator<Item = &Value> {
+    config
+        .get("hooks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|hooks| hooks.values())
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|group| group["hooks"].as_array())
+        .filter(|handlers| handlers.len() == 1 && handlers[0]["statusMessage"] == KEEL_STATUS)
+        .map(|handlers| &handlers[0])
+}
+
+/// The port Keel's http hooks in `config` post to, if they are http hooks.
+pub fn keel_http_port(config: &Value) -> Option<u16> {
+    keel_groups(config).find_map(keel_http_port_of)
+}
+
+fn has_keel_claude_groups(config: &Value) -> bool {
+    keel_groups(config).any(|handler| {
+        keel_http_port_of(handler).is_some()
+            || handler["command"]
+                .as_str()
+                .is_some_and(|command| command.ends_with("--keel-agent-hook claude"))
+    })
+}
+
+fn keel_http_port_of(handler: &Value) -> Option<u16> {
+    (handler["type"] == "http")
+        .then(|| crate::claude_http::url_port(handler["url"].as_str()?))
+        .flatten()
+}
+
+/// Claude posts the event itself; the pane's capability rides in a header,
+/// because only header values may name environment variables. The shortest
+/// timeout: a Keel that does not answer at once must not hold up a tool call.
+fn http_handler(url: &str) -> Value {
+    json!({"hooks": [{
+        "type": "http",
+        "url": url,
+        "timeout": 1,
+        "headers": {
+            "X-Keel-Token": "$KEEL_HOOK_TOKEN",
+            "X-Keel-Port": "$KEEL_HOOK_PORT"
+        },
+        "allowedEnvVars": ["KEEL_HOOK_TOKEN", "KEEL_HOOK_PORT"],
+        "statusMessage": KEEL_STATUS
+    }]})
 }
 
 #[cfg(windows)]
@@ -164,7 +270,7 @@ fn strip_keel_hooks(config: &mut Value) -> bool {
         let before = groups.len();
         groups.retain(|group| {
             !group["hooks"].as_array().is_some_and(|handlers| {
-                handlers.len() == 1 && handlers[0]["statusMessage"] == "Keel activity"
+                handlers.len() == 1 && handlers[0]["statusMessage"] == KEEL_STATUS
             })
         });
         if groups.len() != before {
@@ -241,10 +347,13 @@ fn short_path(path: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Keel's groups for `agent`: command hooks, or for Claude with `url`, http
+/// hooks wherever Claude takes them.
 fn merge_hooks(
     config: &mut Value,
     agent: &str,
     command: &str,
+    url: Option<&str>,
 ) -> Result<Vec<(String, usize)>, String> {
     let object = config
         .as_object_mut()
@@ -284,12 +393,17 @@ fn merge_hooks(
             .iter()
             .position(|group| {
                 group["hooks"].as_array().is_some_and(|handlers| {
-                    handlers.len() == 1 && handlers[0]["statusMessage"] == "Keel activity"
+                    handlers.len() == 1 && handlers[0]["statusMessage"] == KEEL_STATUS
                 })
             })
             .unwrap_or(groups.len());
-        let mut definition = json!({"hooks": [{"type": "command", "command": command,
-            "timeout": 3, "statusMessage": "Keel activity"}]});
+        // Claude takes only command hooks on SessionStart. It fires once per
+        // session, so its helper costs little.
+        let mut definition = match url.filter(|_| agent == "claude" && event != "SessionStart") {
+            Some(url) => http_handler(url),
+            None => json!({"hooks": [{"type": "command", "command": command,
+                "timeout": 3, "statusMessage": KEEL_STATUS}]}),
+        };
         // Claude waits for every hook, and each one starts a shell and Keel.
         // Before a tool, only a question to you changes a pane's state: the
         // turn is already working, and a permission prompt has its own event.
@@ -411,7 +525,7 @@ mod tests {
     fn preserves_user_hooks_and_updates_own_group_in_place() {
         let user = json!({"matcher":"Bash", "hooks":[{"type":"command", "command":"user-check"}]});
         let mut config = json!({"permissions":{"defaultMode":"plan"}, "hooks":{"UserPromptSubmit":[user.clone()]}});
-        let first = merge_hooks(&mut config, "codex", "keel-v1").unwrap();
+        let first = merge_hooks(&mut config, "codex", "keel-v1", None).unwrap();
         assert_eq!(config["hooks"]["UserPromptSubmit"][0], user);
         assert_eq!(
             first
@@ -421,7 +535,7 @@ mod tests {
                 .1,
             1
         );
-        let second = merge_hooks(&mut config, "codex", "keel-v2").unwrap();
+        let second = merge_hooks(&mut config, "codex", "keel-v2", None).unwrap();
         assert_eq!(first, second);
         assert_eq!(
             config["hooks"]["UserPromptSubmit"]
@@ -487,14 +601,14 @@ mod tests {
         let mut config = json!({"hooks": {"PreToolUse": [
             {"hooks": [{"type": "command", "command": "keel-v1", "statusMessage": "Keel activity"}]}
         ]}});
-        merge_hooks(&mut config, "claude", "keel-v2").unwrap();
+        merge_hooks(&mut config, "claude", "keel-v2", None).unwrap();
         let groups = config["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0]["matcher"], "AskUserQuestion");
         assert_eq!(groups[0]["hooks"][0]["command"], "keel-v2");
         assert!(config["hooks"]["PostToolUse"][0].get("matcher").is_none());
         let mut codex = json!({});
-        merge_hooks(&mut codex, "codex", "keel").unwrap();
+        merge_hooks(&mut codex, "codex", "keel", None).unwrap();
         assert!(codex["hooks"]["PreToolUse"][0].get("matcher").is_none());
     }
 
@@ -527,7 +641,197 @@ mod tests {
 
     #[test]
     fn refuses_invalid_hook_settings() {
-        assert!(merge_hooks(&mut json!({"hooks": "custom"}), "claude", "observer").is_err());
-        assert!(merge_hooks(&mut json!({"hooks": {"Stop": {}}}), "codex", "observer").is_err());
+        assert!(merge_hooks(&mut json!({"hooks": "custom"}), "claude", "observer", None).is_err());
+        assert!(merge_hooks(
+            &mut json!({"hooks": {"Stop": {}}}),
+            "codex",
+            "observer",
+            None
+        )
+        .is_err());
+    }
+
+    const URL: &str = "http://127.0.0.1:51234/claude-hook";
+
+    fn claude_settings() -> Value {
+        json!({
+            "model": "opus",
+            "permissions": {"allow": ["Bash(ls)"]},
+            "hooks": {
+                "PostToolUse": [
+                    {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "prettier"}]}
+                ],
+                "Stop": [
+                    {"hooks": [{"type": "http", "url": "http://localhost:9000/mine", "timeout": 5}]}
+                ],
+                "SessionStart": [
+                    {"matcher": "startup", "hooks": [{"type": "command", "command": "echo hi"}]}
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn claude_swaps_to_http_hooks_and_back_to_the_same_bytes() {
+        let mut config = claude_settings();
+        merge_hooks(&mut config, "claude", "keel --keel-agent-hook claude", None).unwrap();
+        let commands = serde_json::to_string_pretty(&config).unwrap();
+        let user = claude_settings();
+
+        merge_hooks(
+            &mut config,
+            "claude",
+            "keel --keel-agent-hook claude",
+            Some(URL),
+        )
+        .unwrap();
+        // The user's own groups are untouched and keep their places.
+        assert_eq!(
+            config["hooks"]["PostToolUse"][0],
+            user["hooks"]["PostToolUse"][0]
+        );
+        assert_eq!(config["hooks"]["Stop"][0], user["hooks"]["Stop"][0]);
+        assert_eq!(
+            config["hooks"]["SessionStart"][0],
+            user["hooks"]["SessionStart"][0]
+        );
+        assert_eq!(config["model"], "opus");
+        assert_eq!(config["permissions"], user["permissions"]);
+        for event in [
+            "UserPromptSubmit",
+            "PreToolUse",
+            "PostToolUse",
+            "PermissionRequest",
+            "Stop",
+            "StopFailure",
+            "SessionEnd",
+        ] {
+            let groups = config["hooks"][event].as_array().unwrap();
+            let keel = groups.last().unwrap();
+            let handler = &keel["hooks"][0];
+            assert_eq!(handler["type"], "http", "{event}");
+            assert_eq!(handler["url"], URL);
+            assert_eq!(handler["timeout"], 1);
+            assert_eq!(handler["headers"]["X-Keel-Token"], "$KEEL_HOOK_TOKEN");
+            assert_eq!(handler["headers"]["X-Keel-Port"], "$KEEL_HOOK_PORT");
+            assert_eq!(
+                handler["allowedEnvVars"],
+                json!(["KEEL_HOOK_TOKEN", "KEEL_HOOK_PORT"])
+            );
+            assert!(handler.get("command").is_none());
+            // Exactly one Keel group per event, http or not.
+            assert_eq!(keel_groups_in(groups), 1, "{event}");
+        }
+        assert_eq!(
+            config["hooks"]["PreToolUse"][0]["matcher"],
+            "AskUserQuestion"
+        );
+        // SessionStart takes command hooks only.
+        let start = config["hooks"]["SessionStart"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(start["hooks"][0]["type"], "command");
+        assert_eq!(keel_http_port(&config), Some(51234));
+        assert!(has_keel_claude_groups(&config));
+
+        // Idempotent.
+        let http = serde_json::to_string_pretty(&config).unwrap();
+        merge_hooks(
+            &mut config,
+            "claude",
+            "keel --keel-agent-hook claude",
+            Some(URL),
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_string_pretty(&config).unwrap(), http);
+
+        // And back: byte for byte what the command hooks were.
+        merge_hooks(&mut config, "claude", "keel --keel-agent-hook claude", None).unwrap();
+        assert_eq!(serde_json::to_string_pretty(&config).unwrap(), commands);
+        assert_eq!(keel_http_port(&config), None);
+        assert!(has_keel_claude_groups(&config));
+    }
+
+    fn keel_groups_in(groups: &[Value]) -> usize {
+        groups
+            .iter()
+            .filter(|group| group["hooks"][0]["statusMessage"] == KEEL_STATUS)
+            .count()
+    }
+
+    #[test]
+    fn only_claude_gets_http_hooks() {
+        for agent in ["codex", "grok"] {
+            let mut config = json!({});
+            merge_hooks(&mut config, agent, "keel", Some(URL)).unwrap();
+            for groups in config["hooks"].as_object().unwrap().values() {
+                assert_eq!(groups[0]["hooks"][0]["type"], "command", "{agent}");
+            }
+            assert_eq!(keel_http_port(&config), None);
+        }
+    }
+
+    #[test]
+    fn refreshing_claude_touches_only_files_with_keels_claude_hooks() {
+        let scratch =
+            std::env::temp_dir().join(format!("keel-claude-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+
+        // No Keel groups: not a byte changes.
+        let plain = scratch.join("plain.json");
+        let text = "{\n  \"b\": 1,\n  \"a\": {\"hooks\": {}}\n}";
+        std::fs::write(&plain, text).unwrap();
+        refresh_claude(&plain, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), text);
+
+        // Codex's hooks are not Claude's.
+        let codex = scratch.join("hooks.json");
+        let mut config = json!({});
+        merge_hooks(&mut config, "codex", "keel --keel-agent-hook codex", None).unwrap();
+        let text = serde_json::to_string_pretty(&config).unwrap();
+        std::fs::write(&codex, &text).unwrap();
+        refresh_claude(&codex, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&codex).unwrap(), text);
+
+        // http hooks left by a Keel that is not listening go back to commands
+        // (no http preference in tests), and the user's groups stay.
+        let settings = scratch.join("settings.json");
+        let mut config = claude_settings();
+        merge_hooks(
+            &mut config,
+            "claude",
+            "keel --keel-agent-hook claude",
+            Some(URL),
+        )
+        .unwrap();
+        let http = serde_json::to_string_pretty(&config).unwrap();
+        std::fs::write(&settings, &http).unwrap();
+        // At exit, only hooks pointing at this Keel are taken back.
+        refresh_claude(&settings, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), http);
+        refresh_claude(&settings, false).unwrap();
+        let back: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(keel_http_port(&back), None);
+        assert_eq!(
+            back["hooks"]["PostToolUse"][0],
+            claude_settings()["hooks"]["PostToolUse"][0]
+        );
+        assert_eq!(
+            back["hooks"]["Stop"][0],
+            claude_settings()["hooks"]["Stop"][0]
+        );
+        let stop = back["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2);
+        assert_eq!(stop[1]["hooks"][0]["type"], "command");
+        assert!(stop[1]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("--keel-agent-hook claude"));
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }

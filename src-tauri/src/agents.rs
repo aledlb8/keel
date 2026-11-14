@@ -79,7 +79,7 @@ pub struct DetectedAgent {
     pub builtin: bool,
 }
 
-fn expand(pattern: &str) -> Option<PathBuf> {
+pub(crate) fn expand(pattern: &str) -> Option<PathBuf> {
     let expanded = if let Some(rest) = pattern.strip_prefix("{home}") {
         let home = home_dir()?;
         home.join(rest.trim_start_matches(['/', '\\']))

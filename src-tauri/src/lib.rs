@@ -12,6 +12,7 @@ mod assistant_report;
 mod backups;
 mod blocking;
 mod checkpoint;
+mod claude_http;
 mod git;
 mod git_ops;
 mod grep;
@@ -31,6 +32,7 @@ mod screens;
 mod sessions;
 mod sqlite;
 mod store;
+mod tcp_owner;
 mod telegram;
 mod terminal_files;
 mod trail;
@@ -67,6 +69,8 @@ pub fn run() {
             app.manage(AssistantManager::start(app.handle().clone()));
             handoff::prune_at_startup(app.handle());
             terminal_files::prune_saved_images(app.handle());
+            // Before any pane: the hook listener asks it which port to take.
+            claude_http::init(app.handle());
             // Tauri 2 does not wrap wry's with_browser_accelerator_keys.
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window(pty::MAIN_WINDOW) {
@@ -111,6 +115,8 @@ pub fn run() {
             agents::agent_catalogue_path,
             agents::agent_catalogue_defaults,
             agents::agent_catalogue_save,
+            claude_http::claude_hooks_status,
+            claude_http::claude_hooks_set,
             store::state_load,
             sessions::grok_pane_session,
             sessions::codex_pane_session,
@@ -285,6 +291,8 @@ fn shutdown_managed(app: &tauri::AppHandle) {
     if let Some(manager) = app.try_state::<PtyManager>() {
         manager.shutdown_all();
     }
+    // Claude sessions outside Keel must not keep posting to a closed port.
+    claude_http::shutdown();
     if let Some(vpn) = app.try_state::<VpnManager>() {
         vpn.shutdown();
     }

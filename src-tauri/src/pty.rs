@@ -861,6 +861,7 @@ pub fn pty_spawn(
             sequence: 0,
             process_id: None,
             turn_id: None,
+            transport: None,
         });
     }
     // Agents read these to decide how much colour they are allowed to use.
