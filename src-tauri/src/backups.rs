@@ -13,7 +13,9 @@
 //!   and pruning always leaves the newest day an earlier launch wrote, so one
 //!   long bad session cannot roll every day forward.
 //! - `keel-replaced-<ms>.json`: the layout on disk when a restore or "Start
-//!   empty" replaced it. The last three are kept.
+//!   empty" replaced it, unless a backup already holds it byte for byte. The
+//!   last three are kept, and so is the one holding the layout a launch
+//!   replaced first — what the owner had before trying backups.
 //!
 //! Each copy keeps the modified time of the file it came from, so its date is
 //! when that layout was last saved rather than when it was copied. Nothing
@@ -257,8 +259,9 @@ pub(crate) fn prune_days(dir: &Path, ours: &[String]) {
     remove_all(dir, &days_to_prune(&names_in(dir), ours, KEEP_DAYS));
 }
 
-/// Replaced-layout backups to delete: all but the newest `keep`.
-pub(crate) fn replaced_to_prune(names: &[String], keep: usize) -> Vec<String> {
+/// Replaced-layout backups to delete: all but the newest `keep`, and never
+/// one named in `spare`.
+pub(crate) fn replaced_to_prune(names: &[String], keep: usize, spare: &[&str]) -> Vec<String> {
     let mut found: Vec<(u64, &String)> = names
         .iter()
         .filter(|name| kind_of(name) == Some(Kind::Replaced))
@@ -275,13 +278,58 @@ pub(crate) fn replaced_to_prune(names: &[String], keep: usize) -> Vec<String> {
     found
         .into_iter()
         .skip(keep)
+        .filter(|(_, name)| !spare.contains(&name.as_str()))
         .map(|(_, name)| name.clone())
         .collect()
 }
 
-/// Keep a layout that is about to be replaced. Returns the backup's name.
-pub(crate) fn keep_replaced(dir: &Path, bytes: &[u8], saved: SystemTime) -> io::Result<String> {
+/// A backup in `dir` holding exactly `bytes`, if there is one of a kind
+/// `wanted` accepts.
+fn holding(dir: &Path, bytes: &[u8], wanted: impl Fn(Kind) -> bool) -> Option<String> {
+    let mut names: Vec<String> = names_in(dir)
+        .into_iter()
+        .filter(|name| kind_of(name).is_some_and(&wanted))
+        .collect();
+    names.sort();
+    names.into_iter().find(|name| {
+        let path = dir.join(name);
+        fs::metadata(&path).is_ok_and(|meta| meta.len() == bytes.len() as u64)
+            && fs::read(&path).is_ok_and(|held| held == bytes)
+    })
+}
+
+/// Where a layout that was about to be replaced is kept.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Kept {
+    pub name: String,
+    /// A new copy was written; false when a backup already held it.
+    pub written: bool,
+}
+
+/// Keep a layout that is about to be replaced.
+///
+/// Trying several backups in a row, each restore replaces a layout that is
+/// usually a backup already, and copying it again would push the copy of the
+/// layout the owner actually had out of the last three. So a layout some
+/// backup already holds byte for byte is not copied again. `first` is the
+/// backup holding the layout this process replaced first, if it has replaced
+/// one: that one is never pruned. Until then only replaced copies count as
+/// holding it — launch copies move along at every launch, and the layout from
+/// before the first restore must outlast a few restarts.
+pub(crate) fn keep_replaced(
+    dir: &Path,
+    bytes: &[u8],
+    saved: SystemTime,
+    first: Option<&str>,
+) -> io::Result<Kept> {
     fs::create_dir_all(dir)?;
+    let held = holding(dir, bytes, |kind| first.is_some() || kind == Kind::Replaced);
+    if let Some(name) = held {
+        return Ok(Kept {
+            name,
+            written: false,
+        });
+    }
     let mut stamp = millis(SystemTime::now());
     let mut name = format!("{REPLACED_PREFIX}{stamp}.json");
     while dir.join(&name).exists() {
@@ -289,8 +337,15 @@ pub(crate) fn keep_replaced(dir: &Path, bytes: &[u8], saved: SystemTime) -> io::
         name = format!("{REPLACED_PREFIX}{stamp}.json");
     }
     write_copy(&dir.join(&name), bytes, Some(saved))?;
-    remove_all(dir, &replaced_to_prune(&names_in(dir), KEEP_REPLACED));
-    Ok(name)
+    let spare: Vec<&str> = [Some(name.as_str()), first].into_iter().flatten().collect();
+    remove_all(
+        dir,
+        &replaced_to_prune(&names_in(dir), KEEP_REPLACED, &spare),
+    );
+    Ok(Kept {
+        name,
+        written: true,
+    })
 }
 
 fn project_count(value: &Value) -> usize {
@@ -544,20 +599,104 @@ mod tests {
     }
 
     #[test]
-    fn replaced_keeps_the_newest_three() {
+    fn replaced_keeps_the_newest_three_and_the_first() {
         let config = scratch("replaced");
         let dir = folder(&config);
-        let mut names = Vec::new();
+        let mut names: Vec<String> = Vec::new();
         for n in 0..5 {
-            names.push(
-                keep_replaced(&dir, format!("{{\"n\":{n}}}").as_bytes(), at(1_000 + n)).unwrap(),
-            );
+            let first = names.first().map(String::as_str);
+            let kept = keep_replaced(
+                &dir,
+                format!("{{\"n\":{n}}}").as_bytes(),
+                at(1_000 + n),
+                first,
+            )
+            .unwrap();
+            assert!(kept.written);
+            names.push(kept.name);
         }
         let left: HashSet<String> = names_in(&dir).into_iter().collect();
-        assert_eq!(left.len(), 3);
+        assert_eq!(left.len(), 4);
+        assert!(left.contains(&names[0]));
         for name in &names[2..] {
             assert!(left.contains(name), "{name}");
         }
+        fs::remove_dir_all(&config).ok();
+    }
+
+    #[test]
+    fn trying_backups_in_a_row_keeps_the_layout_from_before_the_first() {
+        // Three launch copies to try, and the layout the owner actually had.
+        let config = scratch("try-several");
+        let dir = folder(&config);
+        let file = config.join("keel.json");
+        for n in 1..=3 {
+            rotate_launches(&dir, format!("{{\"launch\":{n}}}").as_bytes(), at(n)).unwrap();
+        }
+        fs::write(&file, "{\"mine\":true}").unwrap();
+        let mut first: Option<String> = None;
+        let mut restore = |name: &str| {
+            let bytes = fs::read(&file).unwrap();
+            let kept = keep_replaced(&dir, &bytes, at(9), first.as_deref()).unwrap();
+            first.get_or_insert(kept.name);
+            fs::copy(dir.join(name), &file).unwrap();
+        };
+        // Each restore after the first replaces a layout a backup holds.
+        for name in [
+            "keel-launch-1.json",
+            "keel-launch-2.json",
+            "keel-launch-3.json",
+            "keel-launch-1.json",
+            "keel-launch-2.json",
+        ] {
+            restore(name);
+        }
+        let mine = first.expect("the first restore kept something");
+        assert_eq!(
+            fs::read_to_string(dir.join(&mine)).unwrap(),
+            "{\"mine\":true}"
+        );
+        let replaced = names_in(&dir)
+            .into_iter()
+            .filter(|name| kind_of(name) == Some(Kind::Replaced))
+            .count();
+        assert_eq!(replaced, 1, "copies of backups that were already there");
+        fs::remove_dir_all(&config).ok();
+    }
+
+    #[test]
+    fn the_first_replaced_layout_is_never_pruned() {
+        let config = scratch("first-kept");
+        let dir = folder(&config);
+        let first = keep_replaced(&dir, b"{\"mine\":true}", at(1), None)
+            .unwrap()
+            .name;
+        // "Start empty", edits, restores: plenty of new layouts replaced since.
+        for n in 0..6 {
+            keep_replaced(
+                &dir,
+                format!("{{\"edit\":{n}}}").as_bytes(),
+                at(2),
+                Some(&first),
+            )
+            .unwrap();
+        }
+        assert!(dir.join(&first).is_file());
+        fs::remove_dir_all(&config).ok();
+    }
+
+    #[test]
+    fn the_first_replaced_layout_is_copied_even_when_a_launch_copy_holds_it() {
+        // Launch copies move along at every launch; the replaced copy stays.
+        let config = scratch("first-launch");
+        let dir = folder(&config);
+        rotate_launches(&dir, b"{\"mine\":true}", at(1)).unwrap();
+        let kept = keep_replaced(&dir, b"{\"mine\":true}", at(1), None).unwrap();
+        assert!(kept.written);
+        assert_eq!(kind_of(&kept.name), Some(Kind::Replaced));
+        // Later, a layout a launch copy holds is not copied again.
+        let again = keep_replaced(&dir, b"{\"mine\":true}", at(1), Some(&kept.name)).unwrap();
+        assert!(!again.written);
         fs::remove_dir_all(&config).ok();
     }
 

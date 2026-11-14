@@ -34,6 +34,9 @@ static DAY_CHECKED: Mutex<Option<String>> = Mutex::new(None);
 /// Day backups this process wrote. Pruning never lets them push out every
 /// day an earlier launch wrote.
 static DAYS_WRITTEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The backup holding the first layout this process replaced — what the owner
+/// had before trying backups. It is never pruned.
+static FIRST_REPLACED: Mutex<Option<String>> = Mutex::new(None);
 
 fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -226,10 +229,15 @@ pub struct Replaced {
 }
 
 /// Keep whatever is at `file` before it is replaced: a readable layout is
-/// copied into the backups, an unreadable one is moved aside. Fails rather
-/// than let something be overwritten that could not be kept. `moved` is the
-/// file this process already moved aside, if any.
-fn set_aside(file: &Path, moved: Option<String>) -> Result<Replaced, String> {
+/// copied into the backups (or found there already), an unreadable one is
+/// moved aside. Fails rather than let something be overwritten that could not
+/// be kept. `moved` is the file this process already moved aside, if any;
+/// `first` the backup holding the first layout it replaced, set by the first.
+fn set_aside(
+    file: &Path,
+    moved: Option<String>,
+    first: &mut Option<String>,
+) -> Result<Replaced, String> {
     let config = file
         .parent()
         .ok_or_else(|| "no config directory".to_string())?;
@@ -248,10 +256,12 @@ fn set_aside(file: &Path, moved: Option<String>) -> Result<Replaced, String> {
             let saved = fs::metadata(file)
                 .and_then(|meta| meta.modified())
                 .unwrap_or_else(|_| SystemTime::now());
-            let name = backups::keep_replaced(&backups::folder(config), &bytes, saved)
-                .map_err(|err| format!("Couldn't back up the current layout: {err}"))?;
+            let kept =
+                backups::keep_replaced(&backups::folder(config), &bytes, saved, first.as_deref())
+                    .map_err(|err| format!("Couldn't back up the current layout: {err}"))?;
+            first.get_or_insert_with(|| kept.name.clone());
             Ok(Replaced {
-                backup: Some(name),
+                backup: Some(kept.name),
                 broken: None,
             })
         }
@@ -267,7 +277,12 @@ fn set_aside(file: &Path, moved: Option<String>) -> Result<Replaced, String> {
 }
 
 /// Put a backup in place of keel.json, keeping the current file first.
-fn restore_from(config: &Path, name: &str, moved: Option<String>) -> Result<Replaced, String> {
+fn restore_from(
+    config: &Path,
+    name: &str,
+    moved: Option<String>,
+    first: &mut Option<String>,
+) -> Result<Replaced, String> {
     if backups::kind_of(name).is_none() {
         return Err("That isn't one of Keel's backups.".into());
     }
@@ -278,7 +293,7 @@ fn restore_from(config: &Path, name: &str, moved: Option<String>) -> Result<Repl
         .filter(|text| serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok())
         .ok_or_else(|| "That backup can't be read.".to_string())?;
     let file = config.join(STATE_FILE);
-    let replaced = set_aside(&file, moved)?;
+    let replaced = set_aside(&file, moved, first)?;
     write_atomic(&file, &text)?;
     Ok(replaced)
 }
@@ -329,7 +344,7 @@ pub async fn state_restore(app: AppHandle, name: String) -> Result<Replaced, Str
         let config = config_dir(&app)?;
         let _lock = guard(&FILE_LOCK);
         let moved = guard(&BROKEN).clone();
-        let replaced = restore_from(&config, &name, moved)?;
+        let replaced = restore_from(&config, &name, moved, &mut guard(&FIRST_REPLACED))?;
         // The restored layout is a backup already; the reload that follows
         // must not rotate it into the launch copies and push one out.
         LAUNCH_COPIED.store(true, Ordering::SeqCst);
@@ -345,7 +360,7 @@ pub async fn state_set_aside(app: AppHandle) -> Result<Replaced, String> {
         let file = state_file(&app)?;
         let _lock = guard(&FILE_LOCK);
         let moved = guard(&BROKEN).clone();
-        set_aside(&file, moved)
+        set_aside(&file, moved, &mut guard(&FIRST_REPLACED))
     })
     .await
 }
@@ -442,7 +457,8 @@ mod tests {
         backups::rotate_launches(&backups_dir, b"{\"projects\":[1,2,3]}", SystemTime::now())
             .unwrap();
         fs::write(&file, "{\"projects\":[]}").unwrap();
-        let replaced = restore_from(&dir, "keel-launch-1.json", None).unwrap();
+        let mut first = None;
+        let replaced = restore_from(&dir, "keel-launch-1.json", None, &mut first).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "{\"projects\":[1,2,3]}");
         let kept = replaced.backup.expect("current layout kept");
         assert_eq!(
@@ -450,6 +466,12 @@ mod tests {
             "{\"projects\":[]}"
         );
         assert!(replaced.broken.is_none());
+        assert_eq!(first.as_deref(), Some(kept.as_str()));
+        // Restoring another: the layout replaced is a backup already, and
+        // says so rather than taking another copy.
+        let again = restore_from(&dir, "keel-launch-1.json", None, &mut first).unwrap();
+        assert_eq!(again.backup.as_deref(), Some("keel-launch-1.json"));
+        assert_eq!(first.as_deref(), Some(kept.as_str()));
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -464,7 +486,7 @@ mod tests {
         )
         .unwrap();
         fs::write(&file, "garbage").unwrap();
-        let replaced = restore_from(&dir, "keel-launch-1.json", None).unwrap();
+        let replaced = restore_from(&dir, "keel-launch-1.json", None, &mut None).unwrap();
         let broken = replaced.broken.expect("moved aside");
         assert_eq!(fs::read_to_string(dir.join(&broken)).unwrap(), "garbage");
         assert_eq!(fs::read_to_string(&file).unwrap(), "{\"projects\":[1]}");
@@ -474,7 +496,7 @@ mod tests {
             "keel-launch-1.json/../../x",
             "keel-launch-2.json",
         ] {
-            assert!(restore_from(&dir, name, None).is_err(), "{name}");
+            assert!(restore_from(&dir, name, None, &mut None).is_err(), "{name}");
         }
         assert_eq!(fs::read_to_string(&file).unwrap(), "{\"projects\":[1]}");
         fs::remove_dir_all(&dir).ok();
@@ -486,14 +508,14 @@ mod tests {
         let file = dir.join("keel.json");
         fs::write(dir.join("keel.json.broken-42"), "x").unwrap();
         assert_eq!(
-            set_aside(&file, None).unwrap(),
+            set_aside(&file, None, &mut None).unwrap(),
             Replaced {
                 backup: None,
                 broken: Some("keel.json.broken-42".into()),
             }
         );
         assert_eq!(
-            set_aside(&file, Some("keel.json.broken-50".into()))
+            set_aside(&file, Some("keel.json.broken-50".into()), &mut None)
                 .unwrap()
                 .broken
                 .as_deref(),
