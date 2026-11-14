@@ -47,6 +47,7 @@ import {
   terminalFindAction,
   TERMINAL_SEARCH_DECORATIONS,
 } from "@/lib/terminalFind";
+import { terminalKeyAction } from "@/lib/terminalKeys";
 import type { PaneActivity } from "@/lib/types";
 import { useKeel } from "@/state/store";
 
@@ -65,6 +66,13 @@ function pasteable(text: string): string {
     });
   }
   return capped.text;
+}
+
+/** Copy what is selected, then let the selection go, as Windows Terminal does. */
+function copySelection(term: Terminal) {
+  if (!term.hasSelection()) return;
+  void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+  term.clearSelection();
 }
 
 /**
@@ -860,19 +868,24 @@ export const TerminalSurface = memo(function TerminalSurface({
     // browser's paste, so text only ever arrived in shells that read the
     // clipboard themselves (PSReadLine) and never in an agent. Handing the chord
     // back to the browser fires a real paste event, which xterm sends on as
-    // text — bracketed, when the program asked for that.
+    // text — bracketed, when the program asked for that. Ctrl+Shift+V and
+    // Shift+Insert go the same way.
+    //
+    // Copy is claimed here too (see `terminalKeys`), with preventDefault, so
+    // the browser does not go on to act on the chord itself.
     //
     // Find is the same idea: Ctrl+F (and, while the bar is open, Ctrl+G / F3)
     // must not become ^F / ^G or an escape sequence. They only run while this
     // textarea is focused, so they cannot steal Ctrl+F from CodeMirror.
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
-      const key = event.key.toLowerCase();
-      const ctrlV =
-        key === "v" && event.ctrlKey && !event.altKey && !event.metaKey;
-      const shiftInsert =
-        key === "insert" && event.shiftKey && !event.ctrlKey && !event.altKey;
-      if (ctrlV || shiftInsert) return false;
+      const own = terminalKeyAction(event, { selection: term.hasSelection() });
+      if (own === "paste") return false;
+      if (own === "copy") {
+        event.preventDefault();
+        copySelection(term);
+        return false;
+      }
       const action = terminalFindAction(event, searchOpenRef.current);
       if (!action) return true;
       event.preventDefault();

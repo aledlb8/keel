@@ -987,6 +987,7 @@ export function terminalMenu(projectId: string, paneId: string): MenuEntry[] {
       kind: "item",
       label: "Copy",
       icon: Copy,
+      shortcut: "Ctrl+C",
       disabled: !terminal.hasSelection(),
       onSelect: terminal.copy,
     },
