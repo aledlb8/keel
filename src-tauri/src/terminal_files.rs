@@ -82,6 +82,11 @@ fn check_count(paths: &[String]) -> Result<(), String> {
 /// hand the opener.
 fn probe(raw: &str, home: Option<&Path>, openable: &dyn Fn(&Path) -> bool) -> Option<ProbedPath> {
     let path = probe_target(raw, home)?;
+    // Before anything that follows links: a local name can still lead to a
+    // share, and `metadata` would go there.
+    if reaches_network(&path) {
+        return None;
+    }
     let meta = fs::metadata(&path).ok()?;
     let canon = strip_verbatim(fs::canonicalize(&path).ok()?);
     if names_a_share(&canon.to_string_lossy()) {
@@ -132,6 +137,93 @@ fn names_a_share(path: &str) -> bool {
         (chars.next(), chars.next()),
         (Some('\\' | '/'), Some('\\' | '/'))
     )
+}
+
+/// Symbolic links and junctions followed on the way to a path before giving up on it.
+#[cfg(windows)]
+const MAX_LINKS: u32 = 8;
+
+/// Whether looking at `path` would touch the network, though it is not
+/// spelled as a share: a mapped network drive (`Z:\notes.md`), or a symbolic
+/// link or junction on the way that leads to one. Found out only with calls
+/// that do not follow links — the drive's type, and each component's own
+/// entry — so the share itself is never reached. A path that leads somewhere
+/// these cannot tell (a volume GUID, too many links) counts as the network.
+#[cfg(windows)]
+fn reaches_network(path: &Path) -> bool {
+    reaches_network_within(path, 0)
+}
+
+#[cfg(windows)]
+fn reaches_network_within(path: &Path, links: u32) -> bool {
+    use std::path::Prefix;
+
+    if links > MAX_LINKS {
+        return true;
+    }
+    let mut components = path.components();
+    let root = match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                format!("{}:\\", char::from(letter))
+            }
+            _ => return true,
+        },
+        _ => return true,
+    };
+    if drive_is_remote(&root) {
+        return true;
+    }
+    let rest: Vec<Component> = components.collect();
+    let mut at = PathBuf::from(root);
+    for (index, component) in rest.iter().enumerate() {
+        match component {
+            Component::Normal(name) => at.push(name),
+            // Windows resolves `..` by the name, before following anything.
+            Component::ParentDir => {
+                at.pop();
+                continue;
+            }
+            Component::RootDir | Component::CurDir => continue,
+            Component::Prefix(_) => return true,
+        }
+        // Not there: nothing further along to reach, and `metadata` fails here too.
+        let Ok(meta) = fs::symlink_metadata(&at) else {
+            return false;
+        };
+        // Symbolic links and junctions alike.
+        if meta.file_type().is_symlink() {
+            let Ok(target) = fs::read_link(&at) else {
+                return true;
+            };
+            let target = match at.parent() {
+                Some(parent) if !target.is_absolute() => parent.join(target),
+                _ => target,
+            };
+            let remaining: PathBuf = rest[index + 1..].iter().collect();
+            return reaches_network_within(&target.join(remaining), links + 1);
+        }
+    }
+    false
+}
+
+/// A drive letter that is not a local disk: a mapped share, or none at all.
+#[cfg(windows)]
+fn drive_is_remote(root: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use winapi::um::fileapi::GetDriveTypeW;
+    use winapi::um::winbase::{DRIVE_NO_ROOT_DIR, DRIVE_REMOTE, DRIVE_UNKNOWN};
+
+    let wide: Vec<u16> = OsStr::new(root).encode_wide().chain(Some(0)).collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives the call.
+    let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+    matches!(kind, DRIVE_REMOTE | DRIVE_UNKNOWN | DRIVE_NO_ROOT_DIR)
+}
+
+/// Elsewhere a share is mounted on purpose, and looking at it leaks nothing.
+#[cfg(not(windows))]
+fn reaches_network(_path: &Path) -> bool {
+    false
 }
 
 /// The path to look at, or `None` when it is not one to look at.
@@ -465,6 +557,49 @@ mod tests {
         assert_eq!(probe_target(r"C:\x\notes.txt:secret", None), None);
         assert!(probe_target(r"C:\x\console.txt", None).is_some());
         assert!(probe_target(r"C:\x\COM10", None).is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_paths_do_not_reach_the_network() {
+        let dir = Scratch::new("local");
+        fs::write(dir.0.join("a.ts"), "x").unwrap();
+        assert!(!reaches_network(&dir.0.join("a.ts")));
+        assert!(!reaches_network(&dir.0.join("missing").join("a.ts")));
+        assert!(!reaches_network(&dir.0.join("..").join("a.ts")));
+        assert!(!reaches_network(Path::new(r"C:\")));
+        // Spellings these checks cannot see through count as the network.
+        assert!(reaches_network(Path::new(r"\\host\share\a.ts")));
+        assert!(reaches_network(Path::new(
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\a.ts"
+        )));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_link_to_a_share_is_never_followed() {
+        let dir = Scratch::new("links");
+        let share = r"\\keel-test.invalid\share";
+        // Making a symbolic link needs Developer Mode or elevation; without
+        // either there is nothing to test here.
+        if std::os::windows::fs::symlink_dir(share, dir.0.join("away")).is_err() {
+            return;
+        }
+        let through = dir.0.join("away").join("notes.md");
+        assert!(reaches_network(&through));
+        assert_eq!(probe(&through.to_string_lossy(), None, &anywhere), None);
+
+        // A link to a link to the share, relative this time.
+        std::os::windows::fs::symlink_dir("away", dir.0.join("again")).unwrap();
+        assert!(reaches_network(&dir.0.join("again").join("notes.md")));
+
+        // A link that stays on the disk is followed as before.
+        fs::create_dir_all(dir.0.join("real")).unwrap();
+        fs::write(dir.0.join("real").join("a.ts"), "x").unwrap();
+        std::os::windows::fs::symlink_dir(dir.0.join("real"), dir.0.join("near")).unwrap();
+        let near = dir.0.join("near").join("a.ts");
+        assert!(!reaches_network(&near));
+        assert!(probe(&near.to_string_lossy(), None, &anywhere).is_some());
     }
 
     #[test]
