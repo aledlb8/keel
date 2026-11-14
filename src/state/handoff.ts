@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { create } from "zustand";
 
 import { terminalSettled, terminalType } from "@/components/TerminalSurface";
-import { handoffProblem, handoffTitle, targetLabel } from "@/lib/handoff";
+import { handoffInterrupted, handoffProblem, handoffTitle, targetLabel } from "@/lib/handoff";
 import { invoke } from "@/lib/invoke";
 import { askMain, inScreen, runsInMain } from "@/lib/mirror";
 import { isParked } from "@/lib/parking";
@@ -112,9 +112,11 @@ function plural(count: number, word: string): string {
 
 /**
  * Wait for the first agent to write its notes and finish its turn. Resolves
- * true when it did, false when it couldn't (exited, timed out, or skipped).
+ * true when it did, false when it couldn't (exited, parked, closed, timed
+ * out, or skipped).
  */
 function waitForNotes(
+  projectId: string,
   paneId: string,
   cwd: string,
   name: string,
@@ -125,6 +127,8 @@ function waitForNotes(
     const tick = async () => {
       if (skipped.current) return resolve(false);
       if (paneId in useKeel.getState().exited) return resolve(false);
+      // Parking or closing the pane clears its exit rather than reporting one.
+      if (handoffInterrupted(useKeel.getState().projects, projectId, paneId)) return resolve(false);
       if (Date.now() - started > NOTES_TIMEOUT_MS) return resolve(false);
       const ready = await handoffIpc.notesReady(cwd, name).catch(() => false);
       const status = useKeel.getState().status[paneId];
@@ -214,7 +218,7 @@ export async function handOff(
           },
         });
         const typed = await terminalType(paneId, begun.notesPrompt, true);
-        notes = typed && (await waitForNotes(paneId, cwd, begun.name, skipped))
+        notes = typed && (await waitForNotes(projectId, paneId, cwd, begun.name, skipped))
           ? "written"
           : "skipped";
       }
@@ -241,6 +245,9 @@ export async function handOff(
     );
 
     setPhase(paneId, "Opening");
+    // Parked or closed meanwhile: opening the pane would wake the project.
+    const interrupted = handoffInterrupted(useKeel.getState().projects, projectId, paneId);
+    if (interrupted) throw new Error(interrupted);
     // The new pane goes beside the old, so the source's deck must be in front.
     const now = useKeel.getState();
     const current = now.projects.find((item) => item.id === projectId);

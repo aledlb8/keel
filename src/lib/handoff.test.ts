@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
+import { mockIPC } from "@tauri-apps/api/mocks";
 
 import {
   canHandOff,
+  handoffInterrupted,
   handoffProblem,
   handoffTargets,
   handoffTitle,
   targetLabel,
 } from "./handoff.ts";
-import type { Agent, Pane } from "./types.ts";
+import type { Agent, Pane, Project } from "./types.ts";
+import { useKeel } from "../state/store.ts";
 
 function agent(id: string, extra: Partial<Agent> = {}): Agent {
   return {
@@ -124,5 +127,50 @@ describe("labels", () => {
     const long = handoffTitle("x".repeat(100), "CC");
     assert.equal(long.length, 60);
     assert.ok(long.endsWith("… · from CC"));
+  });
+});
+
+describe("a handoff under way", () => {
+  function project(): Project {
+    return {
+      id: "web",
+      name: "web",
+      path: "/code/web",
+      collapsed: false,
+      activeDeckId: "deck",
+      decks: [{
+        id: "deck",
+        name: "Deck 1",
+        tree: { kind: "pane", id: "p1" },
+        panes: { p1: pane() },
+        focused: "p1",
+        zoomed: null,
+      }],
+    };
+  }
+
+  beforeEach(() => {
+    if (!("window" in globalThis)) Object.assign(globalThis, { window: {} });
+    mockIPC(() => null);
+    useKeel.setState(useKeel.getInitialState());
+    useKeel.setState({ ready: true, projects: [project()], activeProjectId: "web" });
+  });
+
+  it("goes on while the pane is there and its project awake", () => {
+    assert.equal(handoffInterrupted(useKeel.getState().projects, "web", "p1"), null);
+  });
+
+  it("stops when the project is parked, though parking reports no exit", () => {
+    useKeel.getState().parkProject("web");
+    // The wait for notes used to end only on an exit, which parking clears.
+    assert.equal("p1" in useKeel.getState().exited, false);
+    assert.match(handoffInterrupted(useKeel.getState().projects, "web", "p1") ?? "", /web was parked/);
+  });
+
+  it("stops when the pane is closed or the project removed", () => {
+    useKeel.getState().closePane("web", "p1");
+    assert.equal("p1" in useKeel.getState().exited, false);
+    assert.match(handoffInterrupted(useKeel.getState().projects, "web", "p1") ?? "", /pane was closed/);
+    assert.match(handoffInterrupted([], "web", "p1") ?? "", /project was removed/);
   });
 });

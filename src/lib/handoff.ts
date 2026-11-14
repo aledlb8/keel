@@ -5,7 +5,8 @@
  */
 
 import { isSessionId } from "./launch.ts";
-import type { Agent, AgentAccount, Pane } from "./types.ts";
+import { isParked } from "./parking.ts";
+import type { Agent, AgentAccount, Pane, Project } from "./types.ts";
 
 /**
  * Agents whose conversations Keel can read back. Mirrors `handoff::SOURCES`:
@@ -89,4 +90,28 @@ export function handoffTitle(title: string, source: string): string {
   const room = 60 - suffix.length;
   const base = title.trim() || "Handoff";
   return `${base.length > room ? `${base.slice(0, room - 1).trimEnd()}…` : base}${suffix}`;
+}
+
+/**
+ * Why a handoff already under way has to stop before it opens anything, or
+ * `null` to go on: the project was parked or removed, or the pane handed off
+ * from was closed. Asked while the first agent writes its notes and again
+ * just before the new pane opens — opening a pane in a parked project wakes
+ * every terminal in it, and a parked or closed pane never reports its exit,
+ * so nothing else would end the wait for notes.
+ */
+export function handoffInterrupted(
+  projects: readonly Project[],
+  projectId: string,
+  paneId: string,
+): string | null {
+  const project = projects.find((item) => item.id === projectId);
+  if (!project) return "The project was removed before the handoff finished.";
+  if (isParked(project)) {
+    return `${project.name} was parked, so the handoff stopped before opening anything. Wake it and hand off again.`;
+  }
+  if (!project.decks.some((deck) => paneId in deck.panes)) {
+    return "The pane was closed before the handoff finished.";
+  }
+  return null;
 }
