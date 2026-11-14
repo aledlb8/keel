@@ -74,6 +74,10 @@ const STILL_WORKING_EVERY: Duration = Duration::from_secs(10 * 60);
 /// ended. Every supported one exits in seconds; one that doesn't (a Grok with
 /// a monitor still running) would hold up every message behind it.
 const EXIT_GRACE: Duration = Duration::from_secs(2 * 60);
+/// How long the output of a CLI that has exited is still read, when
+/// something it started holds it open. What it printed is through the pipe
+/// in milliseconds.
+const EXIT_DRAIN: Duration = Duration::from_secs(2);
 
 /// Set by a running Claude Code for its own children.
 const CLAUDE_SESSION_MARKERS: &[&str] = &[
@@ -2280,15 +2284,55 @@ fn nudge_if_quiet(inner: &Arc<Inner>, begun: Instant, nudged: &mut bool) {
     ));
 }
 
-/// The reply, once it can go out before the CLI exits: the CLI said the turn
-/// is over, or its output closed on an answer. Never an error, which the turn
-/// may still retry in a new conversation.
+/// The reply, once it can go out: the CLI said the turn is over, or its
+/// output closed (or the CLI exited) on an answer. Never an error, which the
+/// turn may still retry in a new conversation.
 fn ready_reply(reading: &Reading, closed: bool) -> Option<String> {
     if reading.error.is_some() {
         return None;
     }
     let reply = reading.reply();
     (reading.done || (closed && !reply.is_empty())).then_some(reply)
+}
+
+/// What a turn's reading loop does next.
+#[derive(Debug, PartialEq, Eq)]
+enum Watch {
+    /// Keep reading.
+    Go,
+    /// Stopped, or ended by the start check.
+    CutOff,
+    /// It answered `EXIT_GRACE` ago and hasn't exited: end it, so the next
+    /// message doesn't wait on it.
+    Lingering,
+    /// It exited `EXIT_DRAIN` ago, and something it started still holds its
+    /// output open: what it printed has been read, so the turn is over.
+    Exited,
+    /// Nothing from it in `TURN_LIMIT`: it has hung.
+    Overran,
+}
+
+/// The loop's clock, read on every pass: when it last printed, when it
+/// answered, when it exited.
+fn watch(
+    now: Instant,
+    cut_off: bool,
+    sent_at: Option<Instant>,
+    exited_at: Option<Instant>,
+    heard_at: Instant,
+) -> Watch {
+    let since = |at: Instant| now.saturating_duration_since(at);
+    if cut_off {
+        Watch::CutOff
+    } else if sent_at.is_some_and(|at| since(at) >= EXIT_GRACE) {
+        Watch::Lingering
+    } else if exited_at.is_some_and(|at| since(at) >= EXIT_DRAIN) {
+        Watch::Exited
+    } else if since(heard_at) >= TURN_LIMIT {
+        Watch::Overran
+    } else {
+        Watch::Go
+    }
 }
 
 enum Outcome {
@@ -2531,8 +2575,9 @@ fn execute(
 
     // Lines arrive on a channel rather than straight off the pipe, so this
     // loop also keeps time: a turn quiet for `TURN_LIMIT` is ended, the phone hears
-    // that a long one is still going, and a stopped turn is over at once,
-    // even if something the CLI started still holds its output open.
+    // that a long one is still going, and a stopped turn, or one whose CLI
+    // has exited, is over at once, even if something the CLI started still
+    // holds its output open.
     let (lines, incoming) = mpsc::channel::<String>();
     if let Some(stdout) = stdout {
         std::thread::spawn(move || {
@@ -2555,6 +2600,7 @@ fn execute(
     let mut reading = Reading::default();
     let mut sent = false;
     let mut sent_at: Option<Instant> = None;
+    let mut exited_at: Option<Instant> = None;
     // Only this turn's process, as the start check does.
     let end_this = || {
         if let Ok(mut running) = inner.running.lock() {
@@ -2567,46 +2613,62 @@ fn execute(
         }
     };
     loop {
-        let line = match incoming.recv_timeout(Duration::from_secs(1)) {
-            Ok(line) => line,
+        let received = incoming.recv_timeout(Duration::from_secs(1));
+        // opencode and Pi never say a turn is over, so their answer waits
+        // for their output to close; something the turn started can hold
+        // it open after the CLI itself is gone.
+        if exited_at.is_none() {
+            let exited = child.lock().ok().is_some_and(|mut child| {
+                child
+                    .as_mut()
+                    .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
+            });
+            if exited {
+                exited_at = Some(Instant::now());
+            }
+        }
+        match received {
+            Ok(line) => {
+                heard.store(true, Ordering::SeqCst);
+                heard_at = Instant::now();
+                if let Some(label) = agents::read_line(agent_id, &line, &mut reading) {
+                    inner.log("tool", label.clone());
+                    if let Ok(mut live) = inner.live.lock() {
+                        live.activity = Some(label.clone());
+                    }
+                    inner.publish();
+                }
+                // The answer goes out now; some CLIs take seconds more to exit.
+                if !sent && reading.done && !stopped.load(Ordering::SeqCst) {
+                    if let Some(reply) = ready_reply(&reading, false) {
+                        typing.store(false, Ordering::SeqCst);
+                        deliver(inner, channel, reply);
+                        sent = true;
+                        sent_at = Some(Instant::now());
+                    }
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if stopped.load(Ordering::SeqCst) || stuck.load(Ordering::SeqCst) {
-                    break;
-                }
-                // Answered, but not exiting: the next message shouldn't wait
-                // on it.
-                if sent_at.is_some_and(|at| at.elapsed() >= EXIT_GRACE) {
-                    end_this();
-                    break;
-                }
-                if heard_at.elapsed() >= TURN_LIMIT {
-                    overran = true;
-                    end_this();
-                    break;
-                }
                 if !sent {
                     nudge_if_quiet(inner, begun, &mut nudged);
                 }
-                continue;
             }
-        };
-        heard.store(true, Ordering::SeqCst);
-        heard_at = Instant::now();
-        if let Some(label) = agents::read_line(agent_id, &line, &mut reading) {
-            inner.log("tool", label.clone());
-            if let Ok(mut live) = inner.live.lock() {
-                live.activity = Some(label.clone());
-            }
-            inner.publish();
         }
-        // The answer goes out now; some CLIs take seconds more to exit.
-        if !sent && reading.done && !stopped.load(Ordering::SeqCst) {
-            if let Some(reply) = ready_reply(&reading, false) {
-                typing.store(false, Ordering::SeqCst);
-                deliver(inner, channel, reply);
-                sent = true;
-                sent_at = Some(Instant::now());
+        // Every pass, not only after a quiet second: a CLI that prints
+        // every second must still be ended in time.
+        let cut_off = stopped.load(Ordering::SeqCst) || stuck.load(Ordering::SeqCst);
+        match watch(Instant::now(), cut_off, sent_at, exited_at, heard_at) {
+            Watch::Go => {}
+            Watch::CutOff | Watch::Exited => break,
+            Watch::Lingering => {
+                end_this();
+                break;
+            }
+            Watch::Overran => {
+                overran = true;
+                end_this();
+                break;
             }
         }
     }
@@ -3962,6 +4024,37 @@ mod tests {
             &[r#"{"type":"step_start","sessionID":"ses_1"}"#],
         );
         assert_eq!(ready_reply(&silent, true), None);
+    }
+
+    #[test]
+    fn a_turn_ends_once_its_cli_is_done_even_if_its_output_stays_open() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        // Working, printing: carry on.
+        assert_eq!(watch(at(60), false, None, None, at(59)), Watch::Go);
+        // opencode answered and exited, but a process it started holds its
+        // output open: the answer goes out in seconds, not after 30 minutes.
+        assert_eq!(watch(at(61), false, None, Some(at(60)), at(59)), Watch::Go);
+        assert_eq!(
+            watch(at(62), false, None, Some(at(60)), at(59)),
+            Watch::Exited
+        );
+        // Answered two minutes ago and still printing every second: ended.
+        assert_eq!(
+            watch(at(200), false, Some(at(80)), None, at(199)),
+            Watch::Lingering
+        );
+        // Silent for the limit: hung.
+        let quiet = TURN_LIMIT.as_secs();
+        assert_eq!(
+            watch(at(quiet + 1), false, None, None, at(1)),
+            Watch::Overran
+        );
+        // A stop wins over everything.
+        assert_eq!(
+            watch(at(200), true, Some(at(80)), Some(at(100)), at(1)),
+            Watch::CutOff
+        );
     }
 
     #[test]
