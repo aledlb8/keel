@@ -918,14 +918,15 @@ fn nul_list(paths: &[String]) -> Vec<u8> {
 ///
 /// All or nothing: `--force` takes ignored files, and without
 /// `--ignore-errors` one file git can't read fails the whole add. Then
-/// nothing is written at all.
+/// nothing is written at all. Also answers with the files it copied, as the
+/// disk spells them.
 fn capture(
     root: &Path,
     repo: &Repo,
     now: Snapshot,
     paths: &[String],
     deadline: Instant,
-) -> Result<Snapshot, String> {
+) -> Result<(Snapshot, Vec<String>), String> {
     let mut present = Vec::new();
     for rel in paths {
         if let Some(spelled) = entry_on_disk(root, rel)? {
@@ -935,7 +936,7 @@ fn capture(
     present.sort();
     present.dedup();
     if present.is_empty() {
-        return Ok(now);
+        return Ok((now, present));
     }
     let top = Path::new(&repo.top);
     let temp = TempIndex::fresh()?;
@@ -963,14 +964,17 @@ fn capture(
         "write-tree",
     )?)?;
     if tree == now.tree {
-        return Ok(now);
+        return Ok((now, present));
     }
     let commit = commit_tree(top, &tree, now.head.as_deref(), deadline)?;
-    Ok(Snapshot {
-        commit,
-        tree,
-        head: now.head,
-    })
+    Ok((
+        Snapshot {
+            commit,
+            tree,
+            head: now.head,
+        },
+        present,
+    ))
 }
 
 /// Why no copy could be kept, naming the file git couldn't read.
@@ -1022,16 +1026,30 @@ fn put_back(
     let plan = plan(root, source, &now.tree, scope)?;
     let touched: Vec<String> = plan.restore.iter().chain(&plan.remove).cloned().collect();
     // Its own few seconds: the snapshot may have used up the first deadline.
-    let safety =
-        capture(root, repo, now, &touched, Instant::now() + SNAPSHOT_TIMEOUT).map_err(|err| {
+    let (safety, copied) = capture(root, repo, now, &touched, Instant::now() + SNAPSHOT_TIMEOUT)
+        .map_err(|err| {
             if err.contains("timed out") {
                 "Keeping a copy of the files took too long, so nothing was changed.".to_string()
             } else {
                 err
             }
         })?;
-    let matched = make_match(root, source, plan);
+    let matched = make_match(root, source, plan, &copied);
     Ok((safety, matched))
+}
+
+/// Something is on disk at `rel` that the checkpoint keeps no copy of: a
+/// folder, or a file that appeared after the copies were made.
+fn uncopied(root: &Path, rel: &str, copied: &[String]) -> bool {
+    let Ok(path) = normalize_rel(rel) else {
+        return true;
+    };
+    std::fs::symlink_metadata(root.join(path)).is_ok()
+        && !copied.iter().any(|kept| same_entry(kept, rel))
+}
+
+fn no_copy(rel: &str) -> String {
+    format!("{rel} has no copy to come back from, so it was left as it is.")
 }
 
 /// Two paths that name one file on this file system: Windows and macOS
@@ -1066,10 +1084,11 @@ fn in_the_way(root: &Path, rel: &str) -> Option<&'static str> {
     None
 }
 
-/// Carry out a plan whose files are all in a checkpoint already. A file only
-/// the work tree has goes to the Recycle Bin; any other is written back from
-/// `source`.
-fn make_match(root: &Path, source: &str, plan: Plan) -> Matched {
+/// Carry out a plan whose files are all in a checkpoint already — `copied`
+/// as the disk spells them. A file only the work tree has goes to the
+/// Recycle Bin; any other is written back from `source`. Whatever is on disk
+/// with no copy kept of it is left alone.
+fn make_match(root: &Path, source: &str, plan: Plan, copied: &[String]) -> Matched {
     let Plan { restore, remove } = plan;
     let paths: Vec<String> = restore.iter().chain(&remove).cloned().collect();
     let mut error = None;
@@ -1082,6 +1101,10 @@ fn make_match(root: &Path, source: &str, plan: Plan) -> Matched {
         // writing it puts the old name back, and taking it away would take
         // that with it.
         if restore.iter().any(|other| same_entry(other, rel)) {
+            continue;
+        }
+        if uncopied(root, rel, copied) {
+            error.get_or_insert(no_copy(rel));
             continue;
         }
         let gone = normalize_rel(rel).map_err(Kept::Failed).and_then(|path| {
@@ -1108,6 +1131,9 @@ fn make_match(root: &Path, source: &str, plan: Plan) -> Matched {
         match in_the_way(root, &rel) {
             Some(why) => {
                 error.get_or_insert(format!("{rel}: {why}, so it was left as it is."));
+            }
+            None if uncopied(root, &rel, copied) => {
+                error.get_or_insert(no_copy(&rel));
             }
             None => ready.push(rel),
         }
@@ -1912,6 +1938,30 @@ mod tests {
         assert_eq!(restored.restored, 0);
         assert_eq!(repo.read("a.txt/keep.md").unwrap(), "yours\n");
         assert_eq!(repo.read("dir").unwrap(), "yours too\n");
+    }
+
+    /// A file that turns up between keeping the copies and writing — an
+    /// agent still at work — is not written over or taken away.
+    #[test]
+    fn nothing_is_written_over_that_no_copy_was_kept_of() {
+        let repo = Scratch::repo("uncopied");
+        repo.write("a.txt", "one\n");
+        repo.commit_all("first");
+        let head = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+        repo.write("a.txt", "written after the copies were kept\n");
+        repo.write("b.txt", "so was this\n");
+        let plan = Plan {
+            restore: vec!["a.txt".into()],
+            remove: vec!["b.txt".into()],
+        };
+        let matched = make_match(&repo.0, &head, plan, &[]);
+        assert!(matched.error.unwrap().contains("no copy"));
+        assert_eq!((matched.restored, matched.removed), (0, 0));
+        assert_eq!(
+            repo.read("a.txt").unwrap(),
+            "written after the copies were kept\n"
+        );
+        assert_eq!(repo.read("b.txt").unwrap(), "so was this\n");
     }
 
     #[test]
