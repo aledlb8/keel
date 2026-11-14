@@ -30,8 +30,9 @@ same as `/new`.
 Bot commands: `/status` (what's running, answered without a model and on its own
 thread, so a `/stop` sent meanwhile still arrives), `/stop` (ends the turn, or
 calls off a message still being downloaded, transcribed or gathered into an
-album, and drops your messages waiting behind it; outcomes the agent owes you
-and reminders that fired are kept; Keel's **Stop** button does the same), `/new` (fresh conversation; a turn
+album, and drops your messages waiting behind it; Keel's queued pane reports and
+reminders that fired are kept; the reply is "Stopped." or "Stopped, and dropped
+_N_ waiting messages."; Keel's **Stop** button does the same), `/new` (fresh conversation; a turn
 already running finishes but cannot bring the old conversation back), `/agent`,
 `/help`.
 
@@ -136,7 +137,7 @@ sent, or kept for later, while the bot is paused.
 | Keel's tools as an MCP server on loopback HTTP | `src-tauri/src/assistant_mcp.rs` |
 | Answering tool calls and reporting pane events | `src/state/assistant.ts`, `src/lib/assistantView.ts` |
 | The dialog | `src/components/AssistantDialog.tsx`, `src/lib/assistantDialog.ts` |
-| Usage warnings | `src/lib/usageAlerts.ts` |
+| Usage warnings, and which the phone has had | `src/lib/usageAlerts.ts`, `src-tauri/src/usage_notices.rs` |
 
 Every message is one headless turn of the chosen CLI in
 `<config>/assistant/`, continuing the same conversation (`--resume`,
@@ -198,7 +199,11 @@ workspace; no tool call waits longer than 90 seconds:
   the first prompt. Refused in a parked project: "_Project_ is parked. Ask the
   user to wake it first."
 - `send_to_pane`, `focus_pane`, `open_project`, `close_pane` (only panes the
-  agent started). `send_to_pane` pastes, which agents' menus ignore.
+  agent started). `send_to_pane` pastes, which agents' menus ignore, and types
+  nothing, saying why, into a pane whose agent Keel hasn't seen running ("in a
+  shell each line would run as a command"), and, unless the pane is asking a
+  question, into one with messages queued for when its turn ends or one where you
+  are part-way through writing a prompt.
 - `press_key` — Esc, Ctrl+C, arrows, Enter, Tab, Shift+Tab, Backspace or 1 to
   9 in a pane, up to ten times: interrupt an agent, or pick from a menu (a
   number picks that option).
@@ -328,10 +333,13 @@ arrived, so it is not retried on the spot. A plain reply or notice is kept and
 sent once more when Telegram next answers, its first line saying "(Sending again
 in case this didn't reach you.)"; if that goes unanswered too it is dropped,
 never sent a third time. Of a long reply cut into pieces, only the unconfirmed
-piece is marked. A question with buttons and an edit are never sent again: the
-question stays open, so a tap on it still counts. With no phone paired, a reply
-that can't go out isn't kept; unpairing drops the replies kept for the old phone
-and closes its open question. Lines in the log from an earlier day show their
+piece is marked. A question with buttons, an edit and a file are never sent
+again: the question stays open, so a tap on it still counts. A `retry_after`
+longer than a minute is not waited out; the reply is kept for later. With no
+phone paired, a reply that can't go out isn't kept. Unpairing (**Unpair
+_account_?**, "You'll need to scan a new code to pair again."), or pairing
+another account, drops the replies kept for the old phone and closes its open
+question, taking its buttons off. Lines in the log from an earlier day show their
 date on hover.
 
 ## Security
