@@ -771,14 +771,12 @@ pub struct Restored {
     pub error: Option<String>,
 }
 
-fn count(items: &[String]) -> u32 {
-    u32::try_from(items.len()).unwrap_or(u32::MAX)
-}
-
-/// What `make_match` set out to do, and the first thing that stopped part of it.
+/// What `make_match` did, and the first thing that stopped part of it.
 struct Matched {
-    restore: Vec<String>,
-    remove: Vec<String>,
+    /// Every path it set out to put back or take away: what undoing covers.
+    paths: Vec<String>,
+    restored: u32,
+    removed: u32,
     error: Option<String>,
 }
 
@@ -980,20 +978,56 @@ fn put_back(
     Ok((safety, matched))
 }
 
+/// Two paths that name one file on this file system: Windows and macOS
+/// ignore case, so `Foo.ts` and `foo.ts` are the same file there.
+fn same_entry(a: &str, b: &str) -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        a.to_lowercase() == b.to_lowercase()
+    } else {
+        a == b
+    }
+}
+
+/// Why `rel` can't be written back as it stands: a folder where the file
+/// goes, or something other than a folder where one of its folders goes.
+/// Git would clear either out of the way, with no copy kept of it.
+fn in_the_way(root: &Path, rel: &str) -> Option<&'static str> {
+    let path = normalize_rel(rel).ok()?;
+    let parts: Vec<_> = path.components().collect();
+    let mut at = root.to_path_buf();
+    for (index, part) in parts.iter().enumerate() {
+        at.push(part);
+        // Nothing there, so nothing below it either.
+        let meta = std::fs::symlink_metadata(&at).ok()?;
+        let last = index + 1 == parts.len();
+        if last && meta.is_dir() && !crate::trash::is_link(&meta) {
+            return Some("a folder is where it goes");
+        }
+        if !last && (!meta.is_dir() || crate::trash::is_link(&meta)) {
+            return Some("something other than a folder is where its folder goes");
+        }
+    }
+    None
+}
+
 /// Carry out a plan whose files are all in a checkpoint already. A file only
 /// the work tree has goes to the Recycle Bin; any other is written back from
 /// `source`.
 fn make_match(root: &Path, source: &str, plan: Plan) -> Matched {
     let Plan { restore, remove } = plan;
+    let paths: Vec<String> = restore.iter().chain(&remove).cloned().collect();
     let mut error = None;
-    if !restore.is_empty() {
-        let from = format!("--source={source}");
-        // `--worktree` alone: the index stays as it was.
-        if let Err(err) = git_ok_paths(root, &["restore", &from, "--worktree"], &restore) {
-            error = Some(err);
-        }
-    }
+    let mut removed = 0;
+    // Taking away comes first: what goes can be in the way of what comes
+    // back (a folder the turn made where a file was), never the other way.
     for rel in &remove {
+        // To a file system that ignores case, a file the turn renamed only in
+        // case (`git mv Foo.ts foo.ts`) is the very file being written back:
+        // writing it puts the old name back, and taking it away would take
+        // that with it.
+        if restore.iter().any(|other| same_entry(other, rel)) {
+            continue;
+        }
         let gone = normalize_rel(rel).and_then(|path| {
             if std::fs::symlink_metadata(root.join(path)).is_err() {
                 return Ok(());
@@ -1002,13 +1036,34 @@ fn make_match(root: &Path, source: &str, plan: Plan) -> Matched {
             prune_empty_parents(root, rel);
             Ok(())
         });
-        if let Err(err) = gone {
-            error.get_or_insert(format!("{rel}: {err}"));
+        match gone {
+            Ok(()) => removed += 1,
+            Err(err) => {
+                error.get_or_insert(format!("{rel}: {err}"));
+            }
+        }
+    }
+    let mut ready = Vec::new();
+    for rel in restore {
+        match in_the_way(root, &rel) {
+            Some(why) => {
+                error.get_or_insert(format!("{rel}: {why}, so it was left as it is."));
+            }
+            None => ready.push(rel),
+        }
+    }
+    let restored = ready.len();
+    if !ready.is_empty() {
+        let from = format!("--source={source}");
+        // `--worktree` alone: the index stays as it was.
+        if let Err(err) = git_ok_paths(root, &["restore", &from, "--worktree"], &ready) {
+            error.get_or_insert(err);
         }
     }
     Matched {
-        restore,
-        remove,
+        paths,
+        restored: u32::try_from(restored).unwrap_or(u32::MAX),
+        removed,
         error,
     }
 }
@@ -1076,9 +1131,9 @@ fn rewind(
     let (safety, matched) = put_back(&root, &repo, base, &scope, deadline)?;
     Ok(Rewound {
         safety: safety.commit,
-        restored: count(&matched.restore),
-        removed: count(&matched.remove),
-        paths: matched.restore.into_iter().chain(matched.remove).collect(),
+        restored: matched.restored,
+        removed: matched.removed,
+        paths: matched.paths,
         error: matched.error,
     })
 }
@@ -1103,8 +1158,8 @@ fn undo(root: String, safety: String, paths: Vec<String>) -> Result<Restored, St
     // undo the undo.
     let (_, matched) = put_back(&root, &repo, safety, &scope, deadline)?;
     Ok(Restored {
-        restored: count(&matched.restore),
-        removed: count(&matched.remove),
+        restored: matched.restored,
+        removed: matched.removed,
         error: matched.error,
     })
 }
@@ -1720,6 +1775,83 @@ mod tests {
         assert!(err.contains("nothing was changed"), "{err}");
         assert_eq!(repo.read("a.txt").unwrap(), "one, edited\n");
         assert_eq!(repo.read("b.txt").unwrap(), "bee, edited again\n");
+    }
+
+    /// The project folder's entries, `.git` aside, as the disk spells them.
+    fn names(repo: &Scratch) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&repo.0)
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name != ".git")
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn rewinding_a_rename_in_case_only_leaves_the_file_in_place() {
+        let repo = Scratch::repo("case-rename");
+        repo.write("Foo.ts", "export const foo = 1;\n");
+        repo.commit_all("first");
+        let start = repo.checkpoint().commit.unwrap();
+        repo.git(&["mv", "Foo.ts", "foo.ts"]);
+        let end = repo.checkpoint().commit.unwrap();
+
+        forget(&repo.0);
+        let rewound = rewind(repo.root(), start, Some(end), None).unwrap();
+        assert_eq!(rewound.error, None);
+        // Back under its old name — not written back and then taken away
+        // again as "foo.ts", which on NTFS is the same file.
+        assert_eq!(names(&repo), vec!["Foo.ts".to_string()]);
+        assert_eq!(repo.read("Foo.ts").unwrap(), "export const foo = 1;\n");
+
+        forget(&repo.0);
+        undo(repo.root(), rewound.safety, rewound.paths).unwrap();
+        assert_eq!(names(&repo).len(), 1);
+        assert_eq!(repo.read("foo.ts").unwrap(), "export const foo = 1;\n");
+    }
+
+    #[test]
+    fn a_folder_the_turn_made_where_a_file_was_goes_before_the_file_comes_back() {
+        let repo = Scratch::repo("file-to-folder");
+        repo.write("notes", "a file\n");
+        repo.commit_all("first");
+        let start = repo.checkpoint().commit.unwrap();
+        std::fs::remove_file(repo.0.join("notes")).unwrap();
+        repo.write("notes/one.md", "now a folder\n");
+        let end = repo.checkpoint().commit.unwrap();
+
+        forget(&repo.0);
+        let rewound = rewind(repo.root(), start, Some(end), None).unwrap();
+        assert_eq!(rewound.error, None);
+        assert_eq!(repo.read("notes").unwrap(), "a file\n");
+        assert_eq!((rewound.restored, rewound.removed), (1, 1));
+    }
+
+    #[test]
+    fn a_file_with_a_folder_or_a_file_in_its_way_is_left_alone() {
+        let repo = Scratch::repo("in-the-way");
+        repo.write("a.txt", "one\n");
+        repo.write("dir/b.txt", "bee\n");
+        repo.commit_all("first");
+        let start = repo.checkpoint().commit.unwrap();
+        std::fs::remove_file(repo.0.join("a.txt")).unwrap();
+        std::fs::remove_dir_all(repo.0.join("dir")).unwrap();
+        let end = repo.checkpoint().commit.unwrap();
+        // After the turn: a folder where a.txt was, a file where dir was —
+        // ignored, so no snapshot holds them.
+        repo.write(".gitignore", "a.txt/\ndir\n");
+        repo.write("a.txt/keep.md", "yours\n");
+        repo.write("dir", "yours too\n");
+
+        forget(&repo.0);
+        let only = vec!["a.txt".to_string(), "dir/b.txt".to_string()];
+        let restored = rewind(repo.root(), start.clone(), Some(end.clone()), Some(only)).unwrap();
+        let err = restored.error.unwrap();
+        assert!(err.contains("left as it is"), "{err}");
+        assert_eq!(restored.restored, 0);
+        assert_eq!(repo.read("a.txt/keep.md").unwrap(), "yours\n");
+        assert_eq!(repo.read("dir").unwrap(), "yours too\n");
     }
 
     #[test]

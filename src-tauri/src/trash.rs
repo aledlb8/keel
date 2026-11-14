@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::paths::{canonicalize_dir, normalize_rel, resolve_existing, to_posix};
 
 /// A link or junction: something to remove, not to follow.
-fn is_link(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &std::fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
