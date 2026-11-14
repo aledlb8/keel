@@ -1,8 +1,9 @@
 "use client";
 
 import { AnimatePresence, motion } from "motion/react";
-import { useLayoutEffect, useRef, useState, type Dispatch } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch } from "react";
 import {
+  ArrowUpRight,
   Bell,
   BellOff,
   ChevronDown,
@@ -17,11 +18,62 @@ import {
   X,
 } from "lucide-react";
 
-import { AGENTS, AgentMark, KeelMark, StatusDot, gridRects } from "../marks";
-import type { Action, DemoState, Pane } from "./engine";
+import {
+  AGENTS,
+  AgentMark,
+  KeelMark,
+  STATUS_COLOR,
+  StatusDot,
+  gridRects,
+  loudest,
+  mostUrgent,
+  needsYouPhrase,
+  type NeedsYou,
+} from "../marks";
+import { waitingPanes, type Action, type DemoState, type Pane } from "./engine";
 
-const since = (secs: number) =>
-  secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`;
+/** "4m", "1h 5m"; empty under a minute, as the app writes a turn's length. */
+function elapsed(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return "";
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/**
+ * A terminal dot's tooltip, as the sidebar works it out when you hover: how
+ * long it has been working, then what it is doing or last said.
+ */
+function describe(p: Pane, now: number): string | undefined {
+  const last = (kinds: string[]) =>
+    [...p.lines].reverse().find((l) => kinds.includes(l.kind))?.text;
+  switch (p.status) {
+    case "working": {
+      const time = elapsed(now - p.startedAt);
+      return `${time ? `Working ${time}` : "Working"}\n${p.activity}`;
+    }
+    case "waiting":
+      return `Waiting for input\n${last(["ask"]) ?? ""}`;
+    case "failed":
+      return `Stopped on an error\n${last(["err"]) ?? ""}`;
+    case "done":
+      return `Done\n${last(["say"]) ?? ""}`;
+    default:
+      return undefined;
+  }
+}
+
+/** Where a pane is, as the island says it: the deck only when there is a choice. */
+function whereOf(state: DemoState, p: Pane): string {
+  const deck = state.decks.find((d) => d.id === p.deck);
+  return state.decks.length > 1 && deck ? `keel / ${deck.name}` : "keel";
+}
+
+/** A count of agents waiting on you, tinted by the most urgent of them. */
+function countPill(status: NeedsYou): CSSProperties {
+  const color = STATUS_COLOR[status];
+  return { color, background: `color-mix(in srgb, ${color} 15%, transparent)` };
+}
 
 /* -------------------------------------------------------------------------- */
 
@@ -144,15 +196,13 @@ export function Sidebar({
         <div className="mt-2 flex h-8 items-center gap-1.5 rounded-[8px] px-2 text-dim">
           <ChevronRight size={13} className="text-faint" />
           <span>atlas-api</span>
-          <span className="ml-auto flex items-center gap-1.5">
-            <StatusDot status="idle" />
-            <span className="text-[11px] text-faint">2</span>
-          </span>
+          <span className="ml-auto text-[11px] text-faint">2</span>
         </div>
       </div>
 
       <div className="rounded-[8px] px-2 pt-2 pb-1 text-[11px] leading-[1.45] text-faint">
-        Amber is working. Green finished while you were somewhere else.
+        Amber is working, a blue ring needs you, green finished, red failed.
+        Hover a dot for what it is doing.
       </div>
     </div>
   );
@@ -184,11 +234,9 @@ function DeckGroup({
 }) {
   const panes = state.panes.filter((p) => p.deck === deck.id);
   const active = deck.id === state.deck;
-  const attention = panes.some((p) => p.status === "done")
-    ? "done"
-    : panes.some((p) => p.status === "working")
-      ? "working"
-      : null;
+  // The deck on screen shows its terminals' own dots; a second one here would
+  // be the same news twice.
+  const attention = active ? null : loudest(panes.map((p) => p.status));
 
   return (
     <div className="flex flex-col gap-px">
@@ -250,7 +298,6 @@ function PaneRow({
   onClick: () => void;
 }) {
   const filled = state.focused === pane.id && pane.deck === state.deck;
-  const secs = Math.floor((state.now - pane.startedAt) / 1000);
   return (
     <button
       type="button"
@@ -259,14 +306,11 @@ function PaneRow({
         depth === 2 ? "pl-10" : "pl-6"
       } ${filled ? "bg-white/[0.09] text-ink" : "text-dim hover:bg-veil hover:text-ink"}`}
     >
-      <StatusDot status={pane.status} />
+      <StatusDot status={pane.status} title={describe(pane, state.now)} />
       <AgentMark agent={pane.agent} size={16} />
       <span className="min-w-0 flex-1 truncate">
         {pane.agent === "shell" ? "Shell" : pane.title === "New session" ? AGENTS[pane.agent].name : pane.title}
       </span>
-      {pane.status === "working" && (
-        <span className="shrink-0 text-[10px] text-faint tabular-nums">{since(secs)}</span>
-      )}
     </button>
   );
 }
@@ -292,10 +336,11 @@ function Island({
   holdNews: (hold: boolean) => void;
   compact: boolean;
 }) {
-  const waiting = state.panes.filter((p) => p.status === "done").length;
-  const newsPane = state.news
-    ? state.panes.find((p) => p.id === state.news!.paneId)
-    : undefined;
+  // Blocked first, then failed, then finished; never the pane you are in.
+  const waiting = waitingPanes(state);
+  const lead = waiting[0];
+  const arrival = state.news !== null && lead !== undefined;
+  const many = waiting.length > 1;
   const deck = state.decks.find((d) => d.id === state.deck);
   const deckName = state.decks.length > 1 ? deck?.name : undefined;
 
@@ -311,28 +356,54 @@ function Island({
     return () => ro.disconnect();
   }, []);
 
-  const body = newsPane ? (
+  const body = arrival ? (
     <>
-      <AgentMark agent={newsPane.agent} size={16} />
-      <span className="font-medium">{AGENTS[newsPane.agent].name} finished</span>
-      {!compact && <span className="text-faint">{newsPane.title}</span>}
-      <span className="ml-1 rounded-[4px] bg-white/10 px-1.5 text-[10px] leading-[16px] text-dim">
-        F8
+      {/* Up to three marks, like a hand of cards; the one Jump goes to on top. */}
+      <span className="flex items-center">
+        {waiting.slice(0, 3).map((p, i) => (
+          <span
+            key={p.id}
+            className={`rounded-[5px] ${i > 0 ? "-ml-[5px]" : ""}`}
+            style={{ zIndex: 3 - i, boxShadow: "0 0 0 1.5px #2b2b2b" }}
+          >
+            <span className="block rounded-[5px] bg-[#1d1d1d]">
+              <AgentMark agent={p.agent} size={18} />
+            </span>
+          </span>
+        ))}
+      </span>
+      <span className="font-medium">
+        {many ? `${waiting.length} agents waiting` : `${AGENTS[lead.agent].name} ${needsYouPhrase(lead.status as NeedsYou)}`}
+      </span>
+      {!compact && (
+        <span className="text-faint">{many ? "next in keel" : `in ${whereOf(state, lead)}`}</span>
+      )}
+      <span className="flex h-[18px] items-center gap-0.5 rounded-full bg-ink pr-1 pl-2 text-[11px] font-medium text-black">
+        Jump
+        <ArrowUpRight size={11} />
       </span>
     </>
   ) : (
     <>
       <span className="text-dim">keel</span>
-      {deckName && <span className="text-faint">{deckName}</span>}
-      {waiting > 0 && (
-        <span className="flex items-center gap-1.5 text-[11px] text-dim">
-          <StatusDot status="done" />
-          {waiting} waiting
+      {deckName && (
+        <>
+          <span aria-hidden className="h-3 w-px bg-white/15" />
+          <span className="text-faint">{deckName}</span>
+        </>
+      )}
+      {lead && (
+        <span
+          className="flex h-[18px] items-center gap-1.5 rounded-full pr-2 pl-1.5 text-[11px] font-semibold tabular-nums"
+          style={countPill(lead.status as NeedsYou)}
+        >
+          <StatusDot status={lead.status} />
+          {waiting.length}
         </span>
       )}
     </>
   );
-  const key = newsPane ? `news-${newsPane.id}` : "rest";
+  const key = arrival ? (many ? `arrival-${waiting.length}` : `arrival-${lead.id}`) : "rest";
 
   return (
     <motion.button
@@ -343,12 +414,11 @@ function Island({
       onPointerEnter={() => holdNews(true)}
       onPointerLeave={() => holdNews(false)}
       onClick={() =>
-        newsPane
-          ? dispatch({ type: "focus", paneId: newsPane.id })
-          : waiting
-            ? dispatch({ type: "next-waiting" })
-            : dispatch({ type: "overlay", overlay: "overview" })
+        lead
+          ? dispatch({ type: "focus", paneId: lead.id })
+          : dispatch({ type: "overlay", overlay: "overview" })
       }
+      title={lead ? `${many ? `${waiting.length} waiting. Go to the next one` : "Go to it"} (F8)` : undefined}
       className="relative grid h-[26px] place-items-center overflow-hidden rounded-full bg-[#1f1f1f] text-[12px] text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_0_0_1px_rgba(255,255,255,0.05)]"
     >
       {/* Measures what the island is about to say; never seen. */}
@@ -459,25 +529,23 @@ export function StatusBar({
       </button>
       <div className="flex items-center gap-px rounded-[6px] bg-black/50 p-[2px] shadow-[inset_0_1px_2px_rgba(0,0,0,0.6)]">
         {state.decks.map((d, i) => {
-          const busy = state.panes.some((p) => p.deck === d.id && p.status === "working");
-          const waiting = state.panes.some((p) => p.deck === d.id && p.status === "done");
+          // Only what needs you, the most urgent of it, on a deck you are not on.
+          const mark =
+            d.id === state.deck
+              ? null
+              : mostUrgent(state.panes.filter((p) => p.deck === d.id).map((p) => p.status));
           return (
             <button
               key={d.id}
               type="button"
               onClick={() => dispatch({ type: "deck", deck: d.id })}
-              aria-label={`Switch to ${d.name}`}
+              aria-label={`Switch to ${d.name}${mark ? `, an agent ${needsYouPhrase(mark)}` : ""}`}
               className={`relative grid h-[18px] min-w-[20px] place-items-center rounded-[4px] px-1 tabular-nums ${
                 d.id === state.deck ? "bg-white/[0.12] text-ink" : "hover:text-ink"
               }`}
             >
               {i + 1}
-              {(busy || waiting) && d.id !== state.deck && (
-                <span
-                  className="absolute top-[2px] right-[2px] size-[4px] rounded-full"
-                  style={{ background: waiting ? "var(--k-done)" : "var(--k-working)" }}
-                />
-              )}
+              {mark && <StatusDot status={mark} size={5} className="absolute -top-px -right-px" />}
             </button>
           );
         })}
@@ -500,7 +568,7 @@ export function StatusBar({
           aria-pressed={sound}
         >
           {sound ? <Bell size={11} /> : <BellOff size={11} />}
-          {sound ? "Chime on" : "Chime off"}
+          {sound ? "Sounds on" : "Sounds off"}
         </button>
         <span className="flex items-center gap-1.5">
           <span className="size-1.5 rounded-full bg-done" />

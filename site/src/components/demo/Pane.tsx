@@ -4,11 +4,75 @@ import { useEffect, useRef, useState, type Dispatch } from "react";
 import { Bell, BellOff, Maximize2, Minimize2, X } from "lucide-react";
 
 import { AGENTS, AgentMark } from "../marks";
-import { scriptFromPrompt, type Action, type Line, type Pane } from "./engine";
+import {
+  ANSWERS,
+  CONTEXT_WINDOW,
+  scriptFromPrompt,
+  type Action,
+  type Line,
+  type Pane,
+} from "./engine";
 
-function LineView({ line, pane }: { line: Line; pane: Pane }) {
+/** "64%", louder from 70%: a compact or hand-off is near. */
+function ContextFill({ pane }: { pane: Pane }) {
+  const window = CONTEXT_WINDOW[pane.agent];
+  if (pane.context === null || !window) return null;
+  const percent = Math.round(pane.context * 100);
+  const high = pane.context >= 0.7;
+  const used = Math.round((pane.context * window) / 1000);
+  const title = `Context ${percent}% full: ${used}k of ${Math.round(window / 1000)}k tokens.${
+    high ? " A compact or hand-off is near." : ""
+  }`;
+  return (
+    <span
+      role="note"
+      title={title}
+      aria-label={title}
+      className={`ml-1 flex h-[18px] shrink-0 items-center text-[10.5px] tabular-nums ${
+        high ? "rounded-[5px] bg-veil-2 px-1.5 font-medium text-ink" : "text-faint"
+      }`}
+    >
+      {percent}%
+    </span>
+  );
+}
+
+function LineView({
+  line,
+  pane,
+  onAnswer,
+}: {
+  line: Line;
+  pane: Pane;
+  onAnswer: (choice: number) => void;
+}) {
   const info = AGENTS[pane.agent];
   switch (line.kind) {
+    case "ask":
+      // The CLI's own permission menu; only the live one can be answered.
+      return (
+        <div className="my-1.5 rounded-[6px] border border-white/15 px-3 py-2">
+          <div className="text-ink">{line.text}</div>
+          {ANSWERS.map((answer, i) => (
+            <button
+              key={answer}
+              type="button"
+              disabled={pane.status !== "waiting"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onAnswer(i);
+              }}
+              className="block w-full overflow-hidden text-left text-ellipsis whitespace-pre enabled:hover:text-ink"
+              style={{ color: i === 0 ? info.accent : "var(--k-dim)" }}
+            >
+              {i === 0 ? "❯ " : "  "}
+              {i + 1}. {answer}
+            </button>
+          ))}
+        </div>
+      );
+    case "err":
+      return <div className="py-0.5 text-dead">{line.text}</div>;
     case "banner":
       return (
         <div className="mb-3 inline-flex max-w-full flex-col gap-0.5 rounded-[6px] border border-white/15 px-3 py-2">
@@ -102,6 +166,8 @@ export function PaneView({
   const input = useRef<HTMLInputElement>(null);
   const isShell = pane.agent === "shell";
   const working = pane.status === "working";
+  const asking = pane.status === "waiting";
+  const answer = (choice: number) => dispatch({ type: "answer", paneId: pane.id, choice });
 
   useEffect(() => {
     const el = body.current;
@@ -146,6 +212,7 @@ export function PaneView({
         {!isShell && pane.title !== "New session" && (
           <span className="truncate text-[11px] text-faint">{pane.title}</span>
         )}
+        <ContextFill pane={pane} />
         <div className="ml-auto flex shrink-0 items-center gap-0.5 text-faint">
           {!isShell && (
             <button
@@ -192,7 +259,7 @@ export function PaneView({
       >
         <div ref={body} className="term-scroll min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-2">
           {pane.lines.map((l) => (
-            <LineView key={l.id} line={l} pane={pane} />
+            <LineView key={l.id} line={l} pane={pane} onAnswer={answer} />
           ))}
           {working && (
             <div className="pt-1.5" style={{ color: info.accent }}>
@@ -203,7 +270,11 @@ export function PaneView({
               </span>
             </div>
           )}
-          {!working && pane.status !== "working" && pane.finishedIn !== null && !isShell && (
+          {!working &&
+            !asking &&
+            pane.finishedIn !== null &&
+            !isShell &&
+            !["err", "warn"].includes(pane.lines[pane.lines.length - 1]?.kind ?? "") && (
             <div className="pt-1.5 text-faint">
               {info.spinner[4] ?? info.spinner[0]} Worked for {pane.finishedIn}s
             </div>
@@ -241,17 +312,30 @@ export function PaneView({
               <span className="text-faint">›</span>
               <input
                 ref={input}
-                value={value}
+                value={asking ? "" : value}
                 disabled={working}
-                onChange={(e) => setValue(e.target.value)}
+                onChange={(e) => !asking && setValue(e.target.value)}
                 onFocus={() => !focused && dispatch({ type: "focus", paneId: pane.id })}
                 onKeyDown={(e) => {
+                  if (asking) {
+                    // The menu takes a number, or Enter for the highlighted one.
+                    const n = Number(e.key);
+                    if (n >= 1 && n <= ANSWERS.length) answer(n - 1);
+                    else if (e.key === "Enter") answer(0);
+                    return;
+                  }
                   if (e.key === "Enter") submit();
                 }}
                 spellCheck={false}
                 autoComplete="off"
-                aria-label={`Task for ${info.name}`}
-                placeholder={working ? "Esc to interrupt" : `Give ${info.name} a task`}
+                aria-label={asking ? `Answer ${info.name}` : `Task for ${info.name}`}
+                placeholder={
+                  working
+                    ? "Esc to interrupt"
+                    : asking
+                      ? "Press 1, 2 or 3 · Enter picks 1"
+                      : `Give ${info.name} a task`
+                }
                 className="min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-white/25 disabled:cursor-default"
                 style={{ caretColor: info.accent }}
               />

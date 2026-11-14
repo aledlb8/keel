@@ -161,7 +161,7 @@ export function Hero() {
           <div className="mt-8 flex flex-col gap-4 text-[15px] text-dim sm:flex-row sm:flex-wrap sm:items-center sm:justify-center sm:gap-x-10">
             <span>This is a live demo. Click a pane and give it a task.</span>
             <span className="flex items-center gap-2.5">
-              <Kbd>F8</Kbd> jumps to the agent that finished
+              <Kbd>F8</Kbd> jumps to the agent that needs you
             </span>
             <span className="flex items-center gap-2.5">
               <Kbd>Ctrl</Kbd>

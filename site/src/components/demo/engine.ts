@@ -1,4 +1,4 @@
-import type { AgentId, PaneStatus } from "../marks";
+import { needsYou, needsYouRank, type AgentId, type NeedsYou, type PaneStatus } from "../marks";
 
 export type LineKind =
   | "banner"
@@ -10,6 +10,8 @@ export type LineKind =
   | "del"
   | "ok"
   | "warn"
+  | "err"
+  | "ask"
   | "muted"
   | "cmd"
   | "out";
@@ -20,12 +22,20 @@ export interface Line {
   text: string;
 }
 
+/**
+ * A line of work. Two kinds stop the turn where they are: an "ask" waits for
+ * your answer (the pane needs input), and an "err" ends the turn on an error
+ * (the pane failed).
+ */
 export interface Step {
   kind: LineKind;
   text: string;
   /** Milliseconds before this line appears. */
   wait: number;
 }
+
+/** The menu an agent is waiting on. Option 1 is highlighted; Enter picks it. */
+export const ANSWERS = ["Yes", "Yes, and don't ask again this session", "No, and say what to do instead"];
 
 export interface Script {
   title: string;
@@ -49,6 +59,15 @@ export interface Pane {
   finishedIn: number | null;
   verb: string;
   muted: boolean;
+  /** Since when it has needed you: it asked, failed or finished. */
+  since: number;
+  /** What it is doing, in the board's words ("Editing src/lib/launch.ts"). */
+  activity: string;
+  /**
+   * How full its context window is, 0..1, for the CLIs whose conversation
+   * file Keel can follow (Claude Code, Codex, Grok); null for the rest.
+   */
+  context: number | null;
 }
 
 export interface Deck {
@@ -105,7 +124,8 @@ export const SCRIPTS: Script[] = [
       s("tool", "Search \"flushPending\" in src", 1000),
       s("detail", "Found 4 matches in 2 files", 500),
       s("say", "Writes are coalesced, but a rejected invoke drops the batch.", 1500),
-      s("tool", "Edit src/lib/persistQueue.ts", 1300),
+      s("ask", "Do you want to make this edit to persistQueue.ts?", 1100),
+      s("tool", "Edit src/lib/persistQueue.ts", 900),
       s("del", "-    await invoke(\"save_workspace\", { state });", 250),
       s("add", "+    await withRetry(() => invoke(\"save_workspace\", { state }), {", 250),
       s("add", "+      attempts: 3,", 200),
@@ -206,7 +226,26 @@ export const SCRIPTS: Script[] = [
       s("ok", "✓ Draft saved", 1200),
     ],
   },
+  {
+    title: "Bump the Tauri plugins",
+    prompt: "Update the Tauri plugins to their latest patch releases",
+    cwd: "~/code/keel/src-tauri",
+    steps: [
+      s("tool", "Read src-tauri/Cargo.toml", 1000),
+      s("detail", "Read 64 lines", 400),
+      s("say", "Five plugins are a patch behind. Checking which ones changed their APIs.", 1400),
+      s("tool", "Search \"tauri_plugin_\" in src-tauri", 1100),
+      s("detail", "Found 9 matches in 3 files", 500),
+      s("tool", "Run cargo update -p tauri-plugin-shell", 1600),
+      s("detail", "Updating crates.io index", 900),
+      s("err", "Error: rate limit exceeded (429). Try again in a minute.", 2600),
+    ],
+  },
 ];
+
+/** The turn that ends on an error; the autopilot never hands it out again. */
+const FAILING = SCRIPTS.length - 1;
+export const WORK = SCRIPTS.slice(0, FAILING);
 
 const VERBS = [
   "Thinking",
@@ -220,7 +259,7 @@ const VERBS = [
 
 /** Turn anything a visitor types into a believable turn of work. */
 export function scriptFromPrompt(prompt: string, seed: number): Script {
-  const base = SCRIPTS[seed % SCRIPTS.length]!;
+  const base = WORK[seed % WORK.length]!;
   const file = ["src/state/store.ts", "src/components/Canvas.tsx", "src/lib/launch.ts"][seed % 3]!;
   const brief = prompt.length > 34 ? `${prompt.slice(0, 32).trimEnd()}…` : prompt;
   return {
@@ -282,6 +321,7 @@ export type Action =
   | { type: "start"; paneId: string; script: Script }
   | { type: "shell"; paneId: string; cmd: string }
   | { type: "interrupt"; paneId: string }
+  | { type: "answer"; paneId: string; choice: number }
   | { type: "close"; paneId: string }
   | { type: "launch"; agents: AgentId[] }
   | { type: "deck"; deck: string }
@@ -291,6 +331,46 @@ export type Action =
   | { type: "next-waiting" }
   | { type: "dismiss-news" }
   | { type: "mute"; paneId: string };
+
+/** Tokens in each followed CLI's window, for the header's tooltip. */
+export const CONTEXT_WINDOW: Partial<Record<AgentId, number>> = {
+  claude: 200_000,
+  codex: 272_000,
+  grok: 256_000,
+};
+
+/** A path keeps its end: "…/sidebar/ProjectList.tsx". */
+function truncateLeft(path: string, max = 40): string {
+  if (path.length <= max) return path;
+  const tail = path.slice(path.length - (max - 1));
+  const slash = tail.indexOf("/");
+  return `…${slash >= 0 && slash < tail.length - 1 ? tail.slice(slash) : tail}`;
+}
+
+/** The tool line in flight, as the board says it: "Editing src/lib/launch.ts". */
+export function activityFor(step: Step, previous: string): string {
+  if (step.kind === "say") return "Thinking";
+  if (step.kind === "ask") return "Asking you a question";
+  if (step.kind !== "tool") return previous;
+  const [verb, ...rest] = step.text.split(" ");
+  const target = rest.join(" ");
+  switch (verb) {
+    case "Read":
+      return `Reading ${truncateLeft(target)}`;
+    case "Edit":
+      return `Editing ${truncateLeft(target)}`;
+    case "Write":
+      return `Writing ${truncateLeft(target)}`;
+    case "Run":
+      return `Running ${target.length > 48 ? `${target.slice(0, 47)}…` : target}`;
+    case "Search": {
+      const pattern = /"([^"]+)"/.exec(target)?.[1];
+      return pattern ? `Searching for ${pattern}` : "Searching";
+    }
+    default:
+      return previous;
+  }
+}
 
 function makePane(
   id: string,
@@ -312,6 +392,9 @@ function makePane(
     finishedIn: null,
     verb: VERBS[0]!,
     muted: false,
+    since: 0,
+    activity: "Thinking",
+    context: agent in CONTEXT_WINDOW ? 0.04 : null,
   };
 }
 
@@ -327,6 +410,7 @@ function beginWork(p: Pane, script: Script, now: number, seq: number): Pane {
     startedAt: now,
     finishedIn: null,
     verb: VERBS[seq % VERBS.length]!,
+    activity: "Thinking",
   };
 }
 
@@ -346,16 +430,19 @@ export function initialState(now: number): DemoState {
     ...shell,
     lines: [...shellReply("git log --oneline -3"), ...shellReply("pnpm check")],
   };
-  // Staggered starts, so finishes arrive one at a time.
+  // Staggered, so news arrives one at a time: Codex finishes, then Claude
+  // asks something, then opencode's turn stops on an error.
+  const context: Record<string, number> = { p1: 0.31, p2: 0.58, p6: 0.72 };
   panes = panes.map((p) => {
-    if (p.id === "p1") return beginWork(p, SCRIPTS[0]!, now, 0);
-    if (p.id === "p2") return beginWork(p, SCRIPTS[1]!, now - 4000, 1);
-    if (p.id === "p5") return beginWork(p, SCRIPTS[4]!, now - 2000, 2);
+    const q = p.id in context ? { ...p, context: context[p.id]! } : p;
+    if (p.id === "p1") return beginWork(q, SCRIPTS[0]!, now, 0);
+    if (p.id === "p2") return beginWork(q, SCRIPTS[1]!, now - 6000, 1);
+    if (p.id === "p5") return beginWork(q, SCRIPTS[FAILING]!, now + 3000, 2);
     if (p.id === "p6") {
-      const done = beginWork(p, SCRIPTS[6]!, now - 30000, 3);
+      const done = beginWork(q, SCRIPTS[6]!, now - 30000, 3);
       return { ...done, status: "idle" as const };
     }
-    return p;
+    return q;
   });
   // p6 already finished before you arrived: give it its transcript.
   panes = panes.map((p) =>
@@ -389,8 +476,29 @@ export function initialState(now: number): DemoState {
 }
 
 /** Is this pane in front of you right now? Finishing there is never news. */
-function lookingAt(state: DemoState, p: Pane) {
+export function lookingAt(state: DemoState, p: Pane) {
   return state.focused === p.id && state.deck === p.deck && !state.overlay;
+}
+
+/**
+ * Agents waiting on you, in the order F8 visits them: a question first, then
+ * an error, then a finish, each oldest first. The one you are looking at is
+ * never waiting for you.
+ */
+export function waitingPanes(state: DemoState): Pane[] {
+  return state.panes
+    .filter((p) => needsYou(p.status) && !lookingAt(state, p))
+    .sort(
+      (a, b) =>
+        needsYouRank(a.status as NeedsYou) - needsYouRank(b.status as NeedsYou) ||
+        a.since - b.since,
+    );
+}
+
+/** Work goes on to the next line; an answer was given, or it never stopped. */
+function advance(p: Pane, now: number): Pane {
+  const next = p.queue[0];
+  return { ...p, nextAt: next ? now + next.wait : now + 700 };
 }
 
 export function reducer(state: DemoState, action: Action): DemoState {
@@ -404,8 +512,9 @@ export function reducer(state: DemoState, action: Action): DemoState {
         if (p.status !== "working" || now < p.nextAt) return p;
         changed = true;
         const [head, ...rest] = p.queue;
+        const seen = lookingAt(state, p);
+        const finishedIn = Math.round((now - p.startedAt) / 1000);
         if (!head) {
-          const seen = lookingAt(state, p);
           if (!seen) news = { paneId: p.id, at: now };
           if (p.agent === "claude" || p.agent === "codex") {
             usage = {
@@ -417,15 +526,36 @@ export function reducer(state: DemoState, action: Action): DemoState {
             ...p,
             status: seen ? ("idle" as const) : ("done" as const),
             queue: [],
-            finishedIn: Math.round((now - p.startedAt) / 1000),
+            finishedIn,
+            since: now,
           };
         }
-        const next = rest[0];
+        const grown = p.context === null ? null : Math.min(0.97, p.context + 0.006);
+        const lines = [...p.lines, line(head.kind, head.text)].slice(-80);
+        const activity = activityFor(head, p.activity);
+        if (head.kind === "ask") {
+          // Blocked until you answer: waiting even in the pane you watch, but
+          // news only elsewhere.
+          if (!seen) news = { paneId: p.id, at: now };
+          return { ...p, lines, queue: rest, status: "waiting" as const, since: now, activity, context: grown };
+        }
+        if (head.kind === "err") {
+          if (!seen) news = { paneId: p.id, at: now };
+          return {
+            ...p,
+            lines,
+            queue: [],
+            status: seen ? ("idle" as const) : ("failed" as const),
+            finishedIn,
+            since: now,
+            context: grown,
+          };
+        }
         return {
-          ...p,
-          lines: [...p.lines, line(head.kind, head.text)].slice(-80),
-          queue: rest,
-          nextAt: next ? now + next.wait : now + 700,
+          ...advance({ ...p, queue: rest }, now),
+          lines,
+          activity,
+          context: grown,
           verb:
             head.kind === "tool"
               ? head.text.startsWith("Run")
@@ -438,6 +568,25 @@ export function reducer(state: DemoState, action: Action): DemoState {
       });
       if (!changed) return { ...state, now };
       return { ...state, now, panes, news, usage };
+    }
+    case "answer": {
+      return {
+        ...state,
+        panes: state.panes.map((p) => {
+          if (p.id !== action.paneId || p.status !== "waiting") return p;
+          // The menu goes once it is answered, as it does in the CLI.
+          const lines = p.lines.filter((l, i) => !(l.kind === "ask" && i === p.lines.length - 1));
+          if (action.choice >= ANSWERS.length - 1) {
+            return {
+              ...p,
+              status: "idle" as const,
+              queue: [],
+              lines: [...lines, line("warn", "Stopped. What should it do instead?")],
+            };
+          }
+          return advance({ ...p, status: "working" as const, lines, activity: "Thinking" }, state.now);
+        }),
+      };
     }
     case "focus": {
       if (!action.paneId) return { ...state, focused: null };
@@ -454,8 +603,11 @@ export function reducer(state: DemoState, action: Action): DemoState {
         maximized:
           state.maximized && state.maximized !== target.id ? null : state.maximized,
         news: state.news?.paneId === target.id ? null : state.news,
+        // Going there is seeing it; a question still waits for its answer.
         panes: state.panes.map((p) =>
-          p.id === target.id && p.status === "done" ? { ...p, status: "idle" } : p,
+          p.id === target.id && (p.status === "done" || p.status === "failed")
+            ? { ...p, status: "idle" }
+            : p,
         ),
       };
     }
@@ -484,7 +636,12 @@ export function reducer(state: DemoState, action: Action): DemoState {
             : p,
         ),
       };
-    case "interrupt":
+    case "interrupt": {
+      const pane = state.panes.find((p) => p.id === action.paneId);
+      // Esc on a question answers it: no.
+      if (pane?.status === "waiting") {
+        return reducer(state, { type: "answer", paneId: pane.id, choice: ANSWERS.length - 1 });
+      }
       return {
         ...state,
         panes: state.panes.map((p) =>
@@ -498,6 +655,7 @@ export function reducer(state: DemoState, action: Action): DemoState {
             : p,
         ),
       };
+    }
     case "close": {
       const panes = state.panes.filter((p) => p.id !== action.paneId);
       const sameDeck = panes.filter((p) => p.deck === state.deck);
@@ -555,10 +713,7 @@ export function reducer(state: DemoState, action: Action): DemoState {
     case "maximize":
       return { ...state, maximized: action.paneId };
     case "next-waiting": {
-      const waiting = state.panes
-        .filter((p) => p.status === "done")
-        .sort((a, b) => a.startedAt - b.startedAt);
-      const target = waiting[0];
+      const target = waitingPanes(state)[0];
       if (!target) return state;
       return reducer(state, { type: "focus", paneId: target.id });
     }

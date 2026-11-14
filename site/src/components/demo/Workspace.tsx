@@ -12,39 +12,14 @@ import {
 } from "react";
 import { Minus, Plus } from "lucide-react";
 
-import { AGENTS, AgentMark, StatusDot, gridRects, type AgentId } from "../marks";
+import { AGENTS, AgentMark, gridRects, needsYou, type AgentId } from "../marks";
+import { playTone } from "../tones";
 import { Rail, Schematic, Sidebar, StatusBar, Titlebar } from "./Chrome";
 import { PaneView } from "./Pane";
-import { SCRIPTS, initialState, reducer, type Action, type DemoState } from "./engine";
+import { WORK, initialState, reducer, type Action, type DemoState } from "./engine";
 
-/* -------------------------------------------------------------------------- */
-/* The chime: two soft sine partials, the app's "an agent is done".            */
-/* -------------------------------------------------------------------------- */
-
-let audio: AudioContext | null = null;
-function chime() {
-  try {
-    audio ??= new AudioContext();
-    const t = audio.currentTime;
-    [
-      [880, 0],
-      [1318.5, 0.09],
-    ].forEach(([freq, delay]) => {
-      const osc = audio!.createOscillator();
-      const gain = audio!.createGain();
-      osc.type = "sine";
-      osc.frequency.value = freq!;
-      gain.gain.setValueAtTime(0, t + delay!);
-      gain.gain.linearRampToValueAtTime(0.07, t + delay! + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + delay! + 0.9);
-      osc.connect(gain).connect(audio!.destination);
-      osc.start(t + delay!);
-      osc.stop(t + delay! + 1);
-    });
-  } catch {
-    /* no audio, no chime */
-  }
-}
+/** How long the autopilot lets a question wait before it answers for you. */
+const ANSWER_AFTER_MS = 15_000;
 
 /* -------------------------------------------------------------------------- */
 
@@ -289,10 +264,6 @@ function Overview({
                 <div className="flex items-center gap-2 text-[12px] text-ink">
                   <span className="font-medium">{d.name}</span>
                   <span className="text-faint tabular-nums">Ctrl+{i + 1}</span>
-                  <span className="ml-auto flex gap-1">
-                    {panes.some((p) => p.status === "working") && <StatusDot status="working" />}
-                    {panes.some((p) => p.status === "done") && <StatusDot status="done" />}
-                  </span>
                 </div>
                 <p className="truncate text-[11px] text-faint">
                   {brief.length ? brief.join(", ") : "Nothing running"}
@@ -341,7 +312,9 @@ export function Workspace({ compact, live }: WorkspaceProps) {
   stateRef.current = state;
   soundRef.current = sound;
 
-  // The clock, and an autopilot that hands idle agents work when nobody is typing.
+  // The clock, and an autopilot that stands in for you when nobody is
+  // typing: it answers a question left waiting a while, and hands idle
+  // agents work.
   useEffect(() => {
     if (!live) return;
     let beat = 0;
@@ -352,6 +325,11 @@ export function Workspace({ compact, live }: WorkspaceProps) {
       if (beat % 28 !== 0) return;
       const s = stateRef.current;
       if (now - lastTouch.current < 14000 || s.overlay) return;
+      const asking = s.panes.find((p) => p.status === "waiting" && now - p.since > ANSWER_AFTER_MS);
+      if (asking) {
+        dispatch({ type: "answer", paneId: asking.id, choice: 0 });
+        return;
+      }
       const working = s.panes.filter((p) => p.status === "working").length;
       if (working >= 3) return;
       const candidates = s.panes.filter(
@@ -360,18 +338,19 @@ export function Workspace({ compact, live }: WorkspaceProps) {
       const pane = candidates[Math.floor(Math.random() * candidates.length)];
       if (!pane) return;
       const busy = new Set(s.panes.map((p) => p.title));
-      const pool = SCRIPTS.filter((sc) => !busy.has(sc.title));
+      const pool = WORK.filter((sc) => !busy.has(sc.title));
       if (!pool.length) return;
       dispatch({ type: "start", paneId: pane.id, script: pool[Math.floor(Math.random() * pool.length)]! });
     }, 250);
     return () => clearInterval(id);
   }, [live]);
 
-  // News: chime once, hold the island open, then let it settle into a count.
+  // News: one tone — a chime, two taps, or a fall — then the island holds
+  // open and settles into a count.
   useEffect(() => {
     if (!state.news) return;
     const pane = stateRef.current.panes.find((p) => p.id === state.news!.paneId);
-    if (soundRef.current && pane && !pane.muted) chime();
+    if (soundRef.current && pane && !pane.muted && needsYou(pane.status)) playTone(pane.status);
     const settle = () => {
       if (newsHold.current) {
         newsTimer.current = setTimeout(settle, 800);
@@ -401,9 +380,6 @@ export function Workspace({ compact, live }: WorkspaceProps) {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
         e.preventDefault();
         dispatch({ type: "overlay", overlay: s.overlay === "overview" ? null : "overview" });
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "t") {
-        e.preventDefault();
-        dispatch({ type: "overlay", overlay: "launch" });
       } else if (e.key === "Escape") {
         if (s.overlay) dispatch({ type: "overlay", overlay: null });
         else if (s.maximized) dispatch({ type: "maximize", paneId: null });
