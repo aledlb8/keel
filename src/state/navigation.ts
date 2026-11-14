@@ -7,9 +7,61 @@
 
 import { toast } from "sonner";
 
-import { displayAt, displaysInOrder, sameDisplay, windowOfDeck } from "../lib/screens.ts";
+import { Recency } from "../lib/recency.ts";
+import {
+  MAIN_WINDOW,
+  displayAt,
+  displaysInOrder,
+  mainDeckOf,
+  sameDisplay,
+  windowOfDeck,
+} from "../lib/screens.ts";
+import { listPanes } from "../lib/tree.ts";
 import { displays, windowBounds } from "../lib/windows.ts";
-import { useKeel } from "./store.ts";
+import { deckOfPane, useKeel, type KeelState } from "./store.ts";
+
+/** When you were last at each pane, deck and project, this session. */
+export const recency = new Recency();
+
+/** Where the keyboard is: a screen's focused pane when one has it, else the main window's. */
+function whereYouAre(state: KeelState): {
+  projectId: string | null;
+  deckId: string | null;
+  paneId: string | null;
+} {
+  const focus = state.windowFocus;
+  if (focus && focus.label !== MAIN_WINDOW && focus.paneId) {
+    const paneId = focus.paneId;
+    const project = state.projects.find((item) => deckOfPane(item, paneId));
+    const deck = project ? deckOfPane(project, paneId) : null;
+    if (project && deck) return { projectId: project.id, deckId: deck.id, paneId };
+  }
+  const project = state.projects.find((item) => item.id === state.activeProjectId) ?? null;
+  const deck = mainDeckOf(project, state.screens);
+  const paneId =
+    deck?.focused && listPanes(deck.tree).includes(deck.focused) ? deck.focused : null;
+  return { projectId: project?.id ?? null, deckId: deck?.id ?? null, paneId };
+}
+
+/**
+ * Keep `recency` current: every time the pane, deck or project you are at
+ * changes — however it changed — it is stamped. Returns the teardown.
+ */
+export function startRecencyTracking(): () => void {
+  let last = "";
+  const note = (state: KeelState) => {
+    const here = whereYouAre(state);
+    const key = `${here.projectId}\n${here.deckId}\n${here.paneId}`;
+    if (key === last) return;
+    last = key;
+    const now = Date.now();
+    recency.touch("project", [here.projectId], now);
+    recency.touch("deck", [here.deckId], now);
+    recency.touch("pane", [here.paneId], now);
+  };
+  note(useKeel.getState());
+  return useKeel.subscribe(note);
+}
 
 /**
  * Send a deck to the next monitor along, left to right and wrapping: onto the

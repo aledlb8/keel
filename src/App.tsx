@@ -79,7 +79,7 @@ import {
   reconcileWorkspaceWatches,
 } from "@/lib/workspaceWatch";
 import { startAssistant, useAssistant } from "@/state/assistant";
-import { reopenClosed } from "@/state/navigation";
+import { reopenClosed, startRecencyTracking } from "@/state/navigation";
 import {
   deckOfPane,
   startAttentionTracking,
@@ -229,6 +229,7 @@ export default function App() {
     const stopFocus = startWindowFocusTracking();
     const stopAssistant = startAssistant();
     const stopPanes = startPaneEvents();
+    const stopRecency = startRecencyTracking();
     // Another window went to one of this window's terminals.
     const stopFocusRequests = onFocusPaneRequest((paneId) => focusTerminal(paneId));
     const stopHost = onHostLost(() => useKeel.getState().noteHostLost());
@@ -247,6 +248,7 @@ export default function App() {
       stopFocus();
       stopAssistant();
       stopPanes();
+      stopRecency();
       void stopFocusRequests.then((stop) => stop());
       stopHost();
       stopClose();

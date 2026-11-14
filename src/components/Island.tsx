@@ -61,6 +61,7 @@ import { StatusLight } from "@/components/VpnDialog";
 import { WorkspaceMark } from "@/components/WorkspaceMark";
 import * as backend from "@/lib/backend";
 import { freshAgents, paneCount } from "@/lib/closedPanes";
+import { recentPanes } from "@/lib/recency";
 import {
   lookingAt,
   paneRefs,
@@ -81,7 +82,7 @@ import { useForegroundNow } from "@/lib/useForegroundNow";
 import { cn } from "@/lib/utils";
 import type { Agent } from "@/lib/types";
 import { orderedProjects, workspaceOf } from "@/lib/workspaces";
-import { reopenClosed } from "@/state/navigation";
+import { recency, reopenClosed } from "@/state/navigation";
 import { useKeel } from "@/state/store";
 import { useWorkspace } from "@/state/workspace";
 
@@ -646,6 +647,8 @@ function MarkStack({
 // ---- Switcher --------------------------------------------------------------
 
 const GROUPS = [
+  // Before you type: where you were, then who needs you.
+  "Recent",
   "Waiting",
   "Working",
   "Terminals",
@@ -674,9 +677,11 @@ interface Entry {
 
 /** How many of each group show before you type. Typing searches all of them. */
 const RESTING_LIMIT: Record<Group, number> = {
+  Recent: 6,
   Waiting: 99,
   Working: 99,
-  Terminals: 6,
+  // Recent stands in for these until you type; then every terminal is searched.
+  Terminals: 0,
   Decks: 9,
   Workspaces: 6,
   Projects: 6,
@@ -775,12 +780,26 @@ function Switcher({
       };
     };
 
+    const searching = query.trim() !== "";
+    const listed = orderedProjects(projects, workspaces, sidebar);
+    const refs = paneRefs(listed);
+    const here = scope?.paneId ?? lookingAt(projects, activeProjectId);
+    const recent = searching
+      ? []
+      : recentPanes(refs, recency, {
+          skip: new Set([...waiting.map((entry) => entry.paneId), ...(here ? [here] : [])]),
+          projectId: activeProjectId,
+          limit: RESTING_LIMIT.Recent,
+        });
+    const recentIds = new Set(recent.map((ref) => ref.paneId));
+
     const busy = new Set([
       ...waiting.map((entry) => entry.paneId),
       ...working.map((entry) => entry.paneId),
     ]);
 
     const result: Entry[] = [
+      ...recent.map((ref) => paneEntry(ref, "Recent")),
       ...waiting.map((entry) =>
         paneEntry(
           entry,
@@ -791,7 +810,7 @@ function Switcher({
           </span>,
         ),
       ),
-      ...working.map((entry) =>
+      ...working.filter((entry) => !recentIds.has(entry.paneId)).map((entry) =>
         paneEntry(
           entry,
           "Working",
@@ -806,47 +825,53 @@ function Switcher({
       ),
     ];
 
-    const listed = orderedProjects(projects, workspaces, sidebar);
-    const restingProject = query.trim() ? null : activeProjectId;
-    for (const ref of paneRefs(listed)) {
-      if (busy.has(ref.paneId)) continue;
-      if (restingProject && ref.projectId !== restingProject) continue;
-      result.push(paneEntry(ref, "Terminals"));
+    // Searching, every terminal: equally good matches, most recently visited first.
+    if (searching) {
+      for (const ref of recency.order("pane", refs, (item) => item.paneId)) {
+        if (busy.has(ref.paneId)) continue;
+        result.push(paneEntry(ref, "Terminals"));
+      }
     }
 
-    for (const project of listed) {
-      if (project.decks.length < 2) continue;
-      if (restingProject && project.id !== restingProject) continue;
-      project.decks.forEach((deck, index) => {
-        const count = Object.keys(deck.panes).length;
-        const current =
-          project.id === activeProjectId && deck.id === project.activeDeckId;
-        result.push({
-          id: `deck:${deck.id}`,
-          group: "Decks",
-          label: deck.name,
-          detail: project.name,
-          search: [deck.name, project.name, String(index + 1)],
-          leading: (
-            <Tile>
-              <span className="text-small font-semibold tabular-nums">
-                {index + 1}
-              </span>
-            </Tile>
-          ),
-          trailing: (
-            <span className="text-small text-faint">
-              {current ? "Current" : `${count} ${count === 1 ? "terminal" : "terminals"}`}
+    // At rest, the decks of the project in front, by number; searching, all
+    // of them, ties going to the one visited last.
+    const decks = listed.flatMap((project) =>
+      project.decks.length < 2 || (!searching && project.id !== activeProjectId)
+        ? []
+        : project.decks.map((deck, index) => ({ project, deck, index })),
+    );
+    const orderedDecks = searching
+      ? recency.order("deck", decks, (item) => item.deck.id)
+      : decks;
+    for (const { project, deck, index } of orderedDecks) {
+      const count = Object.keys(deck.panes).length;
+      const current =
+        project.id === activeProjectId && deck.id === project.activeDeckId;
+      result.push({
+        id: `deck:${deck.id}`,
+        group: "Decks",
+        label: deck.name,
+        detail: project.name,
+        search: [deck.name, project.name, String(index + 1)],
+        leading: (
+          <Tile>
+            <span className="text-small font-semibold tabular-nums">
+              {index + 1}
             </span>
-          ),
-          run: () => {
-            const state = useKeel.getState();
-            state.selectProject(project.id);
-            state.selectDeck(project.id, deck.id);
-            onClose();
-            onNavigate();
-          },
-        });
+          </Tile>
+        ),
+        trailing: (
+          <span className="text-small text-faint">
+            {current ? "Current" : `${count} ${count === 1 ? "terminal" : "terminals"}`}
+          </span>
+        ),
+        run: () => {
+          const state = useKeel.getState();
+          state.selectProject(project.id);
+          state.selectDeck(project.id, deck.id);
+          onClose();
+          onNavigate();
+        },
       });
     }
 
@@ -887,7 +912,8 @@ function Switcher({
       });
     }
 
-    for (const project of listed) {
+    // Most recently visited first, so equal matches — or none typed — go that way.
+    for (const project of recency.order("project", listed, (item) => item.id)) {
       if (!query.trim() && project.id === activeProjectId) continue;
       const count = project.decks.reduce(
         (total, deck) => total + Object.keys(deck.panes).length,
