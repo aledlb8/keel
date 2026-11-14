@@ -13,6 +13,7 @@ import {
   repoKey,
   repoTurns,
   restoreBlock,
+  restoreMessage,
   restorePaths,
   rewindBlock,
   runningTurn,
@@ -318,6 +319,18 @@ describe("a turn's figures", () => {
   it("hands back both names of a renamed file", () => {
     assert.deepEqual(restorePaths(file("new.ts", 0, 0, "old.ts")), ["old.ts", "new.ts"]);
     assert.deepEqual(restorePaths(file("a.ts")), ["a.ts"]);
+  });
+
+  it("warns before one file goes back when it changed after the turn, or can't be told", () => {
+    const plain = restoreMessage("a.ts", false, false);
+    assert.match(plain, /^a\.ts goes back to how it was when the turn started\./);
+    assert.doesNotMatch(plain, /later|since/);
+    assert.match(restoreMessage("a.ts", false, true), /changed again after the turn ended; those later changes go too/);
+    assert.match(restoreMessage("a.ts", false, null), /end has no checkpoint, so any change made to it since then goes too/);
+    assert.match(restoreMessage("new.ts", true, false), /created by this turn, so it goes to the Recycle Bin/);
+    for (const since of [true, false, null]) {
+      assert.match(restoreMessage("a.ts", false, since), /You can undo this/);
+    }
   });
 
   it("counts the turn's files that changed again after it", () => {

@@ -221,6 +221,27 @@ export function restoreBlock(turn: Turn, turns: readonly Turn[]): string | null 
   return null;
 }
 
+/**
+ * What restoring one file of a turn says before it goes ahead. `since` is
+ * whether the file changed again after the turn ended — or null when that
+ * can't be told, because the turn's end has no checkpoint. Either way any
+ * such change goes with it, and the dialog must say so.
+ */
+export function restoreMessage(name: string, created: boolean, since: boolean | null): string {
+  const parts = [
+    created
+      ? `${name} was created by this turn, so it goes to the Recycle Bin.`
+      : `${name} goes back to how it was when the turn started.`,
+  ];
+  if (since === true) {
+    parts.push("It changed again after the turn ended; those later changes go too.");
+  } else if (since === null) {
+    parts.push("This turn's end has no checkpoint, so any change made to it since then goes too.");
+  }
+  parts.push("You can undo this from the notice that follows.");
+  return parts.join(" ");
+}
+
 /** The turn's files as the diff view opens them: start to end, or to now. */
 export function turnDiffRef(turn: Turn, rel: string): EditorRef | null {
   if (!turn.start) return null;

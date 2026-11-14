@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { mockIPC } from "@tauri-apps/api/mocks";
 
+import type { Turn } from "./turns.ts";
 import type { Pane, Project } from "./types.ts";
 import { useKeel } from "../state/store.ts";
-import { startTurnCheckpoints, useTurns } from "../state/turns.ts";
+import { restoreTurnFile, startTurnCheckpoints, useTurns } from "../state/turns.ts";
+import { useWorkspace } from "../state/workspace.ts";
 
 function pane(id: string, extra: Partial<Pane> = {}): Pane {
   return {
@@ -140,5 +142,94 @@ describe("turn checkpoints", () => {
     useKeel.setState({ turnStart: { one: 1_000 } });
     await settle();
     assert.equal(calls[0]?.folder, "/code/web");
+  });
+});
+
+describe("two agents at once", () => {
+  it("writes the overlap on both turns once the second one's checkpoint comes back", async () => {
+    useKeel.setState({ projects: [project({ one: pane("one"), two: pane("two") })] });
+    stop = startTurnCheckpoints(() => {});
+    useKeel.setState({ turnStart: { one: 1_000 } });
+    await settle();
+    useKeel.setState({ turnStart: { one: 1_000, two: 2_000 } });
+    await settle();
+    const [two, one] = useTurns.getState().turns;
+    assert.deepEqual(one?.sharedWith, [two?.id]);
+    assert.deepEqual(two?.sharedWith, [one?.id]);
+  });
+});
+
+describe("restoring one file", () => {
+  const finished = (): Turn => ({
+    id: "one:1000",
+    paneId: "one",
+    projectId: "web",
+    agentId: "claude",
+    title: "Fix the login",
+    folder: "/code/web",
+    repo: "/code/web",
+    startedAt: 1_000,
+    endedAt: 5_000,
+    start: "a".repeat(40),
+    end: "b".repeat(40),
+    startHead: null,
+    endHead: null,
+    pendingStart: false,
+    pendingEnd: false,
+    missing: null,
+    endMissing: null,
+    failed: false,
+    sharedWith: [],
+  });
+  let asked: string[] = [];
+  let rewound = 0;
+  let changedSince = false;
+
+  beforeEach(() => {
+    asked = [];
+    rewound = 0;
+    changedSince = false;
+    Object.assign(globalThis, {
+      window: {
+        confirm: (text: string) => {
+          asked.push(text);
+          return false;
+        },
+      },
+    });
+    useWorkspace.setState({ root: "/code/web" });
+    mockIPC((cmd) => {
+      if (cmd === "checkpoint_repo") return "/code/web";
+      if (cmd === "checkpoint_diff") {
+        return {
+          path: "a.ts",
+          binary: false,
+          hunks: changedSince
+            ? [{ header: "@@ -1 +1 @@", oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [] }]
+            : [],
+        };
+      }
+      if (cmd === "checkpoint_rewind") rewound += 1;
+      return null;
+    });
+  });
+
+  it("asks first, and says so when the file changed after the turn ended", async () => {
+    useTurns.setState({ turns: [finished()] });
+    changedSince = true;
+    await restoreTurnFile("one:1000", { path: "a.ts", origPath: null, status: "modified" });
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!, /changed again after the turn ended; those later changes go too/);
+    assert.equal(rewound, 0, "nothing goes back without a yes");
+
+    changedSince = false;
+    await restoreTurnFile("one:1000", { path: "a.ts", origPath: null, status: "modified" });
+    assert.doesNotMatch(asked[1]!, /later changes/);
+  });
+
+  it("warns that later changes go too when the turn's end has no checkpoint", async () => {
+    useTurns.setState({ turns: [{ ...finished(), end: null, endMissing: "git took too long" }] });
+    await restoreTurnFile("one:1000", { path: "a.ts", origPath: null, status: "modified" });
+    assert.match(asked[0]!, /end has no checkpoint, so any change made to it since then goes too/);
   });
 });

@@ -18,6 +18,7 @@ import { toast } from "sonner";
 
 import { ask } from "../lib/ask.ts";
 import {
+  checkpointDiff,
   checkpointFiles,
   checkpointRepo,
   checkpointRewind,
@@ -35,6 +36,7 @@ import {
   noteOverlaps,
   patchTurn,
   restoreBlock,
+  restoreMessage,
   restorePaths,
   rewindBlock,
   runningTurn,
@@ -377,8 +379,25 @@ export async function rewindTurn(id: string) {
   }
 }
 
-/** Put one file a turn changed back to how it was when the turn began. */
-export async function restoreTurnFile(id: string, file: Pick<CommitFile, "path" | "origPath">) {
+/**
+ * Whether any of `paths` differs now from how a checkpoint had it. One file
+ * at a time, through a copy of the index: no whole snapshot, so it never
+ * holds up another turn's checkpoint.
+ */
+async function changedSinceCheckpoint(root: string, rev: string, paths: string[]): Promise<boolean> {
+  const diffs = await Promise.all(paths.map((path) => checkpointDiff(root, rev, null, path)));
+  return diffs.some((diff) => diff.binary || diff.hunks.length > 0);
+}
+
+/**
+ * Put one file a turn changed back to how it was when the turn began, after
+ * asking — and saying so when the file has changed since the turn ended,
+ * since those later changes go too.
+ */
+export async function restoreTurnFile(
+  id: string,
+  file: Pick<CommitFile, "path" | "origPath" | "status">,
+) {
   const root = useWorkspace.getState().root;
   const turn = findTurn(id);
   if (!root || !turn || !turn.start || useTurns.getState().busy) return;
@@ -388,9 +407,32 @@ export async function restoreTurnFile(id: string, file: Pick<CommitFile, "path" 
     return;
   }
   if (!(await turnIsHere(turn, root))) return;
+  const paths = restorePaths(file);
+  let since: boolean | null = null;
+  if (turn.end) {
+    try {
+      since = await changedSinceCheckpoint(root, turn.end, paths);
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return;
+    }
+  }
+  const message = restoreMessage(fileName(file.path), file.status === "added", since);
+  const ok = await ask(message, {
+    title: `Restore ${fileName(file.path)}?`,
+    confirm: "Restore",
+    destructive: true,
+  });
+  if (!ok || !turn.start) return;
+  // Asking took time: the agent may have started again meanwhile.
+  const again = restoreBlock(findTurn(id) ?? turn, useTurns.getState().turns);
+  if (again) {
+    toast.error(again);
+    return;
+  }
   useTurns.setState({ busy: true });
   try {
-    const result = await checkpointRewind(root, turn.start, turn.end, restorePaths(file));
+    const result = await checkpointRewind(root, turn.start, turn.end, paths);
     offerUndo(
       root,
       result,

@@ -435,15 +435,13 @@ function turnFileMenu(turn: Turn, turns: Turn[], file: CommitFile): MenuEntry[] 
     blocked
       ? { kind: "label", label: blocked }
       : {
+          // Asks in a dialog that says whether the file changed after the
+          // turn, which takes a look at the disk first.
           kind: "item",
-          label: "Restore to the start of the turn",
+          label: "Restore to the start of the turn…",
           icon: Undo2,
           destructive: true,
           disabled: useTurns.getState().busy,
-          confirm:
-            file.status === "added"
-              ? "Move it to the Recycle Bin? You can undo this"
-              : "Put it back as it was? You can undo this",
           onSelect: () => void restoreTurnFile(turn.id, file),
         },
   ];
