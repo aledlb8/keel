@@ -11,7 +11,7 @@
 import { create } from "zustand";
 import { toast } from "sonner";
 
-import { closePaneWarning } from "../lib/closedPanes.ts";
+import { closeDeckWarning, closePaneWarning } from "../lib/closedPanes.ts";
 import { diffTabId, editorRefId, fileTabId } from "../lib/editorRefs.ts";
 import { shortcutKeys } from "../lib/keymap.ts";
 import { clearEditorReveals, revealInEditor } from "../lib/editorViews.ts";
@@ -331,8 +331,12 @@ interface WorkspaceState {
   closePaneSafely: (projectId: string, paneId: string) => Promise<void>;
   /** Drop a project after confirming unsaved files in it. */
   removeProjectSafely: (projectId: string) => Promise<void>;
-  /** Drop a deck after confirming unsaved files it uniquely holds. */
-  removeDeckSafely: (projectId: string, deckId: string) => Promise<void>;
+  /**
+   * Drop a deck after confirming unsaved files it uniquely holds — and, with
+   * `askAgents`, the agents still running on it, for a control that has no
+   * confirmation of its own (the menus ask with a second click).
+   */
+  removeDeckSafely: (projectId: string, deckId: string, askAgents?: boolean) => Promise<void>;
   setActiveEditor: (id: string) => void;
   setBuffer: (id: string, value: string) => void;
   saveActive: () => Promise<void>;
@@ -1872,11 +1876,22 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     keel.removeProject(projectId);
   },
 
-  removeDeckSafely: async (projectId, deckId) => {
+  removeDeckSafely: async (projectId, deckId, askAgents = false) => {
     const keel = useKeel.getState();
     const project = keel.projects.find((item) => item.id === projectId);
     const deck = project?.decks.find((item) => item.id === deckId);
     if (!project || !deck) return;
+    const warning = askAgents
+      ? closeDeckWarning(
+          deck.name,
+          Object.values(deck.panes),
+          keel.exited,
+          shortcutKeys("reopenClosed"),
+        )
+      : null;
+    if (warning && !(await ask(warning, { confirm: "Close deck", destructive: true }))) {
+      return;
+    }
     const state = get();
     const dirty =
       state.root === project.path

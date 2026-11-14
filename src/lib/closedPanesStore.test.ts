@@ -5,6 +5,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import type { Pane, PersistedState, Project } from "./types.ts";
 import { listPanes } from "./tree.ts";
 import { deckOfPane, useKeel } from "../state/store.ts";
+import { useWorkspace } from "../state/workspace.ts";
 
 const state = useKeel.getState;
 
@@ -148,6 +149,31 @@ describe("reopening a closed pane", () => {
     state().removeProject("web");
     assert.deepEqual(state().closed, []);
     assert.equal(state().reopenClosed(), null);
+  });
+
+  it("asks before a one-click close stops a deck's agents", async () => {
+    const asked: string[] = [];
+    let answer = false;
+    Object.assign(globalThis, {
+      window: {
+        confirm: (message: string) => {
+          asked.push(message);
+          return answer;
+        },
+      },
+    });
+    await useWorkspace.getState().removeDeckSafely("web", "two", true);
+    assert.equal(asked.length, 1);
+    assert.match(asked[0]!, /Closing Reviews stops 1 agent/);
+    assert.ok(state().projects[0]!.decks.some((deck) => deck.id === "two"));
+
+    answer = true;
+    await useWorkspace.getState().removeDeckSafely("web", "two", true);
+    assert.ok(!state().projects[0]!.decks.some((deck) => deck.id === "two"));
+
+    // The menus confirm with a second click of their own, so they do not ask.
+    await useWorkspace.getState().removeDeckSafely("web", "one");
+    assert.equal(asked.length, 2);
   });
 
   it("is saved with the layout and read back", async () => {

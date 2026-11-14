@@ -154,8 +154,9 @@ export function Overview({ project, agents, onClose }: OverviewProps) {
                 <button
                   type="button"
                   aria-label={`Close ${deck.name}`}
+                  // One click, so it asks before stopping agents.
                   onClick={() =>
-                    useWorkspace.getState().removeDeckSafely(project.id, deck.id)
+                    useWorkspace.getState().removeDeckSafely(project.id, deck.id, true)
                   }
                   data-danger="true"
                   className="k-icon-btn size-6 opacity-0 transition-opacity group-hover/deck:opacity-100 focus-visible:opacity-100"
