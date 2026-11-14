@@ -648,8 +648,21 @@ fn push_diff_line(hunk: &mut GitHunk, total: &mut usize, line: DiffLine) -> bool
     true
 }
 
+/// Whether git said this is a binary file's diff. Only a header line can say
+/// so: every line of a hunk starts with ` `, `+`, `-` or `\`. Searching the
+/// whole output used to take a text diff that merely *contains* those words —
+/// this file's own, for one — for binary, so it showed no lines and couldn't
+/// be staged.
+pub(crate) fn is_binary_diff(raw: &str) -> bool {
+    raw.lines().any(|line| {
+        let line = line.trim_end_matches('\r');
+        (line.starts_with("Binary files ") && line.ends_with(" differ"))
+            || line == "GIT binary patch"
+    })
+}
+
 pub(crate) fn parse_diff(raw: &str, path: &str) -> GitDiff {
-    if raw.contains("Binary files ") || raw.contains("GIT binary patch") {
+    if is_binary_diff(raw) {
         return GitDiff {
             path: path.to_string(),
             binary: true,
@@ -2210,6 +2223,22 @@ mod tests {
         assert_eq!(diff.hunks[0].lines.len(), 5);
         assert_eq!(diff.hunks[0].lines[1].kind, "del");
         assert_eq!(diff.hunks[0].lines[2].kind, "add");
+    }
+
+    #[test]
+    fn only_the_header_says_a_diff_is_binary() {
+        // A text diff of code that talks about binary diffs.
+        let text = "diff --git a/git.rs b/git.rs\n--- a/git.rs\n+++ b/git.rs\n@@ -1,2 +1,2 @@\n-    if raw.contains(\"Binary files \") {\n+    if is_binary_diff(raw) {\n // GIT binary patch\n";
+        let diff = parse_diff(text, "git.rs");
+        assert!(!diff.binary);
+        assert_eq!(diff.hunks.len(), 1);
+        assert_eq!(diff.hunks[0].lines.len(), 3);
+
+        let binary = "diff --git a/logo.png b/logo.png\nindex 1..2 100644\nBinary files a/logo.png and b/logo.png differ\n";
+        assert!(parse_diff(binary, "logo.png").binary);
+        let patch =
+            "diff --git a/x.bin b/x.bin\r\nindex 1..2 100644\r\nGIT binary patch\r\nliteral 3\r\n";
+        assert!(is_binary_diff(patch));
     }
 
     #[test]

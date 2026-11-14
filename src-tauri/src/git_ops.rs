@@ -13,9 +13,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::git::{
-    apply_git_env, default_remote, git, git_dirs, git_ok, hide_window, parse_diff, parse_numstat,
-    rel_arg, rels, repo_operation, unified_arg, user_err, valid_remote_name, wait_output_timeout,
-    GitDiff, LineStat, GIT_REMOTE_TIMEOUT, GIT_TIMEOUT,
+    apply_git_env, default_remote, git, git_dirs, git_ok, hide_window, is_binary_diff, parse_diff,
+    parse_numstat, rel_arg, rels, repo_operation, unified_arg, user_err, valid_remote_name,
+    wait_output_timeout, GitDiff, LineStat, GIT_REMOTE_TIMEOUT, GIT_TIMEOUT,
 };
 
 const MAX_COMMIT_FILES: usize = 1000;
@@ -1114,7 +1114,7 @@ fn git_apply_lines_blocking(
     }
     let raw = String::from_utf8(output.stdout)
         .map_err(|_| "Only part of a UTF-8 text file can be staged.".to_string())?;
-    if raw.contains("Binary files ") || raw.contains("GIT binary patch") {
+    if is_binary_diff(&raw) {
         return Err("A binary file can only be staged whole.".into());
     }
     let patch = build_partial_patch(
