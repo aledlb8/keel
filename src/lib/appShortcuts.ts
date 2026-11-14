@@ -40,6 +40,8 @@ export const WINDOW_MANAGEMENT_ACTIONS = new Set<string>([
   "prevPane",
   "goTo",
   "nextWaiting",
+  "goBack",
+  "goForward",
   "addTerminals",
   "fullscreen",
   "balance",

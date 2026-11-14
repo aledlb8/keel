@@ -46,6 +46,7 @@ import {
 import { listPanes } from "@/lib/tree";
 import { cn } from "@/lib/utils";
 import type { PaneStatus, Workspace } from "@/lib/types";
+import { goToProject } from "@/state/navigation";
 import { useKeel, type Attention } from "@/state/store";
 import { projectAttention } from "./ProjectList";
 
@@ -187,7 +188,7 @@ export function Rail({
                       style={tileDelay(index)}
                       className="k-rail-tile shrink-0"
                       onClick={() => {
-                        useKeel.getState().selectProject(project.id);
+                        goToProject(project.id);
                         onNavigate();
                       }}
                     >

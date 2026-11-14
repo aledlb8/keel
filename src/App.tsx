@@ -58,6 +58,7 @@ import { pickProjectFolder, statePath } from "@/lib/backend";
 import { startCloseGuard } from "@/lib/closeGuard";
 import { cycleEditorTab } from "@/lib/editorTabs";
 import { onHostLost } from "@/lib/invoke";
+import { lookingAt } from "@/lib/island";
 import {
   bindingFor,
   isEditableTarget,
@@ -79,7 +80,14 @@ import {
   reconcileWorkspaceWatches,
 } from "@/lib/workspaceWatch";
 import { startAssistant, useAssistant } from "@/state/assistant";
-import { reopenClosed, startRecencyTracking } from "@/state/navigation";
+import {
+  goBack,
+  goForward,
+  goToDeck,
+  jumpToNextWaiting,
+  reopenClosed,
+  startRecencyTracking,
+} from "@/state/navigation";
 import {
   deckOfPane,
   startAttentionTracking,
@@ -399,11 +407,20 @@ export default function App() {
           return;
         case "nextWaiting": {
           claim();
-          const paneId = state.jumpToNextWaiting();
+          const paneId = jumpToNextWaiting();
           if (paneId) {
             setOverview(false);
             focusTerminal(paneId);
           }
+          return;
+        }
+        case "goBack":
+        case "goForward": {
+          claim();
+          const paneId = matched.action === "goBack" ? goBack() : goForward();
+          const after = useKeel.getState();
+          setOverview(false);
+          focusTerminal(paneId ?? lookingAt(after.projects, after.activeProjectId));
           return;
         }
         case "toggleSidebar":
@@ -477,7 +494,7 @@ export default function App() {
         case "jumpDeck": {
           claim();
           const target = project.decks[matched.index];
-          if (target) state.selectDeck(project.id, target.id);
+          if (target) goToDeck(project.id, target.id);
           return;
         }
         case "balance":
@@ -594,7 +611,7 @@ export default function App() {
     openConfig: () => void statePath().then(revealItemInDir),
     selectDeck: (deckId) => {
       if (!project) return;
-      useKeel.getState().selectDeck(project.id, deckId);
+      goToDeck(project.id, deckId);
       setOverview(false);
     },
     splitRight: () =>
@@ -625,10 +642,22 @@ export default function App() {
     },
     openBoard: () => useKeel.getState().openBoard(),
     jumpToWaiting: () => {
-      const paneId = useKeel.getState().jumpToNextWaiting();
+      const paneId = jumpToNextWaiting();
       if (!paneId) return;
       setOverview(false);
       focusTerminal(paneId);
+    },
+    goBack: () => {
+      const paneId = goBack();
+      const state = useKeel.getState();
+      setOverview(false);
+      focusTerminal(paneId ?? lookingAt(state.projects, state.activeProjectId));
+    },
+    goForward: () => {
+      const paneId = goForward();
+      const state = useKeel.getState();
+      setOverview(false);
+      focusTerminal(paneId ?? lookingAt(state.projects, state.activeProjectId));
     },
   };
 
@@ -749,7 +778,7 @@ export default function App() {
         // overview covers the canvas, so anything that moves you has to lift it.
         onSelectDeck={(deckId) => {
           if (!project) return;
-          useKeel.getState().selectDeck(project.id, deckId);
+          goToDeck(project.id, deckId);
           setOverview(false);
         }}
         onAddDeck={() => {

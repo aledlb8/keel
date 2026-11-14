@@ -22,6 +22,7 @@ import { deckShortcutKeys } from "@/lib/keymap";
 import { listPanes } from "@/lib/tree";
 import { cn } from "@/lib/utils";
 import type { Agent, Project } from "@/lib/types";
+import { goToDeck } from "@/state/navigation";
 import { useKeel } from "@/state/store";
 import { useWorkspace } from "@/state/workspace";
 
@@ -76,7 +77,7 @@ export function Overview({ project, agents, onClose }: OverviewProps) {
           const active = deck.id === project.activeDeckId;
           const count = listPanes(deck.tree).length;
           const open = () => {
-            useKeel.getState().selectDeck(project.id, deck.id);
+            goToDeck(project.id, deck.id);
             onClose();
           };
           return (

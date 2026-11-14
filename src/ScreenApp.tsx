@@ -36,11 +36,13 @@ import { armPassKey, takePassKey } from "@/lib/passKey";
 import { waitingPanes } from "@/lib/island";
 import { bindingFor, isEditableTarget, matchesBinding, matchShortcut } from "@/lib/keymap";
 import { needsYouPhrase } from "@/lib/paneStatus";
+import { askMain } from "@/lib/mirror";
 import { screenLabel, screenOfDeck } from "@/lib/screens";
 import { startWindowFocusTracking } from "@/lib/windowFocus";
 import { onAddTerminalsRequest, onFocusPaneRequest } from "@/lib/windows";
 import { onWorkspaceChanged } from "@/lib/workspaceWatch";
 import { cycleEditorTab } from "@/lib/editorTabs";
+import { goBack, goForward } from "@/state/navigation";
 import { useKeel } from "@/state/store";
 import { useWorkspace } from "@/state/workspace";
 
@@ -225,7 +227,7 @@ function ScreenBar({ screenId }: { screenId: string }) {
             type="button"
             className="k-tag flex items-center gap-1.5"
             title="Go to the next agent waiting on you"
-            onClick={() => keel().jumpToPane(waiting[0]!.paneId)}
+            onClick={() => askMain("jumpTo", [waiting[0]!.paneId])}
           >
             <StatusDot status={waiting[0]!.status} />
             {waiting.length === 1
@@ -332,8 +334,17 @@ function useScreenShortcuts(label: string, screenId: string) {
           state.setLauncher(true);
           return;
         case "nextWaiting":
+          // In the main window, so the jump goes into the one history Back reads.
           claim();
-          state.jumpToNextWaiting();
+          askMain("jumpToNextWaiting", []);
+          return;
+        case "goBack":
+          claim();
+          goBack();
+          return;
+        case "goForward":
+          claim();
+          goForward();
           return;
         case "reopenClosed":
           // Runs in the main window, which brings the pane forward wherever it lands.

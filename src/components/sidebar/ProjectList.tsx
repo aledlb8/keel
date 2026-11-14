@@ -62,6 +62,7 @@ import {
   useKeel,
   type Attention,
 } from "@/state/store";
+import { goToDeck, goToPane, goToProject } from "@/state/navigation";
 import { useWorkspace } from "@/state/workspace";
 import { useSortable } from "./dnd";
 import {
@@ -282,7 +283,7 @@ function ProjectSection({
         title={project.path}
         sortable={sortable}
         onActivate={() => {
-          useKeel.getState().selectProject(project.id);
+          goToProject(project.id);
           onNavigate();
         }}
         onRename={() => startRename("project", project.id)}
@@ -426,9 +427,7 @@ function DeckGroup({
         className="k-row-sub"
         sortable={sortable}
         onActivate={() => {
-          const state = useKeel.getState();
-          state.selectProject(project.id);
-          state.selectDeck(project.id, deck.id);
+          goToDeck(project.id, deck.id);
           tree.onNavigate();
         }}
         onRename={() => startRename("deck", deck.id)}
@@ -565,9 +564,7 @@ function PaneRow({
       sortable={sortable}
       onActivate={() => {
         // Reaching a terminal brings its project and deck with it.
-        const state = useKeel.getState();
-        state.selectProject(project.id);
-        state.focusPane(project.id, pane.id);
+        goToPane(project.id, pane.id);
         onNavigate();
       }}
       onRename={() => startRename("pane", pane.id)}

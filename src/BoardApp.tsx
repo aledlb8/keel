@@ -19,6 +19,7 @@ import { isBrowserChromeKey } from "@/lib/appShortcuts";
 import { boardGroups } from "@/lib/board";
 import { sinceLabel } from "@/lib/island";
 import { needsYou, needsYouPhrase } from "@/lib/paneStatus";
+import { askMain } from "@/lib/mirror";
 import { agentAccent } from "@/lib/tokens";
 import { turnLabel } from "@/lib/turnClock";
 import { useForegroundNow } from "@/lib/useForegroundNow";
@@ -120,7 +121,8 @@ export default function BoardApp() {
                       <button
                         type="button"
                         title={`Go to ${row.title}`}
-                        onClick={() => keel().jumpToPane(row.paneId)}
+                        // Through the main window's history, so Back returns here.
+                        onClick={() => askMain("jumpTo", [row.paneId])}
                         className="flex w-full items-center gap-2.5 rounded-control px-2 py-1.5 text-left hover:bg-veil-2"
                       >
                         <StatusDot status={row.status} />

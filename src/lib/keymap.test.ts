@@ -13,6 +13,7 @@ import {
   readKeybindingOverrides,
   recordBinding,
   resolveBindings,
+  SHORTCUTS,
   setKeybindingOverrides,
   shortcutById,
   shortcutKeys,
@@ -175,8 +176,24 @@ describe("matchShortcut", () => {
   it("maps the unmodified function keys", () => {
     assert.deepEqual(matchShortcut(chord("F8")), { action: "nextWaiting" });
     assert.deepEqual(matchShortcut(chord("F11")), { action: "fullscreen" });
-    assert.equal(matchShortcut(chord("F8", { shiftKey: true })), null);
+    assert.equal(matchShortcut(chord("F8", { altKey: true })), null);
     assert.equal(matchShortcut(chord("F11", { ctrlKey: true })), null);
+  });
+
+  it("goes back with Shift+F8 and forward with Ctrl+Shift+F8, beside F8", () => {
+    assert.deepEqual(matchShortcut(chord("F8", { shiftKey: true })), { action: "goBack" });
+    assert.deepEqual(
+      matchShortcut(chord("F8", { ctrlKey: true, shiftKey: true })),
+      { action: "goForward" },
+    );
+    assert.equal(matchShortcut(chord("F8", { ctrlKey: true })), null);
+  });
+
+  it("reopens the closed pane with Ctrl+Shift+T, the browser's chord", () => {
+    assert.deepEqual(
+      matchShortcut(chord("KeyT", { ctrlKey: true, shiftKey: true })),
+      { action: "reopenClosed" },
+    );
   });
 
   it("opens the menu bar on F10, the Windows convention", () => {
@@ -371,6 +388,24 @@ describe("conflictsWith", () => {
       conflictsWith("overview", binding("ArrowUp", { ctrl: true, shift: true }), defaults),
       ["movePane"],
     );
+  });
+
+  it("finds no clash between any two defaults", () => {
+    for (const shortcut of SHORTCUTS) {
+      assert.deepEqual(
+        conflictsWith(shortcut.id, shortcut.defaults, defaults),
+        [],
+        `${shortcut.id} clashes`,
+      );
+    }
+  });
+
+  it("keeps defaults off AltGr: no Ctrl+Alt with a letter or a digit", () => {
+    for (const shortcut of SHORTCUTS) {
+      const { ctrl, alt, code } = shortcut.defaults;
+      const typed = /^(Key[A-Z]|Digit\d)$/.test(code) || shortcut.family === "digits";
+      assert.ok(!(ctrl && alt && typed), `${shortcut.id} types a character on AltGr layouts`);
+    }
   });
 
   it("ignores its own chord and unbound actions", () => {

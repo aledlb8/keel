@@ -36,6 +36,8 @@ export type ShortcutId =
   | "filterSidebar"
   | "findInFiles"
   | "nextWaiting"
+  | "goBack"
+  | "goForward"
   | "nextPane"
   | "prevPane"
   | "jumpDeck"
@@ -136,6 +138,23 @@ export const SHORTCUTS: Shortcut[] = [
     group: "Jump",
     family: "single",
     defaults: bind("F8"),
+  },
+  {
+    // Back pairs with F8: jump to whoever is waiting, then Shift+F8 to return.
+    // Function keys, because no shell or agent CLI needs them and none of
+    // them is an AltGr chord on any layout.
+    id: "goBack",
+    label: "Go back to where you were",
+    group: "Jump",
+    family: "single",
+    defaults: bind("F8", { shift: true }),
+  },
+  {
+    id: "goForward",
+    label: "Go forward again",
+    group: "Jump",
+    family: "single",
+    defaults: bind("F8", { ctrl: true, shift: true }),
   },
   {
     id: "nextPane",
@@ -541,6 +560,8 @@ export type ShortcutMatch =
   | { action: "filterSidebar" }
   | { action: "findInFiles" }
   | { action: "nextWaiting" }
+  | { action: "goBack" }
+  | { action: "goForward" }
   | { action: "nextPane" }
   | { action: "prevPane" }
   | { action: "jumpDeck"; index: number }

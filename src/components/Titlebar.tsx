@@ -69,6 +69,9 @@ export interface TitlebarActions {
   filterSidebar: () => void;
   findInFiles: () => void;
   jumpToWaiting: () => void;
+  /** Back and forward through the places you jumped between. */
+  goBack: () => void;
+  goForward: () => void;
   openBoard: () => void;
 }
 

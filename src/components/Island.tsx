@@ -82,7 +82,14 @@ import { useForegroundNow } from "@/lib/useForegroundNow";
 import { cn } from "@/lib/utils";
 import type { Agent } from "@/lib/types";
 import { orderedProjects, workspaceOf } from "@/lib/workspaces";
-import { recency, reopenClosed } from "@/state/navigation";
+import {
+  goToDeck,
+  goToProject,
+  goToWorkspace,
+  jumpTo,
+  recency,
+  reopenClosed,
+} from "@/state/navigation";
 import { useKeel } from "@/state/store";
 import { useWorkspace } from "@/state/workspace";
 
@@ -221,7 +228,7 @@ export function Island({ actions, view, onNavigate }: IslandProps) {
   // ---- Actions -------------------------------------------------------------
 
   function jump(paneId: string) {
-    const moved = useKeel.getState().jumpToPane(paneId);
+    const moved = jumpTo(paneId);
     setNews(null);
     setSwitcher(false);
     if (!moved) return;
@@ -866,9 +873,7 @@ function Switcher({
           </span>
         ),
         run: () => {
-          const state = useKeel.getState();
-          state.selectProject(project.id);
-          state.selectDeck(project.id, deck.id);
+          goToDeck(project.id, deck.id);
           onClose();
           onNavigate();
         },
@@ -905,7 +910,7 @@ function Switcher({
           </span>
         ),
         run: () => {
-          useKeel.getState().selectWorkspace(workspace.id);
+          goToWorkspace(workspace.id);
           onClose();
           onNavigate();
         },
@@ -939,7 +944,7 @@ function Switcher({
           </span>
         ),
         run: () => {
-          useKeel.getState().selectProject(project.id);
+          goToProject(project.id);
           onClose();
           onNavigate();
         },

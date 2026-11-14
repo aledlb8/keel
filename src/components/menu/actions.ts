@@ -38,6 +38,7 @@ import {
   Minimize2,
   Pencil,
   Plus,
+  Redo2,
   RotateCw,
   Search,
   Send,
@@ -81,6 +82,7 @@ import {
   type RenameTarget,
 } from "@/state/store";
 import { handOff, useHandoff } from "@/state/handoff";
+import { canGoBack, canGoForward } from "@/state/navigation";
 import { useWorkspace } from "@/state/workspace";
 
 const DEFAULT_PROFILE = "__default__";
@@ -259,6 +261,22 @@ export function goBarMenu(actions: TitlebarActions): MenuEntry[] {
       icon: BellDot,
       shortcut: shortcutKeys("nextWaiting"),
       onSelect: actions.jumpToWaiting,
+    },
+    {
+      kind: "item",
+      label: "Go back",
+      icon: Undo2,
+      shortcut: shortcutKeys("goBack"),
+      disabled: !canGoBack(),
+      onSelect: actions.goBack,
+    },
+    {
+      kind: "item",
+      label: "Go forward",
+      icon: Redo2,
+      shortcut: shortcutKeys("goForward"),
+      disabled: !canGoForward(),
+      onSelect: actions.goForward,
     },
     {
       kind: "item",
