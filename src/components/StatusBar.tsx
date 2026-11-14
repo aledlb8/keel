@@ -25,6 +25,7 @@
 import { ArrowUpRight, Grid2X2, Plus } from "lucide-react";
 
 import { assistantView } from "@/components/AssistantDialog";
+import { QuietChip } from "@/components/QuietChip";
 import { StatusDot } from "@/components/StatusDot";
 import { UsageMeter } from "@/components/UsageMeter";
 import { StatusLight, vpnView } from "@/components/VpnDialog";
@@ -98,6 +99,7 @@ export function StatusBar({
       ) : null}
 
       <div className="ml-auto flex min-w-0 items-center gap-1.5">
+        <QuietChip />
         <AssistantChip />
         <VpnChip />
         {/* Brings its own divider, so there is none when it has nothing to show. */}
