@@ -80,23 +80,23 @@ export function ProjectParked({
       ? ""
       : counts.fresh === 0
         ? counts.agents === 1
-          ? " The agent picks up its conversation when it wakes."
-          : " The agents pick up their conversations when it wakes."
+          ? " The agent picks up its conversation when you wake it."
+          : " The agents pick up their conversations when you wake it."
         : counts.fresh === 1
           ? " 1 agent wakes into a new conversation: its old one was never captured."
           : ` ${counts.fresh} agents wake into new conversations: theirs were never captured.`;
 
   if (compact) {
     return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center">
+      <div className="pointer-events-none absolute inset-x-3 bottom-3 z-30 flex justify-center">
         <div
           ref={card}
-          className="pointer-events-auto flex h-10 items-center gap-2.5 rounded-control border border-line-strong bg-popover pl-3 pr-1.5 text-body shadow-[var(--keel-lift)]"
+          className="pointer-events-auto flex h-10 min-w-0 max-w-full items-center gap-2.5 rounded-control border border-line-strong bg-popover pl-3 pr-1.5 text-body shadow-[var(--keel-lift)]"
         >
-          <Moon aria-hidden className="size-3.5 text-faint" />
-          <span className="text-foreground">{project.name} is parked</span>
-          <span className="text-faint">{parkedSummary(counts)}</span>
-          <Button ref={button} size="sm" onClick={() => wake(project.id)}>
+          <Moon aria-hidden className="size-3.5 shrink-0 text-faint" />
+          <span className="min-w-0 truncate text-foreground">{project.name} is parked</span>
+          <span className="min-w-0 truncate text-faint">{parkedSummary(counts)}</span>
+          <Button ref={button} size="sm" className="shrink-0" onClick={() => wake(project.id)}>
             Wake
           </Button>
         </div>
