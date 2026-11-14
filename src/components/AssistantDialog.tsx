@@ -461,12 +461,23 @@ function Transcript({ snapshot, agent }: { snapshot: AssistantSnapshot; agent: A
           {snapshot.queued > 0 ? <span className="shrink-0">· {snapshot.queued} waiting</span> : null}
         </div>
       ) : null}
+      {snapshot.unsent > 0 ? (
+        <p className="self-center py-1 text-center text-small text-[color:var(--keel-dead)]">
+          {snapshot.unsent === 1 ? "1 message hasn't" : `${snapshot.unsent} messages haven't`} reached
+          your phone yet. Keel sends {snapshot.unsent === 1 ? "it" : "them"} when Telegram answers.
+        </p>
+      ) : null}
     </div>
   );
 }
 
+/** The log outlives a restart, so older lines say which day too. */
 function time(at: number) {
-  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const date = new Date(at);
+  const clock = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return date.toDateString() === new Date().toDateString()
+    ? clock
+    : `${date.toLocaleDateString([], { month: "short", day: "numeric" })}, ${clock}`;
 }
 
 function Message({ entry }: { entry: AssistantLogEntry }) {
