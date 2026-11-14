@@ -254,6 +254,8 @@ export interface GitDiff {
   path: string;
   binary: boolean;
   hunks: GitHunk[];
+  /** Git answered with a merge conflict's combined diff, which has no hunks to show. */
+  conflict?: boolean;
 }
 
 export interface GitBranch {

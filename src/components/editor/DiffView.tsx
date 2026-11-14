@@ -21,6 +21,7 @@ import {
   ChevronUp,
   Columns2,
   FileDiff,
+  GitMerge,
   Minus,
   Plus,
   Rows3,
@@ -74,17 +75,24 @@ export function DiffView({ id }: { id: string }) {
   const tab = useWorkspace((state) => state.editors.find((item) => item.id === id));
   const git = useWorkspace((state) => state.git);
 
-  // Follow the file: a status change means the diff on screen may be stale.
-  const first = useRef(true);
+  // Follow the file. Coming back on screen, the cached diff may be stale —
+  // skipping this first read left a re-shown tab showing whatever it showed
+  // last, until something else changed — and after that, any status change
+  // may mean it is. A commit's diff never changes.
   useEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
     if (tab && !tab.rev) void workspace().refreshDiff(id);
   }, [git, id, tab]);
 
   if (!diff || !tab) return null;
+
+  const file = git?.files.find((item) => item.path === tab.rel);
+
+  // A conflicted file diffs in git's combined form, which has no hunks to
+  // show here, so it read as "No changes". Say what it is, and offer the ways
+  // to settle it the Changes panel has.
+  if (!tab.rev && (diff.conflict || file?.conflict)) {
+    return <ConflictNotice rel={tab.rel} />;
+  }
 
   if (diff.binary) {
     return (
@@ -105,17 +113,64 @@ export function DiffView({ id }: { id: string }) {
         detail={
           tab.staged
             ? "Nothing of this file is staged any more."
-            : "Nothing here differs any more."
+            : file?.staged
+              ? "All of this file's changes are staged."
+              : "Nothing here differs any more."
         }
         className="h-full justify-center"
       />
     );
   }
 
-  const file = git?.files.find((item) => item.path === tab.rel);
   // Lines can be moved only within a tracked text file git can patch.
   const editable = !tab.rev && Boolean(file) && !file?.untracked && !file?.conflict;
   return <DiffBody id={id} diff={diff} tab={tab} editable={editable} />;
+}
+
+/** A file git stopped on: what it is and the ways out that exist. */
+function ConflictNotice({ rel }: { rel: string }) {
+  const busy = useWorkspace((state) => state.busy);
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-2">
+      <DockNotice
+        icon={GitMerge}
+        title="This file has conflicts"
+        detail="Git can't show it as a diff until they're settled. Edit the conflict markers in the file, or take one side whole."
+      />
+      <div className="flex flex-wrap items-center justify-center gap-1.5">
+        <button type="button" className="k-tag" onClick={() => void workspace().openFile(rel)}>
+          Open file
+        </button>
+        <button
+          type="button"
+          className="k-tag"
+          disabled={busy}
+          title="Keep your side of every conflict in this file"
+          onClick={() => void workspace().resolve([rel], "ours")}
+        >
+          Take ours
+        </button>
+        <button
+          type="button"
+          className="k-tag"
+          disabled={busy}
+          title="Keep the incoming side of every conflict in this file"
+          onClick={() => void workspace().resolve([rel], "theirs")}
+        >
+          Take theirs
+        </button>
+        <button
+          type="button"
+          className="k-tag"
+          disabled={busy}
+          title="Stage the file as it is now"
+          onClick={() => void workspace().stage([rel])}
+        >
+          Mark resolved
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /**

@@ -108,6 +108,9 @@ pub struct GitDiff {
     pub path: String,
     pub binary: bool,
     pub hunks: Vec<GitHunk>,
+    /// Git answered with a merge conflict's combined diff (`diff --cc`,
+    /// `@@@` hunks), which has nothing here to show line by line.
+    pub conflict: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -667,8 +670,12 @@ pub(crate) fn parse_diff(raw: &str, path: &str) -> GitDiff {
             path: path.to_string(),
             binary: true,
             hunks: Vec::new(),
+            conflict: false,
         };
     }
+    let conflict = raw
+        .lines()
+        .any(|line| line.starts_with("diff --cc ") || line.starts_with("@@@ "));
     let mut hunks = Vec::new();
     let mut current: Option<GitHunk> = None;
     let mut old_no = 0u32;
@@ -761,6 +768,7 @@ pub(crate) fn parse_diff(raw: &str, path: &str) -> GitDiff {
         path: path.to_string(),
         binary: false,
         hunks,
+        conflict,
     }
 }
 
@@ -1259,6 +1267,7 @@ fn untracked_file_diff(rel: String, path: &Path) -> GitDiff {
             path: rel,
             binary: true,
             hunks: Vec::new(),
+            conflict: false,
         };
     }
     let bytes = std::fs::read(path).unwrap_or_default();
@@ -1267,6 +1276,7 @@ fn untracked_file_diff(rel: String, path: &Path) -> GitDiff {
             path: rel,
             binary: true,
             hunks: Vec::new(),
+            conflict: false,
         };
     }
     let text = String::from_utf8_lossy(&bytes);
@@ -1296,6 +1306,7 @@ fn untracked_file_diff(rel: String, path: &Path) -> GitDiff {
     GitDiff {
         path: rel,
         binary: false,
+        conflict: false,
         hunks: vec![GitHunk {
             header: format!("@@ -0,0 +1,{count} @@"),
             old_start: 0,
@@ -2645,6 +2656,51 @@ mod tests {
         assert!(git_status_blocking(root).unwrap().files.is_empty());
         let restored = std::fs::read_to_string(scratch.0.join(&paths[0])).unwrap();
         assert_eq!(restored.trim_end(), "one");
+    }
+
+    #[test]
+    fn a_conflicted_file_says_so_instead_of_no_changes() {
+        let scratch = Scratch::new("conflict-diff");
+        crate::roots::register(&scratch.0).expect("register");
+        let root = scratch.0.to_string_lossy().into_owned();
+        let run = |args: &[&str]| {
+            git(&scratch.0, args).expect("git");
+        };
+        let commit = |message: &str| {
+            run(&[
+                "-c",
+                "user.name=Keel",
+                "-c",
+                "user.email=keel@example.com",
+                "commit",
+                "--quiet",
+                "-am",
+                message,
+            ])
+        };
+        run(&["init", "--quiet", "-b", "main"]);
+        std::fs::write(scratch.0.join("a.txt"), "base\n").unwrap();
+        commit_all(&scratch.0);
+        run(&["checkout", "--quiet", "-b", "other"]);
+        std::fs::write(scratch.0.join("a.txt"), "theirs\n").unwrap();
+        commit("theirs");
+        run(&["checkout", "--quiet", "main"]);
+        std::fs::write(scratch.0.join("a.txt"), "ours\n").unwrap();
+        commit("ours");
+        run(&[
+            "-c",
+            "user.name=Keel",
+            "-c",
+            "user.email=keel@example.com",
+            "merge",
+            "--quiet",
+            "other",
+        ]);
+
+        let diff = git_diff_blocking(root, "a.txt".into(), false, None).unwrap();
+        assert!(diff.conflict, "{diff:?}");
+        assert!(diff.hunks.is_empty());
+        assert!(!parse_diff("--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+@@@ y\n", "a").conflict);
     }
 
     #[test]
