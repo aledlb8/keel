@@ -546,6 +546,86 @@ export function neighbourPane(
   return panes[(index + step + panes.length) % panes.length] ?? null;
 }
 
+/** Where a pane sits, as fractions of the deck: 0 is the top or left edge, 1 the other. */
+export interface PaneBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Every pane's place in the deck, worked out from the splits and their sizes. */
+export function paneBoxes(tree: LayoutNode | null): Map<string, PaneBox> {
+  const boxes = new Map<string, PaneBox>();
+  const place = (node: LayoutNode, box: PaneBox) => {
+    if (node.kind === "pane") {
+      boxes.set(node.id, box);
+      return;
+    }
+    const row = node.direction === "row";
+    const start = row ? box.left : box.top;
+    const span = row ? box.right - box.left : box.bottom - box.top;
+    const total = node.sizes.reduce((sum, size) => sum + size, 0) || 1;
+    let at = start;
+    node.children.forEach((child, index) => {
+      const last = index === node.children.length - 1;
+      const end = last ? start + span : at + ((node.sizes[index] ?? 0) / total) * span;
+      place(child, row ? { ...box, left: at, right: end } : { ...box, top: at, bottom: end });
+      at = end;
+    });
+  };
+  if (tree) place(tree, { left: 0, top: 0, right: 1, bottom: 1 });
+  return boxes;
+}
+
+/** Rounding slack: two edges this close are the same edge. */
+const EDGE = 1e-6;
+
+/**
+ * The pane next to `paneId` toward `direction`, by where panes sit on screen
+ * rather than their order in the tree — the Windows Terminal Alt+arrow move.
+ * Of the panes that lie that way and share some of this pane's span, the
+ * nearest; then the one sharing the most of it; then the one most nearly
+ * opposite its middle. Null at the edge of the deck.
+ */
+export function paneToward(
+  tree: LayoutNode | null,
+  paneId: string,
+  direction: MoveDirection,
+): string | null {
+  const boxes = paneBoxes(tree);
+  const from = boxes.get(paneId);
+  if (!from) return null;
+  const across = direction === "left" || direction === "right";
+  let best: { id: string; gap: number; shared: number; offset: number } | null = null;
+  for (const [id, box] of boxes) {
+    if (id === paneId) continue;
+    const gap =
+      direction === "left"
+        ? from.left - box.right
+        : direction === "right"
+          ? box.left - from.right
+          : direction === "up"
+            ? from.top - box.bottom
+            : box.top - from.bottom;
+    if (gap < -EDGE) continue;
+    const [a0, a1, b0, b1] = across
+      ? [from.top, from.bottom, box.top, box.bottom]
+      : [from.left, from.right, box.left, box.right];
+    const shared = Math.min(a1, b1) - Math.max(a0, b0);
+    if (shared <= EDGE) continue;
+    const offset = Math.abs((a0 + a1) / 2 - (b0 + b1) / 2);
+    const better =
+      !best ||
+      gap < best.gap - EDGE ||
+      (Math.abs(gap - best.gap) <= EDGE &&
+        (shared > best.shared + EDGE ||
+          (Math.abs(shared - best.shared) <= EDGE && offset < best.offset - EDGE)));
+    if (better) best = { id, gap, shared, offset };
+  }
+  return best?.id ?? null;
+}
+
 /**
  * Keep the tree's shape and hand its leaves out again in `order`: terminals
  * trade places, while the splits and their sizes stay exactly where they were.

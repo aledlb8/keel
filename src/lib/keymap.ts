@@ -24,9 +24,9 @@
  * Resetting a shortcut drops its override, so a default improved in a later
  * release still reaches every shortcut you never touched.
  *
- * Two actions are families rather than single chords: jump to deck 1…9 and move
- * the pane with the arrows. For those you choose the modifiers; the keys stay
- * the numbers and the arrows.
+ * Some actions are families rather than single chords: jump to deck 1…9, move
+ * the pane or the focus with the arrows. For those you choose the modifiers;
+ * the keys stay the numbers and the arrows.
  */
 
 import type { MoveDirection } from "./tree";
@@ -40,6 +40,7 @@ export type ShortcutId =
   | "goForward"
   | "nextPane"
   | "prevPane"
+  | "focusDirection"
   | "jumpDeck"
   | "addTerminals"
   | "closePane"
@@ -169,6 +170,15 @@ export const SHORTCUTS: Shortcut[] = [
     group: "Jump",
     family: "single",
     defaults: bind("Tab", { ctrl: true, shift: true }),
+  },
+  {
+    // Windows Terminal's own chord for the same move, so it is already in
+    // the fingers of anyone who splits panes there.
+    id: "focusDirection",
+    label: "Focus the pane to the left, right, above or below",
+    group: "Jump",
+    family: "arrows",
+    defaults: bind("ArrowLeft", { alt: true }),
   },
   {
     id: "jumpDeck",
@@ -564,6 +574,7 @@ export type ShortcutMatch =
   | { action: "goForward" }
   | { action: "nextPane" }
   | { action: "prevPane" }
+  | { action: "focusDirection"; direction: MoveDirection }
   | { action: "jumpDeck"; index: number }
   | { action: "addTerminals" }
   | { action: "closePane" }

@@ -38,6 +38,7 @@ export const WINDOW_MANAGEMENT_ACTIONS = new Set<string>([
   "jumpDeck",
   "nextPane",
   "prevPane",
+  "focusDirection",
   "goTo",
   "nextWaiting",
   "goBack",

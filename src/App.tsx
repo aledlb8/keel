@@ -513,6 +513,10 @@ export default function App() {
           claim();
           state.cyclePane(project.id, -1);
           return;
+        case "focusDirection":
+          claim();
+          state.focusPaneToward(project.id, matched.direction);
+          return;
         default:
           break;
       }

@@ -17,6 +17,8 @@ import {
   gridRows,
   listPanes,
   movePane,
+  paneBoxes,
+  paneToward,
   relabelPanes,
   splitPane,
   swapPanes,
@@ -269,6 +271,79 @@ describe("closePane", () => {
 
   it("returns null once the last pane goes", () => {
     assert.equal(closePane({ kind: "pane", id: "a" }, "a"), null);
+  });
+});
+
+describe("paneToward", () => {
+  // a | b
+  // -----
+  //   c
+  const tee: LayoutNode = {
+    kind: "split",
+    id: "outer",
+    direction: "column",
+    sizes: [0.5, 0.5],
+    children: [
+      { kind: "split", id: "top", direction: "row", sizes: [0.5, 0.5], children: [
+        { kind: "pane", id: "a" },
+        { kind: "pane", id: "b" },
+      ] },
+      { kind: "pane", id: "c" },
+    ],
+  };
+
+  it("moves to the pane that way on screen", () => {
+    assert.equal(paneToward(tee, "a", "right"), "b");
+    assert.equal(paneToward(tee, "b", "left"), "a");
+    assert.equal(paneToward(tee, "a", "down"), "c");
+    assert.equal(paneToward(tee, "b", "down"), "c");
+  });
+
+  it("stops at the edge instead of wrapping", () => {
+    assert.equal(paneToward(tee, "a", "left"), null);
+    assert.equal(paneToward(tee, "a", "up"), null);
+    assert.equal(paneToward(tee, "c", "down"), null);
+  });
+
+  it("goes up from a wide pane to the one sharing most of it", () => {
+    // Top row split 0.3 / 0.7: from c, b covers more of what is above.
+    const lopsided: LayoutNode = {
+      ...tee,
+      children: [
+        { ...(tee.children[0] as Extract<LayoutNode, { kind: "split" }>), sizes: [0.3, 0.7] },
+        { kind: "pane", id: "c" },
+      ],
+    } as LayoutNode;
+    assert.equal(paneToward(lopsided, "c", "up"), "b");
+  });
+
+  it("follows geometry across nested splits, not reading order", () => {
+    // a | b       a sits beside b and d alike, so going right takes the first
+    //   | d       of them; from d, left reaches a across the nesting.
+    const nested: LayoutNode = {
+      kind: "split",
+      id: "row",
+      direction: "row",
+      sizes: [0.5, 0.5],
+      children: [
+        { kind: "pane", id: "a" },
+        { kind: "split", id: "col", direction: "column", sizes: [0.5, 0.5], children: [
+          { kind: "pane", id: "b" },
+          { kind: "pane", id: "d" },
+        ] },
+      ],
+    };
+    assert.equal(paneToward(nested, "d", "left"), "a");
+    assert.equal(paneToward(nested, "b", "down"), "d");
+    assert.equal(paneToward(nested, "a", "right"), "b");
+    assert.equal(paneToward(gridOf(["x"]), "x", "right"), null);
+    assert.equal(paneToward(nested, "missing", "right"), null);
+  });
+
+  it("measures panes from their split sizes", () => {
+    const boxes = paneBoxes(gridOf(["a", "b"]));
+    assert.deepEqual(boxes.get("a"), { left: 0, top: 0, right: 0.5, bottom: 1 });
+    assert.deepEqual(boxes.get("b"), { left: 0.5, top: 0, right: 1, bottom: 1 });
   });
 });
 

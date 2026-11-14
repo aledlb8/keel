@@ -158,6 +158,18 @@ describe("matchShortcut", () => {
     );
   });
 
+  it("maps Alt+arrows to moving focus, as Windows Terminal does", () => {
+    assert.deepEqual(matchShortcut(chord("ArrowUp", { altKey: true })), {
+      action: "focusDirection",
+      direction: "up",
+    });
+    assert.deepEqual(matchShortcut(chord("ArrowRight", { altKey: true })), {
+      action: "focusDirection",
+      direction: "right",
+    });
+    assert.equal(shortcutKeys("focusDirection"), "Alt+←/→/↑/↓");
+  });
+
   it("maps Ctrl+Alt+arrows to windows, and with Shift to sending the deck", () => {
     assert.deepEqual(
       matchShortcut(chord("ArrowRight", { ctrlKey: true, altKey: true })),

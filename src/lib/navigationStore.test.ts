@@ -83,6 +83,25 @@ beforeEach(() => {
   forgetHistory();
 });
 
+describe("focusing the pane that way", () => {
+  it("moves focus by where panes sit", () => {
+    state().focusPaneToward("web", "right");
+    assert.deepEqual(where(), ["web", "w1", "b"]);
+    state().focusPaneToward("web", "right");
+    assert.deepEqual(where(), ["web", "w1", "b"]);
+    state().focusPaneToward("web", "left");
+    assert.deepEqual(where(), ["web", "w1", "a"]);
+  });
+
+  it("takes fullscreen along while a pane fills the deck", () => {
+    state().toggleZoom("web", "a");
+    state().focusPaneToward("web", "right");
+    const deck = activeDeck(state().projects[0]);
+    assert.equal(deck?.focused, "b");
+    assert.equal(deck?.zoomed, "b");
+  });
+});
+
 describe("going back and forward", () => {
   it("returns to where each deliberate jump started", () => {
     goToDeck("web", "w2");

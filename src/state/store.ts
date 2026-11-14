@@ -70,6 +70,7 @@ import {
   movePane as moveInTree,
   neighbourPane,
   paneLeaf,
+  paneToward,
   relabelPanes,
   resizeSplit,
   splitPane,
@@ -470,6 +471,11 @@ export interface KeelState {
   focusPane: (projectId: string, paneId: string) => void;
   /** On `deckId`, or the deck the main window shows for the project. */
   cyclePane: (projectId: string, step: 1 | -1, deckId?: string) => void;
+  /**
+   * Focus the pane that way on screen, on `deckId` or the deck the main window
+   * shows. While a pane is fullscreen, the fullscreen moves with it.
+   */
+  focusPaneToward: (projectId: string, direction: MoveDirection, deckId?: string) => void;
   movePane: (
     projectId: string,
     paneId: string,
@@ -2872,6 +2878,21 @@ export const useKeel = create<KeelState>((set, get) => {
       // Ctrl+W closed the one you could not.
       if (deck.zoomed) {
         updateDeck(projectId, deck.id, (current) => ({ ...current, zoomed: next }));
+      }
+      get().focusPane(projectId, next);
+    },
+
+    focusPaneToward(projectId, direction, deckId) {
+      const project = get().projects.find((item) => item.id === projectId);
+      const deck = targetDeck(project, deckId);
+      if (!project || !deck?.focused) return;
+      const next = paneToward(deck.tree, deck.focused, direction);
+      if (!next) return;
+      if (deck.zoomed) {
+        // One pane fills the deck: the pane that way fills it instead.
+        acknowledge(next);
+        updateDeck(projectId, deck.id, (current) => ({ ...current, focused: next, zoomed: next }));
+        return;
       }
       get().focusPane(projectId, next);
     },

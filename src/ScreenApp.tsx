@@ -360,6 +360,10 @@ function useScreenShortcuts(label: string, screenId: string) {
           claim();
           state.balanceLayout(project.id, deck.id);
           return;
+        case "focusDirection":
+          claim();
+          state.focusPaneToward(project.id, matched.direction, deck.id);
+          return;
         case "jumpDeck": {
           claim();
           const target = project.decks[matched.index];
