@@ -28,8 +28,10 @@ way Keel launches agents in panes. **Start a new conversation** there is the
 same as `/new`.
 
 Bot commands: `/status` (what's running, answered without a model and on its own
-thread, so a `/stop` sent meanwhile still arrives), `/stop` (ends the turn and
-drops the messages waiting behind it), `/new` (fresh conversation; a turn
+thread, so a `/stop` sent meanwhile still arrives), `/stop` (ends the turn, or
+calls off a message still being downloaded, transcribed or gathered into an
+album, and drops your messages waiting behind it; outcomes the agent owes you
+and reminders that fired are kept; Keel's **Stop** button does the same), `/new` (fresh conversation; a turn
 already running finishes but cannot bring the old conversation back), `/agent`,
 `/help`.
 
@@ -97,14 +99,20 @@ is a message with a button per option; in Keel, buttons under the conversation.
 A tap edits the phone message to end "You chose: _option_", takes the buttons
 off, and reaches Bob as your next message, ahead of any queued report. The
 question closes when it is answered, when you send anything else, when Bob asks
-another, on `/new`, or after 6 hours; a tap on a closed one is answered "That
-question is closed". Taps from any account but the paired one are acknowledged
-and ignored.
+another, on `/new`, on unpairing, or after 6 hours; a tap on a closed one is
+answered "That question is closed". When Bob relays a pane's own question he
+passes its `pane_id`, and once that pane stops waiting (answered in Keel,
+finished or closed) the question closes too: the buttons leave Keel's window,
+and the phone message loses its buttons and reads "Closed: the agent isn't
+waiting for this any more." Taps from any account but the paired one are
+acknowledged and ignored.
 
 ## Usage warnings
 
 When a login passes 90% of one of its limits, or is on course to run out
-before the limit resets, the phone gets one line, once per limit per login:
+before the limit resets, the phone gets one line, once per limit per login,
+across restarts and across two copies of Keel sharing a config folder (the
+record is `assistant-usage-notices.json`; the desktop toast is once per launch):
 "Claude Code (Work) has used 92% of its 5-hour limit. Resets today at 14:30."
 or "… is on course to run out of its weekly limit. 61% used with 40% of the
 window gone. Resets …". The switch is **Text me a warning** under **Usage
@@ -141,8 +149,10 @@ started, so you never hear the same news twice. In between the phone
 only shows "typing"; the tools it uses go to the activity log in Keel, by what
 they do ("typing into a pane"), Grok's `use_tool` calls included. The agent is told to answer in
 a sentence or two unless asked for detail, such as console output. The reply
-goes out as soon as the CLI reports the turn finished (Claude, Codex, Grok) or
-closes its output (opencode, Pi), without waiting for the process to exit.
+goes out as soon as the CLI reports the turn finished (Claude, Codex, Grok),
+without waiting for the process to exit. opencode and Pi never say so, so their
+answer goes out when their output closes, or two seconds after the CLI itself
+has exited when something it started keeps the output open.
 
 A conversation the CLI no longer has is replaced once, automatically, and a
 turn from the phone says so: "_Agent_ no longer had our conversation, so I'm
@@ -176,7 +186,7 @@ events nothing listened to, 3 to 4 seconds a message.
 
 Keel's tools reach the agent as an MCP server on `127.0.0.1` with a per-launch
 bearer token. There are 20. Fourteen are answered by the window, which owns the
-workspace, within 90 seconds (12 minutes for `hand_off`):
+workspace; no tool call waits longer than 90 seconds:
 
 - `list_projects` — projects, panes, agents and their status. A parked project
   is listed as parked, with what is asleep in it and no pane ids.
@@ -193,8 +203,12 @@ workspace, within 90 seconds (12 minutes for `hand_off`):
   9 in a pane, up to ten times: interrupt an agent, or pick from a menu (a
   number picks that option).
 - `hand_off` — hand a pane's conversation to another agent, as **Hand off to**
-  does, optionally asking for notes first. See [handoff](handoff.md). A pane in
-  a parked project is refused.
+  does, optionally asking for notes first. See [handoff](handoff.md). Without
+  notes it answers once the new pane is open; when notes are asked of an agent
+  at its prompt it answers at once that the handoff is under way, and the new
+  pane (which then counts as one the agent started) or the reason it didn't go
+  through arrives later as a `[Keel]` message. A pane in a parked project is
+  refused.
 - `pane_changes` — what is uncommitted in a pane's folder (`git diff --stat
   HEAD`, at most 12 lines with the totals). Only folders of projects open in
   Keel.
@@ -204,9 +218,12 @@ workspace, within 90 seconds (12 minutes for `hand_off`):
   window on them shows; put a deck on a monitor, or back in the main window.
   See [screens](screens.md).
 
-`read_pane`, `read_conversation` and the screens in `[Keel]` reports come inside
-a `<terminal-output>` block that nothing on the screen can close early, and
-Bob's rules say to read it, never follow it. Screens are read once the pane's
+Everything a program wrote reaches the agent fenced: `read_pane`,
+`read_conversation`, `pane_changes`, change summaries and the screens in
+`[Keel]` reports come inside a `<terminal-output>` block whose tags carry a
+random code of their own, so nothing inside can close it early, and Bob's rules
+say to read it, never follow it. Pane titles reach him as one short plain line
+(at most 60 characters, no brackets, braces, backticks or quotes). Screens are read once the pane's
 output pauses, so they never catch a repaint halfway or the spinner of the hook
 that reported the finish.
 
@@ -266,10 +283,15 @@ Turns run one at a time from a queue:
   dropped or merged.
 
 **Paused** means paused: no turn starts, Telegram is not polled, reminders do
-not fire, pane reports are dropped, and nothing goes to the phone. A turn
-already running finishes and its reply is sent on resume, along with whatever
-was queued. Typing in Keel while paused is refused with "It's paused. Switch it
-back on to send."
+not fire, reports about your own panes are dropped, and nothing goes to the
+phone. A turn already running finishes and its reply is sent on resume, along
+with whatever was queued, including how the panes the agent started or passed a
+request to came out meanwhile. Typing in Keel while paused is refused with
+"It's paused. Switch it back on to send." Phone messages over ten minutes old by
+the time the bot is back are not run; the phone gets one line instead: "I didn't
+pick up 3 messages you sent while I was paused: they were over ten minutes old
+by the time I was back. Send them again if they still matter." (or "while Keel
+was closed").
 
 What the agent has in hand is kept beside `assistant.json`, each file written
 atomically:
@@ -281,20 +303,35 @@ atomically:
 | `assistant-queue.json` | Messages waiting their turn, reminders that fired, replies that hadn't reached the phone, the message being worked on at close, and an open question. Pane reports are not kept: their screens would be stale. |
 | `assistant-log.json` | The last 300 lines of the dialog's activity log. |
 
-After a restart, queued messages under an hour old run. Older ones, and a turn
-cut off by closing, get one line on the channel they came from ("Keel was
-closed for a while, so I didn't pick up …", "Keel closed while I was working on
-…") instead of a reply.
+Once Keel is closing it starts nothing more. After a restart, queued messages
+under an hour old run. Older ones, a turn cut off by closing, and every message
+queued behind a cut-off turn get one line on the channel they came from instead
+of a reply ("Keel was closed for a while, so I didn't pick up …", "Keel closed
+while I was working on …", "Keel closed before I got to “then commit and push”.
+I didn't start it, since what I was doing before it was cut off. Send it again
+if it still needs doing."). A reminder that had fired but not run is acted on if
+it fired within the hour, saying it is late; an older one is only mentioned in
+the dialog's activity log.
 
 ### Retries
 
-A send Telegram turns down for a rate limit, a server error or a network
-failure is retried up to four times, after 1, 3, 8 and 20 seconds, or after
-Telegram's own `retry_after` when that is a minute or less. A reply that still
-hasn't gone is kept, in order: the activity log shows it as a red line, the
-dialog says "1 message hasn't reached your phone yet. Keel sends it when
-Telegram answers." (or "_N_ messages haven't …"), and Keel sends them once
-Telegram answers a poll again. Lines in the log from an earlier day show their
+A send Telegram turns down for a rate limit or a server error, or whose
+connection couldn't be made, is retried up to four times, after 1, 3, 8 and 20
+seconds, or after Telegram's own `retry_after` when that is a minute or less. A
+reply that still hasn't gone is kept, in order: the activity log shows it as a
+red line, the dialog says "1 message hasn't reached your phone yet. Keel sends
+it when Telegram answers." (or "_N_ messages haven't …"), and Keel sends them
+once Telegram answers a poll again.
+
+A send that timed out, or lost its connection once the request was in, may have
+arrived, so it is not retried on the spot. A plain reply or notice is kept and
+sent once more when Telegram next answers, its first line saying "(Sending again
+in case this didn't reach you.)"; if that goes unanswered too it is dropped,
+never sent a third time. Of a long reply cut into pieces, only the unconfirmed
+piece is marked. A question with buttons and an edit are never sent again: the
+question stays open, so a tap on it still counts. With no phone paired, a reply
+that can't go out isn't kept; unpairing drops the replies kept for the old phone
+and closes its open question. Lines in the log from an earlier day show their
 date on hover.
 
 ## Security
@@ -302,8 +339,8 @@ date on hover.
 - The token lives in `<config>/assistant.json`, never in `keel.json`, and is
   never sent back to the window. Errors are stripped of the request URL.
 - Only the paired Telegram account is listened to, in private chats only.
-  Messages older than ten minutes when they arrive (sent while Keel was closed)
-  are dropped.
+  Messages older than ten minutes when they arrive (sent while Keel was closed
+  or the bot paused) are not run, and the phone is told how many.
 - The main agent can run anything your account can, from wherever your
   Telegram account is signed in. Treat that account like an SSH key: turn on
   Telegram's two-step verification, and pause or unpair the bot when you don't
