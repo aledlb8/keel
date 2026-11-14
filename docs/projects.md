@@ -29,13 +29,23 @@ decks, since when, and **Wake** (Enter). Its editor panes run nothing, so they
 stay on the canvas with a slim parked bar under them, and the files and git
 panel keep working. Selecting it, going back or forward to it, `Alt+1…9`, and
 reopening a closed pane into it ("It starts when you wake the project.") leave
-it asleep.
+it asleep. The keys, the menu bar and `Ctrl+P` act on the editor the parked view
+draws as focused, never on a hidden terminal, so splitting there opens another
+editor and wakes nothing; `Alt+←/→/↑/↓` and `Ctrl+Tab` move only between the
+editors, and **Even out every split** evens the editors while leaving the
+terminals' sizes as they come back on waking. With no editors on the deck they
+do nothing.
 
 A parked project's panes are left out of everything that acts on running
 terminals: status marks and alerts, `F8`, the agent board, the switcher's
-terminal lists, the restore count, hand-off, pop-out and windows of their own
-(parking brings its screens home). The main agent sees it as parked and can't
-type into it or open a pane there.
+terminal lists, peek, the away history, the activity trail, **Send to several
+panes…**, the **Send to agent** picker, **Send when it finishes…**, the restore
+count, hand-off, pop-out and windows of their own (parking brings its screens
+home, and a parked deck never goes on one). A hand-off that was waiting for notes
+when its project was parked stops before opening anything: "web was parked, so
+the handoff stopped before opening anything. Wake it and hand off again." The
+main agent sees the project as parked and can't type into it or open a pane
+there.
 
 At launch, a project not opened for 14 days starts parked, and one toast names
 what was left asleep ("Left _name_ asleep … Select it and press Enter to wake
