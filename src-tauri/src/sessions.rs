@@ -464,9 +464,8 @@ fn codex_meta(path: &Path) -> Option<CodexSession> {
     }
     let id = text("id").or_else(|| text("session_id"))?;
     let ms = |text: &str| {
-        let at =
-            time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
-                .ok()?;
+        let at = time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+            .ok()?;
         u64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()
     };
     let started_ms = ms(text("timestamp")?)?;
@@ -700,7 +699,10 @@ mod tests {
             session("after-new", r"C:\code\app\", MINE + 40_000, enter + 400),
             session("elsewhere", r"C:\code\other", MINE + 40_000, enter + 500),
         ];
-        assert_eq!(pick(&sessions, enter, &[], &[], None, &[]), bind("after-new"));
+        assert_eq!(
+            pick(&sessions, enter, &[], &[], None, &[]),
+            bind("after-new")
+        );
         assert_eq!(
             pick(&sessions, enter, &[], &["after-new"], None, &[]),
             None,
@@ -711,7 +713,17 @@ mod tests {
         // An Enter before the first line, by more than Codex takes to write it.
         assert_eq!(pick(&sessions, enter - 30_000, &[], &[], None, &[]), None);
         // Its own conversation, once linked, is not news.
-        assert_eq!(pick(&sessions, enter, &[], &[], Some("after-new"), &["after-new"]), None);
+        assert_eq!(
+            pick(
+                &sessions,
+                enter,
+                &[],
+                &[],
+                Some("after-new"),
+                &["after-new"]
+            ),
+            None
+        );
         if cfg!(windows) {
             assert!(super::same_folder(r"c:\CODE\App", r"C:\code\app"));
             assert!(super::same_folder(r"\\?\C:\code\app", r"C:\code\app"));
@@ -727,11 +739,17 @@ mod tests {
         let sessions = [session("S3", APP, t3 - 20_000, t3 + 300)];
         let p1 = rival(MINE - 10_000, &[MINE + 120_000]);
         // P2 asks: P1 had no Enter near then, so S3 is P2's.
-        assert_eq!(pick(&sessions, t3, &[p1.clone()], &[], Some("S2"), &[]), bind("S3"));
+        assert_eq!(
+            pick(&sessions, t3, &[p1.clone()], &[], Some("S2"), &[]),
+            bind("S3")
+        );
         // P2 is then closed without S3 bound. P1's next Enter, minutes later,
         // must not take S3 — nor must a lone pane's, after a Codex started
         // outside Keel began it.
-        assert_eq!(pick(&sessions, t3 + 120_000, &[], &[], Some("S1"), &[]), None);
+        assert_eq!(
+            pick(&sessions, t3 + 120_000, &[], &[], Some("S1"), &[]),
+            None
+        );
         assert_eq!(pick(&sessions, t3 + 120_000, &[], &[], None, &[]), None);
     }
 
@@ -742,7 +760,10 @@ mod tests {
         // Another pane here had Enter pressed at the same moment.
         let busy = rival(MINE - 10_000, &[enter - 200]);
         // This pane went on in its own conversation: the new one is not its.
-        assert_eq!(pick(&sessions, enter, &[busy.clone()], &[], Some("S1"), &["S1"]), None);
+        assert_eq!(
+            pick(&sessions, enter, &[busy.clone()], &[], Some("S1"), &["S1"]),
+            None
+        );
         // Its own conversation was not written to: it left it, for S3 or
         // another, and resuming S1 next time would be wrong.
         assert_eq!(
@@ -753,9 +774,15 @@ mod tests {
         assert_eq!(pick(&sessions, enter, &[busy], &[], None, &[]), None);
         // A rival that started after the line was written could not have.
         let late = rival(enter + 5_000, &[enter + 6_000]);
-        assert_eq!(pick(&sessions, enter, &[late], &[], Some("S1"), &[]), bind("S3"));
+        assert_eq!(
+            pick(&sessions, enter, &[late], &[], Some("S1"), &[]),
+            bind("S3")
+        );
         // Two begun at once, with no pane to blame: the same doubt.
-        let two = [sessions[0].clone(), session("S4", APP, enter - 5_000, enter + 900)];
+        let two = [
+            sessions[0].clone(),
+            session("S4", APP, enter - 5_000, enter + 900),
+        ];
         assert_eq!(pick(&two, enter, &[], &[], None, &[]), None);
         assert_eq!(
             pick(&two, enter, &[], &[], Some("S1"), &[]),
@@ -833,7 +860,10 @@ mod tests {
         };
         assert_eq!(super::codex_sessions(&root, since_ms, since_ms), vec![a1]);
         // Written before the Enter that asks: not a candidate.
-        assert_eq!(super::codex_sessions(&root, since_ms, since_ms + 95_000), vec![]);
+        assert_eq!(
+            super::codex_sessions(&root, since_ms, since_ms + 95_000),
+            vec![]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

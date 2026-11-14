@@ -405,8 +405,14 @@ mod default_home_tests {
         assert_eq!(pick("codex"), Some(PathBuf::from("/elsewhere/codex")));
         assert_eq!(pick("grok"), Some(PathBuf::from("/elsewhere/grok")));
         // Set but empty means unset, as the CLIs read it.
-        assert_eq!(pick("claude"), Some(PathBuf::from("/home/me").join(".claude")));
-        assert_eq!(pick("gemini"), Some(PathBuf::from("/home/me").join(".gemini")));
+        assert_eq!(
+            pick("claude"),
+            Some(PathBuf::from("/home/me").join(".claude"))
+        );
+        assert_eq!(
+            pick("gemini"),
+            Some(PathBuf::from("/home/me").join(".gemini"))
+        );
         let unset = |_: &str| None;
         assert_eq!(
             super::resolve_default_home("codex", unset, home.clone()),
