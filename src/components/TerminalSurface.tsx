@@ -27,6 +27,7 @@ import {
   type PacedPainting,
   type RowRefresher,
 } from "@/lib/paintPace";
+import { onReducedMotionChange, prefersReducedMotion } from "@/lib/motion";
 import { createPromptDraft, type TitleSource } from "@/lib/paneTitle";
 import {
   attachPty,
@@ -633,7 +634,8 @@ export const TerminalSurface = memo(function TerminalSurface({
       // glyphs, and any extra leading shows up as a gap through every one of them.
       lineHeight: 1,
       letterSpacing: 0,
-      cursorBlink: true,
+      // A blinking cursor is motion; with motion reduced it holds still.
+      cursorBlink: !prefersReducedMotion(),
       cursorStyle: "bar",
       cursorWidth: 2,
       cursorInactiveStyle: "outline",
@@ -901,6 +903,9 @@ export const TerminalSurface = memo(function TerminalSurface({
       attributes: true,
       attributeFilter: ["class", "style", "data-theme"],
     });
+    const stopMotionWatch = onReducedMotionChange((reduce) => {
+      term.options.cursorBlink = !reduce;
+    });
 
     return () => {
       disposed = true;
@@ -918,6 +923,7 @@ export const TerminalSurface = memo(function TerminalSurface({
       clearPreviewScale();
       layout.disconnect();
       palette.disconnect();
+      stopMotionWatch();
       pane.removeEventListener("pointerenter", pointIn);
       pane.removeEventListener("pointerleave", pointOut);
       pane.removeEventListener("focusin", syncUse);

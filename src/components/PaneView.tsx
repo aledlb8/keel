@@ -28,6 +28,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { canHandOff } from "@/lib/handoff";
+import { prefersReducedMotion } from "@/lib/motion";
 import type { TitleSource } from "@/lib/paneTitle";
 import { agentAccent } from "@/lib/tokens";
 import type { Agent, AgentAccount, Pane, PaneActivity } from "@/lib/types";
@@ -107,10 +108,6 @@ function glide(node: HTMLElement, from: PaneRect, to: PaneRect) {
   );
 }
 
-function reducedMotion(): boolean {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
 export const PaneView = memo(function PaneView({
   projectId,
   pane,
@@ -170,7 +167,7 @@ export const PaneView = memo(function PaneView({
     if (!rect) return;
     placed.current = { rect, hidden };
     if (!node || hidden || rect.width === 0 || rect.height === 0) return;
-    if (motion.current < performance.now() || reducedMotion()) return;
+    if (motion.current < performance.now() || prefersReducedMotion()) return;
 
     if (!previous) {
       // A new pane: it grows out of the space its neighbours just made.

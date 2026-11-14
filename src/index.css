@@ -2767,12 +2767,26 @@
     }
 }
 
+/*
+ * Reduced motion means still. Shortening every animation to a hundredth of a
+ * millisecond, as this used to, left the looping ones — a spinner, a ping,
+ * a blinking caret — cycling on every frame, which is more motion, not less.
+ * Now everything plays once, at once, with no wait first, and rests on the
+ * pose it has when nothing is playing: a spinner stands as its arc, a ping as
+ * the dot under it, a caret lit, a pulse at full strength. Each still says
+ * what its movement said — the colour and the words beside it carry
+ * "working". Movement started from script follows the same setting
+ * (`lib/motion.ts`).
+ */
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
     *::after {
         animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        animation-delay: 0ms !important;
         transition-duration: 0.01ms !important;
+        transition-delay: 0ms !important;
     }
 
     /* A still bar says "working" without anything moving. */

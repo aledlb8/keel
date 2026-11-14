@@ -48,6 +48,7 @@ import {
 } from "@/lib/diffView";
 import { splitHunkHeader } from "@/lib/git";
 import { ask } from "@/lib/ask";
+import { scrollMotion } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { FULL_CONTEXT, type DiffLine, type GitDiff, type LineAction, type LineSelection } from "@/lib/workspace";
 import { useWorkspace, type EditorTab } from "@/state/workspace";
@@ -221,7 +222,7 @@ function DiffBody({
     setCurrent(next);
     scroller.current
       ?.querySelector(`[data-change="${next}"]`)
-      ?.scrollIntoView({ block: "center", behavior: "smooth" });
+      ?.scrollIntoView({ block: "center", behavior: scrollMotion() });
   };
 
   const rowProps = {
