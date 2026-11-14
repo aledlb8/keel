@@ -2774,7 +2774,7 @@ fn execute(
         *running = None;
     }
 
-    let session = reading.session.clone().or(launch.session);
+    let session = kept_session(reading.session.clone(), launch.session.clone(), true);
     if stopped.load(Ordering::SeqCst) {
         return Outcome::Stopped;
     }
@@ -2821,7 +2821,10 @@ fn execute(
     };
     if let Some(error) = failure {
         if !sent {
-            return Outcome::Failed { error, session };
+            return Outcome::Failed {
+                error,
+                session: kept_session(reading.session.clone(), launch.session, false),
+            };
         }
         // The phone already has the answer: one reply per message.
         inner.log("error", format!("After the reply: {error}"));
@@ -2845,6 +2848,19 @@ fn execute(
         reply,
         session,
         sent,
+    }
+}
+
+/// The conversation a turn leaves for the next one: the one the CLI named,
+/// or, for a turn that worked, the id Keel chose for it up front. A turn that
+/// failed keeps only one the CLI named: an id Keel chose for a CLI that
+/// failed before starting that conversation names nothing, and the next
+/// message would hear the agent "no longer had our conversation".
+fn kept_session(named: Option<String>, chosen: Option<String>, worked: bool) -> Option<String> {
+    if worked {
+        named.or(chosen)
+    } else {
+        named
     }
 }
 
@@ -4121,6 +4137,18 @@ mod tests {
             &[r#"{"type":"step_start","sessionID":"ses_1"}"#],
         );
         assert_eq!(ready_reply(&silent, true), None);
+    }
+
+    #[test]
+    fn a_failed_first_turn_keeps_no_conversation_it_never_had() {
+        let id = |text: &str| Some(text.to_string());
+        // Claude, given a fresh id, failed before it said it had started.
+        assert_eq!(kept_session(None, id("chosen"), false), None);
+        // It said so before failing: that conversation exists.
+        assert_eq!(kept_session(id("named"), id("chosen"), false), id("named"));
+        // A turn that worked keeps the id it was given.
+        assert_eq!(kept_session(None, id("chosen"), true), id("chosen"));
+        assert_eq!(kept_session(id("named"), id("chosen"), true), id("named"));
     }
 
     #[test]
