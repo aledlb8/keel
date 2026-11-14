@@ -72,6 +72,47 @@ it("silently unlocks on interaction and reuses that context for later alerts", a
   assert.equal(a.starts.length, 6);
 });
 
+it("plays a different, short shape for a question and for a failure", async () => {
+  const shapes = new Map<string, { starts: number[]; pitches: number[]; ends: number }>();
+  for (const tone of ["done", "waiting", "failed"] as const) {
+    const starts: number[] = [];
+    const pitches: number[] = [];
+    let ends = 0;
+    const context = {
+      state: "running", currentTime: 0, destination: {},
+      resume: async () => {},
+      createGain() {
+        return {
+          gain: { setValueAtTime() {}, exponentialRampToValueAtTime(_: number, at: number) { ends = Math.max(ends, at); } },
+          connect() {}, disconnect() {},
+        };
+      },
+      createOscillator() {
+        return {
+          type: "sine", onended: null, connect() {}, disconnect() {},
+          frequency: { setValueAtTime(hz: number) { pitches.push(hz); } },
+          start(at: number) { starts.push(at); },
+          stop(at: number) { ends = Math.max(ends, at); },
+        };
+      },
+    };
+    await new ChimePlayer(() => context as unknown as AudioContext).play(tone);
+    shapes.set(tone, { starts, pitches, ends });
+  }
+  const done = shapes.get("done")!;
+  const waiting = shapes.get("waiting")!;
+  const failed = shapes.get("failed")!;
+  assert.deepEqual(done.starts, [0, 0.12]);
+  // Two separate taps, rising.
+  assert.equal(waiting.starts.length, 2);
+  assert.ok(waiting.starts[1]! > done.starts[1]!);
+  assert.ok(waiting.pitches[1]! > waiting.pitches[0]!);
+  // Falling, and lower than either.
+  assert.ok(failed.pitches[1]! < failed.pitches[0]!);
+  assert.ok(Math.max(...failed.pitches) < Math.min(...done.pitches, ...waiting.pitches));
+  for (const shape of shapes.values()) assert.ok(shape.ends <= 0.5);
+});
+
 it("tolerates missing audio and retries creating the context", async () => {
   let attempts = 0;
   const player = new ChimePlayer(() => { attempts++; throw new Error("No audio device"); });

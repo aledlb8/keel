@@ -6,7 +6,12 @@ import {
   forgetPaneAlerts,
   notifyAgent,
   pruneAlertMap,
+  REWAIT_MS,
   shouldAlert,
+  SOUND_WINDOW_MS,
+  SoundGate,
+  WAIT_HOLD_MS,
+  WaitAlerts,
   type AgentAlert,
 } from "./agentNotify.ts";
 
@@ -44,6 +49,11 @@ describe("shouldAlert", () => {
   it("plays sound for a muted pane, while suppressing its desktop notification", () => {
     assert.deepEqual(shouldAlert({ ...ready, muted: true }), { notify: false, chime: true });
     assert.deepEqual(shouldAlert({ ...ready, kind: "exited", muted: true }), { notify: false, chime: true });
+    for (const kind of ["waiting", "failed"] as const) {
+      assert.deepEqual(shouldAlert({ ...ready, kind }), yes);
+      assert.deepEqual(shouldAlert({ ...ready, kind, muted: true }), { notify: false, chime: true });
+      assert.deepEqual(shouldAlert({ ...ready, kind, windowFocused: true, paneFocused: true }), no);
+    }
     assert.deepEqual(shouldAlert({ ...ready, muted: true, windowFocused: true, paneFocused: true }), no);
   });
 
@@ -82,6 +92,21 @@ describe("alertCopy", () => {
   it("drops the body when the project is unknown", () => {
     assert.deepEqual(alertCopy({ ...ready, projectName: "" }), {
       title: "Claude finished",
+      body: "",
+    });
+  });
+
+  it("says an agent needs input, or stopped on an error", () => {
+    assert.deepEqual(alertCopy({ ...ready, kind: "waiting" }), {
+      title: "Claude needs input",
+      body: "Waiting in keel",
+    });
+    assert.deepEqual(alertCopy({ ...ready, kind: "failed" }), {
+      title: "Claude stopped on an error",
+      body: "In keel",
+    });
+    assert.deepEqual(alertCopy({ ...ready, kind: "failed", projectName: "" }), {
+      title: "Claude stopped on an error",
       body: "",
     });
   });
@@ -126,6 +151,89 @@ describe("notifyAgent", () => {
     } finally {
       Object.assign(globalThis, previous);
     }
+  });
+});
+
+describe("SoundGate", () => {
+  it("makes one sound for alerts landing within three seconds", () => {
+    const gate = new SoundGate();
+    assert.equal(gate.allow("done", 1_000), true);
+    assert.equal(gate.allow("done", 1_500), false);
+    assert.equal(gate.allow("exited", 3_999), false);
+    assert.equal(gate.allow("done", 1_000 + SOUND_WINDOW_MS), true);
+  });
+
+  it("still sounds once for something more urgent inside the window", () => {
+    const gate = new SoundGate();
+    assert.equal(gate.allow("done", 0), true);
+    assert.equal(gate.allow("failed", 500), true);
+    assert.equal(gate.allow("failed", 600), false);
+    assert.equal(gate.allow("waiting", 700), true);
+    assert.equal(gate.allow("waiting", 800), false);
+    assert.equal(gate.allow("done", 900), false);
+    // The window did not stretch for the louder ones.
+    assert.equal(gate.allow("done", SOUND_WINDOW_MS), true);
+  });
+
+  it("a question first leaves nothing quieter to say", () => {
+    const gate = new SoundGate();
+    assert.equal(gate.allow("waiting", 0), true);
+    assert.equal(gate.allow("failed", 100), false);
+    assert.equal(gate.allow("done", 200), false);
+  });
+
+  it("does not stay shut if the clock goes backwards", () => {
+    const gate = new SoundGate();
+    assert.equal(gate.allow("done", 10_000), true);
+    assert.equal(gate.allow("done", 5_000), true);
+  });
+});
+
+describe("WaitAlerts", () => {
+  const step = 350;
+  function run(waits: WaitAlerts, readings: boolean[], from: number, screenRead: boolean): number[] {
+    const alerts: number[] = [];
+    readings.forEach((waiting, index) => {
+      const at = from + index * step;
+      if (waits.observe("pane", waiting, at, screenRead)) alerts.push(at);
+    });
+    return alerts;
+  }
+
+  it("alerts once a wait has held for the hold time, then never again for it", () => {
+    const waits = new WaitAlerts();
+    const alerts = run(waits, Array(20).fill(true), 0, false);
+    assert.deepEqual(alerts, [Math.ceil(WAIT_HOLD_MS / step) * step]);
+  });
+
+  it("a wait shorter than the hold never alerts", () => {
+    const waits = new WaitAlerts();
+    const blink = [true, true, true, false, true, true, false, true, false];
+    assert.deepEqual(run(waits, blink, 0, true), []);
+    assert.deepEqual(run(waits, blink, 0, false), []);
+  });
+
+  it("a screen-read wait that flickers back soon after is the same wait", () => {
+    const waits = new WaitAlerts();
+    assert.equal(run(waits, Array(6).fill(true), 0, true).length, 1);
+    assert.deepEqual(run(waits, [false, false, ...Array(20).fill(true)], 10_000, true), []);
+    // Gone for longer than REWAIT_MS: a new question.
+    const gone = Math.ceil((REWAIT_MS + step) / step);
+    const later = run(waits, [...Array(gone).fill(false), ...Array(6).fill(true)], 30_000, true);
+    assert.equal(later.length, 1);
+  });
+
+  it("a hook-reported wait after an answer is always a new question", () => {
+    const waits = new WaitAlerts();
+    assert.equal(run(waits, Array(6).fill(true), 0, false).length, 1);
+    assert.equal(run(waits, [false, ...Array(6).fill(true)], 5_000, false).length, 1);
+  });
+
+  it("forgets panes that are gone", () => {
+    const waits = new WaitAlerts();
+    run(waits, Array(6).fill(true), 0, true);
+    waits.retain(new Set());
+    assert.equal(run(waits, [false, ...Array(6).fill(true)], 2_100, true).length, 1);
   });
 });
 

@@ -3,10 +3,10 @@ import { afterEach, beforeEach, it, mock } from "node:test";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { startAttentionTracking, useKeel } from "../state/store.ts";
 import type { AgentScreen } from "./agentActivity.ts";
-import { forgetPaneAlerts, shouldAlert } from "./agentNotify.ts";
+import { forgetPaneAlerts, resetAlertSounds, shouldAlert } from "./agentNotify.ts";
 import { applySession } from "./launch.ts";
 import type { AgentEventKind } from "./agentEvents.ts";
-import { ChimePlayer } from "./chime.ts";
+import { ChimePlayer, type ChimeTone } from "./chime.ts";
 import type { Project } from "./types.ts";
 
 const state = useKeel.getState;
@@ -14,6 +14,7 @@ let now = 0;
 let focused = false;
 let activeTerminal: string | null = "agent";
 let chimes = 0;
+let tones: ChimeTone[] = [];
 let stop: () => void;
 
 function project(id = "agent", agentId: string | null = "claude"): Project {
@@ -296,11 +297,17 @@ it("suppresses completion after Ctrl+C even if a winding-down tool emits progres
 
 beforeEach(() => {
   forgetPaneAlerts("agent");
+  forgetPaneAlerts("other");
+  resetAlertSounds();
   now = 0;
   focused = false;
   activeTerminal = "agent";
   chimes = 0;
-  mock.method(ChimePlayer.prototype, "play", async () => { chimes++; });
+  tones = [];
+  mock.method(ChimePlayer.prototype, "play", async (tone?: ChimeTone) => {
+    chimes++;
+    tones.push(tone ?? "done");
+  });
   Object.assign(globalThis, { window: {}, document: {
     hasFocus: () => focused,
     activeElement: { closest: () => activeTerminal ? { getAttribute: () => activeTerminal } : null },
@@ -593,3 +600,102 @@ for (const suppressor of ["muted", "focused", "restoring", "closing", "hostLost"
     assert.equal(chimes, suppressor === "muted" ? 1 : 0);
   });
 }
+
+const blocked: AgentScreen = {
+  lines: ["Do you want to proceed?", "❯ 1. Yes", "  2. No"],
+  cursorLine: 1,
+};
+
+/** One tracker reading per step: a single long mock tick reads the end time every time. */
+function ticks(ms: number) {
+  for (let left = ms; left > 0; left -= 350) tick(Math.min(350, left));
+}
+
+it("a question sounds its own tone once it has held, and only once", () => {
+  hook("working", 1);
+  hook("waiting", 2);
+  tick();
+  assert.equal(state().status.agent, "waiting");
+  ticks(1_050);
+  assert.deepEqual(tones, []);
+  ticks(700);
+  assert.deepEqual(tones, ["waiting"]);
+  ticks(60_000);
+  assert.deepEqual(tones, ["waiting"]);
+  // A new question after the answer is a new wait.
+  hook("progress", 3);
+  tick();
+  hook("waiting", 4);
+  ticks(2_100);
+  assert.deepEqual(tones, ["waiting", "waiting"]);
+});
+
+it("a question in the terminal you are typing in is silent", () => {
+  focused = true;
+  hook("working", 1);
+  hook("waiting", 2);
+  ticks(5_000);
+  assert.equal(state().status.agent, "waiting");
+  assert.deepEqual(tones, []);
+});
+
+it("a screen-read prompt that flickers is one wait, and a blink is none", () => {
+  startTurn();
+  render(blocked);
+  tick();
+  assert.equal(state().status.agent, "waiting");
+  render(busy);
+  tick();
+  render(blocked);
+  tick();
+  ticks(1_050);
+  assert.deepEqual(tones, []);
+  ticks(700);
+  assert.deepEqual(tones, ["waiting"]);
+  // The prompt redraws: briefly not waiting, then waiting again.
+  render(busy);
+  tick();
+  render(blocked);
+  ticks(5_000);
+  assert.equal(state().status.agent, "waiting");
+  assert.deepEqual(tones, ["waiting"]);
+  // Long after, it is a different question.
+  render(busy);
+  ticks(11_000);
+  render(blocked);
+  ticks(2_100);
+  assert.deepEqual(tones, ["waiting", "waiting"]);
+});
+
+it("a failed turn sounds its own tone and raises a toast", async () => {
+  const notifications = captureNotifications();
+  hook("working", 1);
+  hook("failed", 2);
+  tick();
+  assert.deepEqual(tones, ["failed"]);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(notifications, ["Agent stopped on an error"]);
+  tick(10_000);
+  assert.deepEqual(tones, ["failed"]);
+});
+
+it("agents finishing together make one sound, and a question after them still sounds", () => {
+  const p = project();
+  p.decks[0]!.panes.other = { ...p.decks[0]!.panes.agent!, id: "other" };
+  useKeel.setState({ projects: [p] });
+  state().noteActivity("other", "spawn");
+  hook("working", 1);
+  hook("working", 1, "chat-b", "other");
+  hook("completed", 2);
+  hook("completed", 2, "chat-b", "other");
+  tick();
+  assert.equal(state().status.agent, "done");
+  assert.equal(state().status.other, "done");
+  assert.deepEqual(tones, ["done"]);
+  state().noteActivity("agent", "input", "x");
+  hook("working", 3);
+  hook("waiting", 4);
+  ticks(2_100);
+  assert.deepEqual(tones, ["done", "waiting"]);
+});

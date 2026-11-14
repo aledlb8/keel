@@ -15,6 +15,7 @@ import { AgentRuntime } from "../lib/agentRuntime.ts";
 import { type AgentEvent } from "../lib/agentEvents.ts";
 import {
   notifyAgent,
+  WaitAlerts,
   type AgentAlert,
   type AgentAlertKind,
 } from "../lib/agentNotify.ts";
@@ -3200,9 +3201,11 @@ function paneAlert(
  * Agent status tracking. One timer for the whole app derives every pane's status
  * from live turn evidence, and only writes when something changed. Neither
  * silence nor restored output is a completion event. A rising edge to `done`
- * while you are elsewhere also raises an OS toast (see `agentNotify`).
+ * or `failed`, or a wait that has held, while you are elsewhere also sounds
+ * and raises an OS toast (see `agentNotify`).
  */
 export function startAttentionTracking(): () => void {
+  const waits = new WaitAlerts();
   const timer = setInterval(() => {
     const state = useKeel.getState();
     const next: Record<string, PaneStatus> = {};
@@ -3238,15 +3241,15 @@ export function startAttentionTracking(): () => void {
             nextDoneAt[paneId] =
               previous === current ? (state.doneAt[paneId] ?? now) : now;
           }
+          const restoring = state.restoreStatus === "restoring";
           if (previous !== "done" && current === "done") {
-            notifyAgent(
-              paneAlert(
-                pane,
-                project.name,
-                "done",
-                state.restoreStatus === "restoring",
-              ),
-            );
+            notifyAgent(paneAlert(pane, project.name, "done", restoring));
+          }
+          if (previous !== "failed" && current === "failed") {
+            notifyAgent(paneAlert(pane, project.name, "failed", restoring));
+          }
+          if (waits.observe(paneId, current === "waiting", now, !entry?.usesProtocol)) {
+            notifyAgent(paneAlert(pane, project.name, "waiting", restoring));
           }
           if (current !== state.status[paneId]) changed = true;
         }
@@ -3259,6 +3262,7 @@ export function startAttentionTracking(): () => void {
     for (const paneId of shellSpawn.keys()) {
       if (!(paneId in next)) shellSpawn.delete(paneId);
     }
+    waits.retain(new Set(Object.keys(next)));
 
     if (
       changed ||
