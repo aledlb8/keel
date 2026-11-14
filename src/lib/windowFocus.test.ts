@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it, mock } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
-import { AWAY_DELAY_MS, startWindowFocusTracking } from "./windowFocus.ts";
+import { AWAY_DELAY_MS, startForegroundClock, startWindowFocusTracking } from "./windowFocus.ts";
 
 let focused = false;
 let events: EventTarget;
@@ -62,6 +62,66 @@ it("a brief trip away never fades, and does not shorten the next one", () => {
   assert.equal(dataset.windowInactive, undefined);
   mock.timers.tick(1);
   assert.equal(dataset.windowInactive, "true");
+});
+
+describe("startForegroundClock", () => {
+  let visibility: "visible" | "hidden";
+  let page: EventTarget;
+
+  beforeEach(() => {
+    mock.timers.reset();
+    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    visibility = "visible";
+    page = new EventTarget();
+    Object.assign(page, { hasFocus: () => focused, documentElement: { dataset } });
+    Object.defineProperty(page, "visibilityState", { get: () => visibility });
+    Object.assign(globalThis, { document: page });
+  });
+
+  it("ticks while in front and stops once the window has faded", () => {
+    focused = true;
+    let ticks = 0;
+    stop = startWindowFocusTracking();
+    const stopClock = startForegroundClock(() => ticks++, 1_000);
+    mock.timers.tick(3_000);
+    assert.equal(ticks, 3);
+    setFocus(false);
+    mock.timers.tick(AWAY_DELAY_MS);
+    const whenFaded = ticks;
+    mock.timers.tick(60_000);
+    // At most the one tick that noticed the fade.
+    assert.ok(ticks <= whenFaded + 1);
+    const asleep = ticks;
+    mock.timers.tick(60_000);
+    assert.equal(ticks, asleep);
+    setFocus(true);
+    assert.equal(ticks, asleep + 1);
+    mock.timers.tick(1_000);
+    assert.equal(ticks, asleep + 2);
+    stopClock();
+    mock.timers.tick(5_000);
+    assert.equal(ticks, asleep + 2);
+  });
+
+  it("a glance window keeps ticking unfocused and stops only while hidden", () => {
+    focused = false;
+    let ticks = 0;
+    stop = startWindowFocusTracking();
+    const stopClock = startForegroundClock(() => ticks++, 1_000, true);
+    mock.timers.tick(AWAY_DELAY_MS + 5_000);
+    assert.equal(dataset.windowInactive, "true");
+    assert.equal(ticks, (AWAY_DELAY_MS + 5_000) / 1_000);
+    visibility = "hidden";
+    page.dispatchEvent(new Event("visibilitychange"));
+    mock.timers.tick(1_000);
+    const asleep = ticks;
+    mock.timers.tick(10_000);
+    assert.equal(ticks, asleep);
+    visibility = "visible";
+    page.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(ticks, asleep + 1);
+    stopClock();
+  });
 });
 
 it("goes quiet and leaves nothing behind when it stops", () => {

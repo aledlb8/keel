@@ -45,6 +45,7 @@ import {
 import { louder } from "@/lib/paneStatus";
 import { agentAccent } from "@/lib/tokens";
 import { listPanes } from "@/lib/tree";
+import { turnTitle } from "@/lib/turnClock";
 import { cn } from "@/lib/utils";
 import type { FilteredProject } from "@/lib/sidebarScope";
 import type {
@@ -107,6 +108,15 @@ export function projectAttention(
     best = louder(best, deckAttention(deck, status));
   }
   return best;
+}
+
+/** A working terminal's dot says for how long, read when you hover it. */
+function describeTurn(paneId: string): string | null {
+  const state = useKeel.getState();
+  return turnTitle(state.status[paneId] ?? "idle", {
+    turnStart: state.turnStart[paneId],
+    quietSince: state.quietSince[paneId],
+  }, Date.now());
 }
 
 function terminalsIn(project: Project): number {
@@ -562,7 +572,7 @@ function PaneRow({
       }}
       onRename={() => startRename("pane", pane.id)}
     >
-      <StatusDot status={status[pane.id] ?? "idle"} />
+      <StatusDot status={status[pane.id] ?? "idle"} describe={() => describeTurn(pane.id)} />
       {pane.editor ? (
         <FileIcon name={pane.title} />
       ) : (

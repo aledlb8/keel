@@ -29,6 +29,7 @@ export class AgentRuntime {
   private failure = false;
   private interrupted = false;
   private revision = 0;
+  private printed = -Infinity;
 
   get usesProtocol(): boolean { return this.protocol; }
   get needsScreen(): boolean { return !this.protocol || this.interrupted; }
@@ -165,7 +166,14 @@ export class AgentRuntime {
     return signal === "interrupt" ? "input" : signal;
   }
 
-  output(now: number): void { if (this.needsScreen) this.screenActivity.output(now); }
+  /** When the terminal last printed, on the caller's monotonic clock; -Infinity if never. */
+  get lastOutput(): number { return this.printed; }
+
+  output(now: number): void {
+    // Kept for every agent, hooks or not: it is how a stuck turn is noticed.
+    this.printed = now;
+    if (this.needsScreen) this.screenActivity.output(now);
+  }
   screen(signal: AgentSignal, now: number, fingerprint?: string): void {
     if (this.needsScreen) this.screenActivity.screen(signal, now, fingerprint);
   }

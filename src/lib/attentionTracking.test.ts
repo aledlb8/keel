@@ -601,6 +601,49 @@ for (const suppressor of ["muted", "focused", "restoring", "closing", "hostLost"
   });
 }
 
+it("keeps when a turn began through a question, and lets it go when the turn ends", () => {
+  hook("working", 1);
+  tick();
+  const started = state().turnStart.agent;
+  assert.equal(started, Date.now());
+  hook("waiting", 2);
+  tick(5_000);
+  assert.equal(state().turnStart.agent, started);
+  hook("progress", 3);
+  tick();
+  assert.equal(state().turnStart.agent, started);
+  hook("completed", 4);
+  tick();
+  assert.equal(state().status.agent, "done");
+  assert.deepEqual(state().turnStart, {});
+});
+
+it("notices a working agent that has printed nothing for five minutes, in state only", () => {
+  hook("working", 1);
+  tick();
+  const started = Date.now();
+  state().noteOutput("agent");
+  tick(4 * 60_000);
+  assert.deepEqual(state().quietSince, {});
+  tick(60_000);
+  assert.equal(state().quietSince.agent, started);
+  tick(60_000);
+  assert.equal(state().quietSince.agent, started);
+  assert.equal(state().status.agent, "working");
+  assert.deepEqual(tones, []);
+  state().noteOutput("agent");
+  tick();
+  assert.deepEqual(state().quietSince, {});
+});
+
+it("a pane waiting on you is never quiet", () => {
+  hook("working", 1);
+  hook("waiting", 2);
+  tick();
+  tick(10 * 60_000);
+  assert.deepEqual(state().quietSince, {});
+});
+
 const blocked: AgentScreen = {
   lines: ["Do you want to proceed?", "❯ 1. Yes", "  2. No"],
   cursorLine: 1,

@@ -8,7 +8,7 @@
  * mirrors the main window's.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Minus, Pin, PinOff, X } from "lucide-react";
 
@@ -19,12 +19,11 @@ import { isBrowserChromeKey } from "@/lib/appShortcuts";
 import { paneRefs, sinceLabel, type PaneRef } from "@/lib/island";
 import { screenOfDeck } from "@/lib/screens";
 import { agentAccent } from "@/lib/tokens";
+import { turnLabel } from "@/lib/turnClock";
 import type { PaneStatus } from "@/lib/types";
+import { useForegroundNow } from "@/lib/useForegroundNow";
 import { startWindowFocusTracking } from "@/lib/windowFocus";
 import { useKeel } from "@/state/store";
-
-/** How often "for 3m" moves on. */
-const TICK_MS = 15_000;
 
 interface Row extends PaneRef {
   status: PaneStatus;
@@ -39,11 +38,14 @@ export default function BoardApp() {
   const doneAt = useKeel((state) => state.doneAt);
   const agents = useKeel((state) => state.agents);
   const screens = useKeel((state) => state.screens);
+  const turnStart = useKeel((state) => state.turnStart);
+  const quietSince = useKeel((state) => state.quietSince);
   const onTop = useKeel((state) => state.board?.onTop ?? false);
-  const [now, setNow] = useState(() => Date.now());
+  // The board is read while other windows have the keyboard: it keeps time
+  // whenever it can be seen, not only while focused.
+  const now = useForegroundNow(true, true);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), TICK_MS);
     const stopFade = startWindowFocusTracking();
     const blockNativeMenu = (event: MouseEvent) => event.preventDefault();
     const blockChrome = (event: KeyboardEvent) => {
@@ -55,7 +57,6 @@ export default function BoardApp() {
     window.addEventListener("keydown", blockChrome, true);
     void getCurrentWindow().setTitle("Agents — Keel").catch(() => {});
     return () => {
-      clearInterval(timer);
       stopFade();
       window.removeEventListener("contextmenu", blockNativeMenu);
       window.removeEventListener("keydown", blockChrome, true);
@@ -153,6 +154,13 @@ export default function BoardApp() {
                         {row.since !== null ? (
                           <span className="shrink-0 text-small text-faint">
                             {sinceLabel(row.since, now)}
+                          </span>
+                        ) : row.status === "working" ? (
+                          <span className="shrink-0 text-small tabular-nums text-faint">
+                            {turnLabel(row.status, {
+                              turnStart: turnStart[row.paneId],
+                              quietSince: quietSince[row.paneId],
+                            }, now)}
                           </span>
                         ) : null}
                       </button>

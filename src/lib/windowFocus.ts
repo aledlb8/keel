@@ -51,3 +51,47 @@ export function startWindowFocusTracking(): () => void {
     delete root.dataset.windowInactive;
   };
 }
+
+/**
+ * Call `tick` every `every` ms for labels that read the clock ("working 4m"),
+ * and stop with everything else that loops once this window has faded into
+ * the background. Coming back ticks at once, so nothing reads stale.
+ *
+ * A `glance` window — the agent board — exists to be read while another
+ * window has the keyboard, so it keeps ticking while unfocused and stops only
+ * while it is hidden (minimized). Returns the teardown.
+ */
+export function startForegroundClock(
+  tick: () => void,
+  every: number,
+  glance = false,
+): () => void {
+  const root = document.documentElement;
+  let timer: ReturnType<typeof setInterval> | undefined;
+
+  const away = () =>
+    glance ? document.visibilityState === "hidden" : root.dataset.windowInactive !== undefined;
+  const run = () => {
+    if (!away()) return tick();
+    clearInterval(timer);
+    timer = undefined;
+  };
+  const resume = () => {
+    // On focus the fade's own listener may not have cleared yet; focus is the truth.
+    const back = glance ? document.visibilityState !== "hidden" : document.hasFocus();
+    if (timer !== undefined || !back) return;
+    tick();
+    timer = setInterval(run, every);
+  };
+
+  timer = setInterval(run, every);
+  window.addEventListener("focus", resume);
+  document.addEventListener("visibilitychange", resume);
+
+  return () => {
+    clearInterval(timer);
+    timer = undefined;
+    window.removeEventListener("focus", resume);
+    document.removeEventListener("visibilitychange", resume);
+  };
+}

@@ -24,6 +24,7 @@ import * as backend from "../lib/backend.ts";
 import type { DropZone } from "../lib/dock.ts";
 import { lookingAt, waitingPanes } from "../lib/island.ts";
 import { louder, type Attention } from "../lib/paneStatus.ts";
+import { nextTurnStart, quietSince } from "../lib/turnClock.ts";
 import {
   readKeybindingOverrides,
   setKeybindingOverrides,
@@ -299,6 +300,10 @@ export interface KeelState {
 
   /** When each finished pane finished, for ordering what is waiting. Not persisted. */
   doneAt: Record<string, number>;
+  /** When each working or waiting pane's turn began. Not persisted. */
+  turnStart: Record<string, number>;
+  /** Working panes that have printed nothing for five minutes: since when. Not persisted. */
+  quietSince: Record<string, number>;
   /** The go-to switcher that drops out of the top bar's island. */
   switcher: boolean;
   setSwitcher: (open: boolean) => void;
@@ -1253,6 +1258,8 @@ export const useKeel = create<KeelState>((set, get) => {
     agentSettings: { open: false, agentId: null },
     launcher: false,
     doneAt: {},
+    turnStart: {},
+    quietSince: {},
     keybindings: {},
     switcher: false,
     menubar: "",
@@ -1294,6 +1301,8 @@ export const useKeel = create<KeelState>((set, get) => {
         hostLost: false,
         status: {},
         doneAt: {},
+        turnStart: {},
+        quietSince: {},
       });
 
       let agents: Agent[] = [];
@@ -1401,6 +1410,8 @@ export const useKeel = create<KeelState>((set, get) => {
         exited: {},
         restoreStatus: "idle",
         doneAt: {},
+        turnStart: {},
+        quietSince: {},
         restoreLeft: 0,
         restorePanes: {},
         ready: true,
@@ -3197,6 +3208,11 @@ function paneAlert(
   };
 }
 
+function sameTimes(a: Record<string, number>, b: Record<string, number>): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
 /**
  * Agent status tracking. One timer for the whole app derives every pane's status
  * from live turn evidence, and only writes when something changed. Neither
@@ -3210,6 +3226,8 @@ export function startAttentionTracking(): () => void {
     const state = useKeel.getState();
     const next: Record<string, PaneStatus> = {};
     const nextDoneAt: Record<string, number> = {};
+    const nextTurn: Record<string, number> = {};
+    const nextQuiet: Record<string, number> = {};
     let changed = false;
 
     const now = Date.now();
@@ -3251,6 +3269,17 @@ export function startAttentionTracking(): () => void {
           if (waits.observe(paneId, current === "waiting", now, !entry?.usesProtocol)) {
             notifyAgent(paneAlert(pane, project.name, "waiting", restoring));
           }
+          const start = nextTurnStart(previous, current, state.turnStart[paneId], now);
+          if (start !== undefined) {
+            nextTurn[paneId] = start;
+            const printed = entry && Number.isFinite(entry.lastOutput)
+              ? now - (clock - entry.lastOutput)
+              : undefined;
+            // Keep the first reading: re-deriving it from two clocks every
+            // tick would jitter, and every change is a store write.
+            const quiet = quietSince(current, start, printed, now);
+            if (quiet !== null) nextQuiet[paneId] = state.quietSince[paneId] ?? quiet;
+          }
           if (current !== state.status[paneId]) changed = true;
         }
       }
@@ -3270,6 +3299,15 @@ export function startAttentionTracking(): () => void {
       Object.keys(nextDoneAt).length !== Object.keys(state.doneAt).length
     ) {
       useKeel.setState({ status: next, doneAt: nextDoneAt });
+    }
+    // Apart, so a turn's clock never re-renders what only reads status.
+    const turnChanged = !sameTimes(nextTurn, state.turnStart);
+    const quietChanged = !sameTimes(nextQuiet, state.quietSince);
+    if (turnChanged || quietChanged) {
+      useKeel.setState({
+        ...(turnChanged ? { turnStart: nextTurn } : {}),
+        ...(quietChanged ? { quietSince: nextQuiet } : {}),
+      });
     }
   }, 350);
 

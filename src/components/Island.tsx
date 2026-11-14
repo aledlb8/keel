@@ -72,6 +72,7 @@ import { shortcutKeys, withShortcut } from "@/lib/keymap";
 import { monogram } from "@/lib/monogram";
 import { needsYouPhrase, type NeedsYou } from "@/lib/paneStatus";
 import { agentAccent } from "@/lib/tokens";
+import { turnLabel } from "@/lib/turnClock";
 import { cn } from "@/lib/utils";
 import type { Agent } from "@/lib/types";
 import { orderedProjects, workspaceOf } from "@/lib/workspaces";
@@ -692,6 +693,8 @@ function Switcher({
   const projects = useKeel((state) => state.projects);
   const workspaces = useKeel((state) => state.workspaces);
   const sidebar = useKeel((state) => state.sidebar);
+  const turnStart = useKeel((state) => state.turnStart);
+  const quietSince = useKeel((state) => state.quietSince);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [now, setNow] = useState(() => Date.now());
@@ -748,9 +751,12 @@ function Switcher({
         paneEntry(
           entry,
           "Working",
-          <span className="flex items-center gap-2 text-small text-faint">
+          <span className="flex items-center gap-2 text-small tabular-nums text-faint">
             <StatusLight tone="connecting" color="var(--keel-working)" size={6} />
-            Working
+            {turnLabel("working", {
+              turnStart: turnStart[entry.paneId],
+              quietSince: quietSince[entry.paneId],
+            }, now)}
           </span>,
         ),
       ),
@@ -912,6 +918,8 @@ function Switcher({
   }, [
     waiting,
     working,
+    turnStart,
+    quietSince,
     agentById,
     projects,
     workspaces,

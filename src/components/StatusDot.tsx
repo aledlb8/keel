@@ -13,7 +13,7 @@
  * also the one drawn as a hollow ring rather than a filled dot.
  */
 
-import type { CSSProperties } from "react";
+import type { CSSProperties, PointerEvent } from "react";
 
 import { cn } from "@/lib/utils";
 import type { PaneStatus } from "@/lib/types";
@@ -47,13 +47,28 @@ export interface StatusDotProps {
   /** Overrides the default 6px. */
   size?: number;
   className?: string;
+  /**
+   * A fuller tooltip ("Working 14m · quiet 12m"), worked out as the pointer
+   * arrives rather than on a timer, so the duration in it is always current
+   * and nothing re-renders while you are not looking.
+   */
+  describe?: () => string | null;
 }
 
-export function StatusDot({ status, size = 6, className }: StatusDotProps) {
+export function StatusDot({ status, size = 6, className, describe }: StatusDotProps) {
   return (
     <span
       aria-hidden
       title={STATUS_LABEL[status]}
+      onPointerEnter={
+        describe
+          ? (event: PointerEvent<HTMLSpanElement>) => {
+              const title = describe() ?? STATUS_LABEL[status];
+              if (title) event.currentTarget.title = title;
+              else event.currentTarget.removeAttribute("title");
+            }
+          : undefined
+      }
       style={{ ...statusMark(status, size), width: size, height: size }}
       className={cn("shrink-0 rounded-full", className)}
     />
