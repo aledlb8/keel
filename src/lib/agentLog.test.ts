@@ -87,6 +87,23 @@ describe("logChanges", () => {
     assert.notEqual(entries[0]!.id, entries[1]!.id);
   });
 
+  it("carries what the agent last said when Keel follows its conversation", () => {
+    const trail = { a: { said: "Which of the two approaches do you want?" } };
+    const entries = logChanges(
+      view({ a: "working", b: "working" }),
+      view({ a: "waiting", b: "done" }, { trail }),
+      [],
+      5_000,
+    );
+    assert.deepEqual(
+      entries.map((item) => [item.paneId, item.said]),
+      [
+        ["a", "Which of the two approaches do you want?"],
+        ["b", null],
+      ],
+    );
+  });
+
   it("reads the turn start from either reading, since the tracker clears it a write later", () => {
     const before = view({ a: "working" }, { turnStart: { a: 1_000 } });
     const after = view({ a: "failed" }, { turnStart: {} });

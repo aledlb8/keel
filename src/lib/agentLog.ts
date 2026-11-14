@@ -42,8 +42,8 @@ export interface AgentLogEntry {
   /** How long the turn had run by then; null when no turn was running. */
   turnMs: number | null;
   /**
-   * The agent's last message, from the activity trail when Keel keeps one.
-   * Null until it does: nothing here reads the screen for it.
+   * The agent's last message when it happened, from the activity trail. Null
+   * for a pane Keel keeps no trail for: nothing here reads the screen for it.
    */
   said: string | null;
   /** You have been to its pane since. */
@@ -60,6 +60,8 @@ export interface LogView {
   exited: Record<string, true>;
   closing: Record<string, true>;
   turnStart: Record<string, number>;
+  /** What each followed agent last said (`lib/trail.ts`); absent in a view with no trails. */
+  trail?: Record<string, { said: string | null }>;
 }
 
 interface Placed {
@@ -131,7 +133,7 @@ export function logChanges(
       kind,
       at: now,
       turnMs: start === undefined ? null : Math.max(0, now - start),
-      said: null,
+      said: after.trail?.[where.pane.id]?.said ?? before.trail?.[where.pane.id]?.said ?? null,
       seen: false,
     });
   };
