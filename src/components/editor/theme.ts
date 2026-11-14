@@ -68,7 +68,8 @@ const chrome = EditorView.theme(
     },
     ".cm-scroller": {
       fontFamily: "var(--keel-font-mono)",
-      fontSize: "13px",
+      // The preferences' editor size, set on the body (`state/settings.ts`).
+      fontSize: "var(--keel-editor-size, 13px)",
       lineHeight: "1.55",
     },
     ".cm-content": {

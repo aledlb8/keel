@@ -67,6 +67,17 @@ export function registerEditorView(id: string, view: EditorView): () => void {
   };
 }
 
+/**
+ * Have every editor measure itself again. CodeMirror only notices its scroller
+ * resizing, not its text changing size, so a new font size from the
+ * preferences would leave lines laid out at the old height until this.
+ */
+export function remeasureEditors(): void {
+  for (const list of views.values()) {
+    for (const view of list) view.requestMeasure();
+  }
+}
+
 export function revealInEditor(
   id: string,
   line: number,

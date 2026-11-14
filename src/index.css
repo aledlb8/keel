@@ -491,7 +491,9 @@
      * Once the window has been in the background a while, its contents fade
      * so the desktop shows through — the window is transparent, and this one
      * opacity is what lets it. The attribute is written by
-     * `lib/windowFocus.ts`, which also owns the delay.
+     * `lib/windowFocus.ts`, which also owns the delay. The preferences can
+     * change both, or turn the fade off: they set `--keel-idle-opacity` on
+     * the body (`state/settings.ts`), which overrides the root's token.
      */
     html[data-window-inactive] body {
         opacity: var(--keel-idle-opacity);
@@ -2099,11 +2101,12 @@
     /*
      * Code is content, not chrome: the editor, a diff and a terminal share one
      * size of their own and stay off the chrome's type scale, so tightening
-     * the UI never reflows what someone is reading.
+     * the UI never reflows what someone is reading. Its size is the
+     * preferences' (`--keel-editor-size`, set on the body); 13px until then.
      */
     .cm-editor .cm-scroller {
         font-family: var(--keel-font-mono);
-        font-size: 13px;
+        font-size: var(--keel-editor-size, 13px);
         line-height: 1.55;
     }
 

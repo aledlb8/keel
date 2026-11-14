@@ -16,8 +16,20 @@
  * so the whole app agrees on what "in the background" means.
  */
 
-/** How long the window must stay unfocused before it fades. */
+/** How long the window must stay unfocused before it fades, by default. */
 export const AWAY_DELAY_MS = 30_000;
+
+let awayDelay = AWAY_DELAY_MS;
+
+/**
+ * The delay from the preferences. It counts from the next time focus leaves;
+ * a fade already pending keeps the delay it started with. How far the window
+ * fades, and whether it does, is the `--keel-idle-opacity` the preferences
+ * set — the attribute below still pauses the looping animations either way.
+ */
+export function setAwayDelay(ms: number): void {
+  awayDelay = ms;
+}
 
 /** Returns the listener's teardown. The fade itself lives in `index.css`. */
 export function startWindowFocusTracking(): () => void {
@@ -36,7 +48,7 @@ export function startWindowFocusTracking(): () => void {
       pending = setTimeout(() => {
         pending = undefined;
         if (!document.hasFocus()) root.dataset.windowInactive = "true";
-      }, AWAY_DELAY_MS);
+      }, awayDelay);
     }
   };
 

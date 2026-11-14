@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
-import { AWAY_DELAY_MS, startForegroundClock, startWindowFocusTracking } from "./windowFocus.ts";
+import {
+  AWAY_DELAY_MS,
+  setAwayDelay,
+  startForegroundClock,
+  startWindowFocusTracking,
+} from "./windowFocus.ts";
 
 let focused = false;
 let events: EventTarget;
@@ -122,6 +127,21 @@ describe("startForegroundClock", () => {
     assert.equal(ticks, asleep + 1);
     stopClock();
   });
+});
+
+it("waits for the delay the preferences set", () => {
+  setAwayDelay(5_000);
+  try {
+    focused = true;
+    stop = startWindowFocusTracking();
+    setFocus(false);
+    mock.timers.tick(4_999);
+    assert.equal(dataset.windowInactive, undefined);
+    mock.timers.tick(1);
+    assert.equal(dataset.windowInactive, "true");
+  } finally {
+    setAwayDelay(AWAY_DELAY_MS);
+  }
 });
 
 it("goes quiet and leaves nothing behind when it stops", () => {
