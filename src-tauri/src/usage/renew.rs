@@ -339,9 +339,18 @@ pub(super) fn commit_refresh(
     if on_disk.refresh.as_deref() != Some(spent) {
         return Ok(Committed::Disk(on_disk));
     }
-    if let (Some(disk), Some(ours)) = (on_disk.expires_at, fresh.expires_at) {
-        if disk >= ours {
-            return Ok(Committed::Disk(on_disk));
+    // The disk still holds the refresh token Keel just spent. If the vendor
+    // rotated it, that pair is dead whatever expiry it records — and the two
+    // expiries are not comparable anyway (Codex's is the JWT's, on the
+    // server's clock; ours is this clock plus `expires_in`) — so ours goes in.
+    // Only a vendor that kept the refresh token leaves the disk pair working,
+    // and then a later recorded expiry means someone wrote a newer one.
+    let rotated = fresh.refresh.as_deref().is_some_and(|next| next != spent);
+    if !rotated {
+        if let (Some(disk), Some(ours)) = (on_disk.expires_at, fresh.expires_at) {
+            if disk >= ours {
+                return Ok(Committed::Disk(on_disk));
+            }
         }
     }
     write_fresh(cli, &mut root, fresh, now).ok_or("the sign-in file has an unexpected shape")?;
@@ -779,22 +788,66 @@ mod tests {
     }
 
     #[test]
-    fn never_writes_a_token_older_than_the_one_on_disk() {
+    fn without_rotation_never_writes_a_token_older_than_the_one_on_disk() {
         let dir = scratch("older");
-        let path = dir.join(".credentials.json");
+        let path = dir.join("auth.json");
+        // A vendor that keeps the refresh token: a later expiry on disk is a
+        // newer access token someone else wrote, and it still works.
         write(
             &path,
-            &json!({ "claudeAiOauth": {
-                "accessToken": "disk-access",
-                "refreshToken": "same-refresh",
-                "expiresAt": NOW + 10 * HOUR
+            &json!({ "default": {
+                "key": "disk-access",
+                "refresh_token": "same-refresh",
+                "expires_at": rfc3339(NOW + 10 * HOUR)
             } }),
         );
         let before = fingerprint(&path);
-        let result = commit_refresh(Cli::Claude, &path, "same-refresh", &fresh(Some("x")), NOW);
+        let result = commit_refresh(Cli::Grok, &path, "same-refresh", &fresh(None), NOW);
+        assert!(matches!(result.unwrap(), Committed::Disk(_)));
+        assert_eq!(fingerprint(&path), before);
+        let same = fresh(Some("same-refresh"));
+        let result = commit_refresh(Cli::Grok, &path, "same-refresh", &same, NOW);
         assert!(matches!(result.unwrap(), Committed::Disk(_)));
         assert_eq!(fingerprint(&path), before);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_rotated_pair_is_written_whatever_expiry_the_spent_one_records() {
+        let dir = scratch("skew");
+        let path = dir.join("auth.json");
+        // Codex's recorded expiry is its JWT's `exp`, on the server's clock,
+        // and can read later than ours. The refresh token on disk is the one
+        // Keel spent, so keeping the disk would leave Codex a dead pair.
+        write(
+            &path,
+            &json!({ "tokens": {
+                "access_token": jwt_with_exp((NOW + 10 * HOUR) / 1000),
+                "refresh_token": "spent-refresh"
+            } }),
+        );
+        let result = commit_refresh(
+            Cli::Codex,
+            &path,
+            "spent-refresh",
+            &fresh(Some("rotated-refresh")),
+            NOW,
+        );
+        assert_eq!(result.unwrap(), Committed::Wrote);
+        let saved = read(&path);
+        assert_eq!(saved["tokens"]["access_token"], "new-access");
+        assert_eq!(saved["tokens"]["refresh_token"], "rotated-refresh");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    fn jwt_with_exp(exp: u64) -> String {
+        use base64::Engine;
+        let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        format!(
+            "{}.{}.sig",
+            engine.encode(b"{\"alg\":\"none\"}"),
+            engine.encode(json!({ "exp": exp }).to_string())
+        )
     }
 
     #[test]
