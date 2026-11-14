@@ -8,6 +8,7 @@ import { Hero } from "@/components/Hero";
 import { Keys } from "@/components/Keys";
 import { Nav } from "@/components/Nav";
 import { Phone } from "@/components/Phone";
+import { Review } from "@/components/Review";
 import { Screens } from "@/components/Screens";
 
 export default function Home() {
@@ -20,6 +21,7 @@ export default function Home() {
         <Board />
         <GridLab />
         <Features />
+        <Review />
         <Handoff />
         <Screens />
         <Phone />

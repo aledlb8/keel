@@ -13,6 +13,7 @@ const LINKS = [
   ["Board", "board"],
   ["Layout", "layout"],
   ["Features", "features"],
+  ["Review", "review"],
   ["Handoff", "handoff"],
   ["Screens", "screens"],
   ["Phone", "phone"],
