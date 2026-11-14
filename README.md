@@ -127,8 +127,13 @@ Keel stores workspace state and agent overrides in the operating system's applic
 
 The main files are:
 
-- `keel.json` for projects, workspaces, decks, layouts, and saved terminal state.
+- `keel.json` for projects, workspaces, decks, layouts, saved terminal state, recently closed panes, the shortcuts you rebound, and the preferences you changed from their defaults (under `settings`).
+- `backups/` for rolling copies of `keel.json`: the file each of the last three launches opened (`keel-launch-1.json` to `-3`), one copy a day for the last seven days (`keel-day-YYYY-MM-DD.json`), and the last three layouts that a restore or **Start empty** replaced (`keel-replaced-<ms>.json`). **Help › Restore a backup…** lists them.
 - `agents.json` for changes to the built-in agent catalogue.
+- `assistant.json` for the Telegram bot token and the main agent's settings. Beside it, `assistant-reminders.json`, `assistant-panes.json`, `assistant-queue.json` and `assistant-log.json` carry the main agent's reminders, the panes it started, unsent messages and its activity log across a restart. The main agent itself runs in `assistant/`, which holds `SOUL.md`, `USER.md` and the attachments it was sent.
+- `handoff-folders.json` for the folders Keel has written handoffs in, so old handoffs can be cleared at startup.
+
+Screenshots pasted into a terminal and images dropped on one are saved in the application-cache directory (`%LOCALAPPDATA%\com.alede.keel\pasted-images` on Windows) and deleted after a week.
 
 Keel can read credentials already managed by supported local agent CLIs when fetching usage information. Those credentials are not repository configuration and should never be committed to this project.
 
