@@ -351,8 +351,32 @@ fn data_home() -> Option<PathBuf> {
     }
 }
 
+/// Where a CLI keeps its files when no Keel profile is chosen: its own
+/// override variable when set — as the CLI itself, the hook installer and the
+/// Grok capture read it — else its folder in the user's home. Every reader
+/// of a CLI's files (limits, the trail, Codex linking, hand-off) comes here.
 fn default_home(agent_id: &str) -> Option<PathBuf> {
-    let home = home_dir()?;
+    resolve_default_home(agent_id, |name| std::env::var_os(name), home_dir())
+}
+
+fn resolve_default_home(
+    agent_id: &str,
+    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let overridden = match agent_id {
+        "claude" => Some("CLAUDE_CONFIG_DIR"),
+        "codex" => Some("CODEX_HOME"),
+        "grok" => Some("GROK_HOME"),
+        _ => None,
+    }
+    .and_then(|name| variable(name))
+    .filter(|value| !value.is_empty())
+    .map(PathBuf::from);
+    if overridden.is_some() {
+        return overridden;
+    }
+    let home = home?;
     match agent_id {
         "claude" => Some(home.join(".claude")),
         "codex" => Some(home.join(".codex")),
@@ -360,6 +384,39 @@ fn default_home(agent_id: &str) -> Option<PathBuf> {
         "grok" => Some(home.join(".grok")),
         "opencode" => data_home().map(|base| base.join("opencode")),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod default_home_tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_cli_home_variable_wins_over_the_home_folder() {
+        let home = Some(PathBuf::from("/home/me"));
+        let set = |name: &str| match name {
+            "CODEX_HOME" => Some(OsString::from("/elsewhere/codex")),
+            "GROK_HOME" => Some(OsString::from("/elsewhere/grok")),
+            "CLAUDE_CONFIG_DIR" => Some(OsString::from("")),
+            _ => None,
+        };
+        let pick = |agent: &str| super::resolve_default_home(agent, set, home.clone());
+        assert_eq!(pick("codex"), Some(PathBuf::from("/elsewhere/codex")));
+        assert_eq!(pick("grok"), Some(PathBuf::from("/elsewhere/grok")));
+        // Set but empty means unset, as the CLIs read it.
+        assert_eq!(pick("claude"), Some(PathBuf::from("/home/me").join(".claude")));
+        assert_eq!(pick("gemini"), Some(PathBuf::from("/home/me").join(".gemini")));
+        let unset = |_: &str| None;
+        assert_eq!(
+            super::resolve_default_home("codex", unset, home.clone()),
+            Some(PathBuf::from("/home/me").join(".codex"))
+        );
+        // The variable is enough even without a home folder.
+        assert_eq!(
+            super::resolve_default_home("codex", set, None),
+            Some(PathBuf::from("/elsewhere/codex"))
+        );
     }
 }
 
