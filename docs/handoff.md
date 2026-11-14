@@ -8,7 +8,10 @@ pane's right-click menu, and pick an agent, or a profile of it. The same agent
 is offered too, as a new chat, for when a conversation has grown too long.
 From the phone, ask the [main agent](telegram.md): its `hand_off` tool does the
 same, with or without notes, and reports back how the new pane got on. A pane
-in a parked project can't hand off until the project is woken.
+in a parked project can't hand off until the project is woken, and a handoff
+waiting for notes when its project is parked, removed or the pane closed opens
+nothing and says so ("_project_ was parked, so the handoff stopped before
+opening anything. Wake it and hand off again.").
 
 ## What is passed on
 
@@ -27,7 +30,10 @@ Codex's and Grok's reasoning. No file holds it, so it can't be copied. Tick
 to write handoff notes (what you want, what it did and why, what it was about to
 do, open questions, risks, anything it knows that isn't written down), waits up
 to ten minutes for it to finish, and puts them first. It's remembered, and only
-asked of an agent sitting at its prompt; the progress toast has **Skip**.
+asked of an agent Keel has seen running and sitting at its prompt; the progress
+toast has **Skip**. The new pane's prompt is typed only once its agent is seen
+running, within 15 seconds; otherwise nothing is typed and the toast says the
+agent didn't start, and where the conversation was saved.
 
 ## Where it goes
 
@@ -60,8 +66,9 @@ where things stand.
 | Grok Build | `<home>/sessions/<cwd>/<id>/updates.jsonl` | The event stream, not `chat_history.jsonl`, which compaction rewrites. MCP calls are shown by the tool `use_tool` called. |
 | opencode | `opencode export <id>` | Its database changes shape between releases; the export doesn't. |
 
-`<config>` and `<home>` are the CLI's own (`~/.claude`, `~/.codex`, `~/.grok`)
-or the profile's folder under Keel's `accounts/`. A pane is tied to one
+`<config>` and `<home>` are the profile's folder under Keel's `accounts/`, or
+for the default login `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME` when set,
+else the CLI's own (`~/.claude`, `~/.codex`, `~/.grok`). A pane is tied to one
 conversation by the id its CLI reported through hooks or, for Codex and Grok
 Build on Windows, that Keel read from the CLI's own files after Enter (see
 [agent activity](agent-activity.md#persistence)). So Claude Code, Codex, Grok
