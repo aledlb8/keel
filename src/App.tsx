@@ -69,6 +69,7 @@ import {
 import { pickProjectFolder, statePath } from "@/lib/backend";
 import { startCloseGuard } from "@/lib/closeGuard";
 import { cycleEditorTab } from "@/lib/editorTabs";
+import { inFrontOf } from "@/lib/inFront";
 import { onHostLost } from "@/lib/invoke";
 import { lookingAt } from "@/lib/island";
 import {
@@ -373,9 +374,7 @@ export default function App() {
       // a terminal — a sidebar row opens its own menu on the same keys.
       if (isPaneMenuKey(event)) {
         if (modalOpen || !fromTerminal(event.target)) return;
-        const project = keel.projects.find((item) => item.id === keel.activeProjectId);
-        const paneId =
-          paneOfTarget(event.target) ?? mainDeckOf(project, keel.screens)?.focused;
+        const paneId = paneOfTarget(event.target) ?? inFrontOf(keel).focused;
         if (paneId && openPaneMenu(paneId)) {
           event.preventDefault();
           event.stopPropagation();
@@ -557,7 +556,10 @@ export default function App() {
       }
 
       if (!project) return;
-      const shown = mainDeckOf(project, state.screens);
+      // The deck in front and its focused pane as drawn — what the menu bar
+      // and the switcher act on too.
+      const front = inFrontOf(state);
+      const shown = front.deck;
 
       switch (matched.action) {
         case "overview":
@@ -606,11 +608,11 @@ export default function App() {
           break;
       }
 
-      const focused = shown?.focused;
-      if (!focused) return;
       // A parked project's terminals are not on screen: keys aimed at the
-      // focused pane must not close, split or move one you cannot see.
-      if (isParked(project) && !shown?.panes[focused]?.editor) return;
+      // focused pane must not close, split or move one you cannot see, so
+      // there it is an editor the canvas draws, or nothing.
+      const focused = front.focused;
+      if (!focused) return;
 
       switch (matched.action) {
         case "movePane":
@@ -697,10 +699,10 @@ export default function App() {
     newDeck: () => project && useKeel.getState().addDeck(project.id),
     showOverview: () => setOverview(true),
     deckToWindow: () => project && deck && useKeel.getState().openScreen(project.id, deck.id),
-    fullscreenPane: () =>
-      project &&
-      deck?.focused &&
-      useKeel.getState().toggleZoom(project.id, deck.focused),
+    fullscreenPane: () => {
+      const { project: front, focused } = inFrontOf(useKeel.getState());
+      if (front && focused) useKeel.getState().toggleZoom(front.id, focused);
+    },
     balance: () => project && useKeel.getState().balanceLayout(project.id),
     nextPane: () => project && useKeel.getState().cyclePane(project.id, 1),
     prevPane: () => project && useKeel.getState().cyclePane(project.id, -1),
@@ -728,18 +730,20 @@ export default function App() {
       goToDeck(project.id, deckId);
       setOverview(false);
     },
-    splitRight: () =>
-      project &&
-      deck?.focused &&
-      useKeel.getState().duplicatePane(project.id, deck.focused, "row"),
-    splitDown: () =>
-      project &&
-      deck?.focused &&
-      useKeel.getState().duplicatePane(project.id, deck.focused, "column"),
-    closePane: () =>
-      project &&
-      deck?.focused &&
-      useWorkspace.getState().closePaneSafely(project.id, deck.focused),
+    // The pane in front as drawn, read when chosen (`inFrontOf`): in a parked
+    // project an editor, never a hidden terminal.
+    splitRight: () => {
+      const { project: front, focused } = inFrontOf(useKeel.getState());
+      if (front && focused) useKeel.getState().duplicatePane(front.id, focused, "row");
+    },
+    splitDown: () => {
+      const { project: front, focused } = inFrontOf(useKeel.getState());
+      if (front && focused) useKeel.getState().duplicatePane(front.id, focused, "column");
+    },
+    closePane: () => {
+      const { project: front, focused } = inFrontOf(useKeel.getState());
+      if (front && focused) void useWorkspace.getState().closePaneSafely(front.id, focused);
+    },
     reopenClosed: () => {
       const paneId = reopenClosed();
       if (!paneId) return;

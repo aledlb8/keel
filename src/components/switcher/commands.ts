@@ -23,6 +23,7 @@ import {
 import type { MenuEntry } from "@/components/menu/MenuEntries";
 import type { TitlebarActions } from "@/components/Titlebar";
 import { ask } from "@/lib/ask";
+import { inFrontOf } from "@/lib/inFront";
 import { shortcutKeys } from "@/lib/keymap";
 import {
   flattenMenu,
@@ -32,8 +33,6 @@ import {
   type MenuNode,
 } from "@/lib/menuCommands";
 import { isParked } from "@/lib/parking";
-import { mainDeckOf } from "@/lib/screens";
-import { listPanes } from "@/lib/tree";
 import { sendDeckToNextScreen } from "@/state/navigation";
 import { useKeel } from "@/state/store";
 
@@ -71,14 +70,14 @@ const RESTING = new Set([
   "keyboard shortcuts",
 ]);
 
-/** The main window's scope: the project in front, the deck it shows, its focused pane. */
+/**
+ * The main window's scope: the project in front, the deck it shows, its
+ * focused pane — what the menu bar and the shortcuts act on (`inFrontOf`), so
+ * never a parked project's hidden terminal.
+ */
 export function mainScope(): SwitcherScope {
-  const state = useKeel.getState();
-  const project = state.projects.find((item) => item.id === state.activeProjectId) ?? null;
-  const deck = mainDeckOf(project, state.screens);
-  const paneId =
-    deck?.focused && listPanes(deck.tree).includes(deck.focused) ? deck.focused : null;
-  return { projectId: project?.id ?? null, deckId: deck?.id ?? null, paneId };
+  const { project, deck, focused } = inFrontOf(useKeel.getState());
+  return { projectId: project?.id ?? null, deckId: deck?.id ?? null, paneId: focused };
 }
 
 /** Words a command answers to besides its own name. */

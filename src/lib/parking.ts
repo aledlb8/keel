@@ -333,6 +333,16 @@ function editorsOnly(deck: Deck): Deck {
 }
 
 /**
+ * One deck as the canvas draws it: a parked project's with its terminals
+ * taken out, focused and zoomed only on what is left. Anything that acts on
+ * "the focused pane" or moves focus by layout goes by this, never by the
+ * saved deck, so it cannot land on a terminal that is not on screen.
+ */
+export function drawnDeck(project: Project, deck: Deck): Deck {
+  return isParked(project) ? editorsOnly(deck) : deck;
+}
+
+/**
  * What the canvas may draw: parked projects with their terminals taken out,
  * so nothing attaches to a process that is not there. Editor panes run
  * nothing and stay, laid out among themselves. The same array when nothing

@@ -80,7 +80,8 @@ import type { Agent } from "@/lib/types";
 import { lookingAt, waitingPanes } from "@/lib/island";
 import { isParked } from "@/lib/parking";
 import { showBackups } from "@/lib/recovery";
-import { mainDeckOf, poppedOutHome, screenOfDeck } from "@/lib/screens";
+import { inFrontOf } from "@/lib/inFront";
+import { poppedOutHome, screenOfDeck } from "@/lib/screens";
 import { deckShortcutKeys, shortcutKeys } from "@/lib/keymap";
 import { quietActive } from "@/lib/settings";
 import { listPanes } from "@/lib/tree";
@@ -144,21 +145,13 @@ export async function pickProjectFolder(workspaceId?: string) {
 // entry is built when its menu opens, so what is disabled and which deck is
 // ticked describe the window as it is right now.
 
-/** What the menu bar acts on: the project in front, its deck, its focused pane. */
+/**
+ * What the menu bar acts on: the project in front, its deck, its focused
+ * pane — the same answer the shortcuts and the switcher use (`inFrontOf`).
+ */
 function inFront() {
   const state = useKeel.getState();
-  const project =
-    state.projects.find((item) => item.id === state.activeProjectId) ?? null;
-  const deck = mainDeckOf(project, state.screens);
-  // A parked project's terminals are not on screen; only an editor can be the
-  // pane these menus act on there.
-  const focused =
-    deck?.focused &&
-    listPanes(deck.tree).includes(deck.focused) &&
-    (!isParked(project) || deck.panes[deck.focused]?.editor)
-      ? deck.focused
-      : null;
-  return { state, project, deck, focused };
+  return { state, ...inFrontOf(state) };
 }
 
 export function projectBarMenu(actions: TitlebarActions): MenuEntry[] {
@@ -376,8 +369,8 @@ export function viewBarMenu(
   sidebarVisible: boolean,
   inspectorVisible: boolean,
 ): MenuEntry[] {
-  const { deck, focused } = inFront();
-  const zoomed = Boolean(focused && deck?.zoomed === focused);
+  const { project, deck, drawn, focused } = inFront();
+  const zoomed = Boolean(focused && drawn?.zoomed === focused);
 
   return [
     {
@@ -424,7 +417,7 @@ export function viewBarMenu(
       label: "Even out every split",
       icon: Columns3,
       shortcut: shortcutKeys("balance"),
-      disabled: !deck?.tree,
+      disabled: !drawn?.tree,
       onSelect: actions.balance,
     },
     {
@@ -432,7 +425,8 @@ export function viewBarMenu(
       label: "Open the deck in its own window",
       icon: AppWindow,
       shortcut: shortcutKeys("deckToWindow"),
-      disabled: !deck,
+      // Nothing in a parked deck runs to show there.
+      disabled: !deck || isParked(project),
       onSelect: actions.deckToWindow,
     },
     { kind: "separator" },
