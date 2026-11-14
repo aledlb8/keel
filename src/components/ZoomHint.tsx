@@ -1,6 +1,6 @@
 /**
  * What a zoom key just did, said for a moment under the top bar: "Terminal
- * text 16 px". Ctrl+= and Ctrl+- change every terminal at once, and only
+ * text 16 px". Ctrl+plus and Ctrl+minus change every terminal at once, and only
  * after you let go of the key (`lib/terminalLook.ts`), so without this a press
  * would look like it did nothing until the panes caught up. It is not a
  * toast: a pill in the island's shape just under the bar, drawn like a menu,

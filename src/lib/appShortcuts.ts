@@ -13,7 +13,7 @@
  *    (`chromeKeyGoesToTerminal`): there it is history search, not a reload.
  */
 
-import { matchShortcut, type Chord } from "./keymap.ts";
+import { deckIndexOf, matchShortcut, type Chord } from "./keymap.ts";
 
 /** Enough of a keydown to recognise browser reload/zoom and app chords. */
 export type ShortcutEvent = Chord & { repeat?: boolean };
@@ -66,23 +66,34 @@ export function isWindowManagementAction(action: string): boolean {
  * (the numpad's too), whether or not they match an app shortcut. Cmd is
  * treated like Ctrl so the same intercept covers macOS WebKit.
  */
-export function isBrowserChromeKey(event: {
-  code: string;
-  ctrlKey: boolean;
-  metaKey?: boolean;
-  altKey?: boolean;
-}): boolean {
+export function isBrowserChromeKey(event: ZoomKey): boolean {
   if (event.code === "F5") return true;
   if (!(event.ctrlKey || event.metaKey)) return false;
   return event.code === "KeyR" || zoomStep(event) !== null;
 }
 
-const ZOOM_STEPS = new Map<string, -1 | 0 | 1>([
-  ["Equal", 1],
+/** Enough of a keydown to tell a zoom chord: the character as well as the key. */
+export interface ZoomKey {
+  key: string;
+  code: string;
+  ctrlKey: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+}
+
+/** The characters that zoom, on whichever key the layout puts them. */
+const ZOOM_CHARACTERS = new Map<string, -1 | 0 | 1>([
+  ["+", 1],
+  ["=", 1],
+  ["-", -1],
+  ["_", -1],
+  ["0", 0],
+]);
+
+/** The numpad is the same on every layout, so it is read by physical key. */
+const NUMPAD_STEPS = new Map<string, -1 | 0 | 1>([
   ["NumpadAdd", 1],
-  ["Minus", -1],
   ["NumpadSubtract", -1],
-  ["Digit0", 0],
   ["Numpad0", 0],
 ]);
 
@@ -94,18 +105,28 @@ const ZOOM_STEPS = new Map<string, -1 | 0 | 1>([
  * piece of chrome along with the terminals. They are caught as browser keys
  * above whatever happens, and given this meaning instead — which is why they
  * are not in the keymap and cannot be rebound: rebinding would hand them back
- * to the browser. Ctrl+= is also Ctrl++ (the same key, with or without Shift).
+ * to the browser.
+ *
+ * Read by the character (`key`), not the physical key (`code`), because the
+ * character is what people are told and what layouts move: on Spanish and
+ * German "+" is right of "P" (US "]"), "-" is where US has "/", and "=" is
+ * Shift+0 — read by physical key, Ctrl+= reset the size there and Ctrl++ did
+ * nothing. So "+" or "=" grows (one key on US, with or without Shift), "-" or
+ * "_" shrinks, "0" resets. Two exceptions:
+ *  - The digit row's 1-9 are the deck chords on every layout (the keymap reads
+ *    them by physical key), so French, which types "-" and "_" on 6 and 8,
+ *    keeps them.
+ *  - The numpad goes by physical key; with Num Lock off its 0 is Insert, and
+ *    Ctrl+Insert copies in a terminal.
  * Not with Alt: Windows reports AltGr as Ctrl+Alt, and AltGr with these keys
- * types a character on some layouts (German "}" and "\").
+ * types a character on some layouts (German "}" and "\", Spanish "]").
  */
-export function zoomStep(event: {
-  code: string;
-  ctrlKey: boolean;
-  metaKey?: boolean;
-  altKey?: boolean;
-}): -1 | 0 | 1 | null {
+export function zoomStep(event: ZoomKey): -1 | 0 | 1 | null {
   if (!(event.ctrlKey || event.metaKey) || event.altKey) return null;
-  return ZOOM_STEPS.get(event.code) ?? null;
+  const numpad = NUMPAD_STEPS.get(event.code);
+  if (numpad !== undefined) return event.key === "Insert" ? null : numpad;
+  if (deckIndexOf(event.code) !== null) return null;
+  return ZOOM_CHARACTERS.get(event.key) ?? null;
 }
 
 /** The keydown landed in a terminal: xterm's helper textarea has the caret. */

@@ -14,12 +14,23 @@ import {
   type ShortcutEvent,
 } from "./appShortcuts.ts";
 
+/** What a US layout types on these keys, unshifted and shifted. */
+const US: Record<string, [string, string]> = {
+  Equal: ["=", "+"],
+  Minus: ["-", "_"],
+  Digit0: ["0", ")"],
+  Digit1: ["1", "!"],
+  KeyR: ["r", "R"],
+};
+
 function key(
   code: string,
-  mods: Partial<Omit<ShortcutEvent, "code">> = {},
-): ShortcutEvent {
+  mods: Partial<Omit<ShortcutEvent, "code"> & { key: string }> = {},
+): ShortcutEvent & { key: string } {
+  const typed = US[code]?.[mods.shiftKey ? 1 : 0] ?? code;
   return {
     code,
+    key: typed,
     ctrlKey: false,
     shiftKey: false,
     altKey: false,
@@ -27,6 +38,11 @@ function key(
     repeat: false,
     ...mods,
   };
+}
+
+/** A keydown on a given layout: the physical key, and the character it types. */
+function on(code: string, typed: string, mods: Partial<Omit<ShortcutEvent, "code">> = {}) {
+  return key(code, { ctrlKey: true, ...mods, key: typed });
 }
 
 describe("isBrowserChromeKey", () => {
@@ -108,6 +124,62 @@ describe("zoomStep", () => {
     assert.equal(zoomStep(key("Digit0", { ctrlKey: true, altKey: true })), null);
     assert.equal(zoomStep(key("KeyR", { ctrlKey: true })), null);
     assert.equal(zoomStep(key("Digit1", { ctrlKey: true })), null);
+    // Ctrl+) on a US layout is no zoom chord.
+    assert.equal(zoomStep(key("Digit0", { ctrlKey: true, shiftKey: true })), null);
+  });
+
+  it("follows the character on a Spanish layout", () => {
+    // "+" sits right of "P", "-" where US has "/", and "=" is Shift+0.
+    assert.equal(zoomStep(on("BracketRight", "+")), 1);
+    assert.equal(zoomStep(on("Digit0", "=", { shiftKey: true })), 1);
+    assert.equal(zoomStep(on("Slash", "-")), -1);
+    assert.equal(zoomStep(on("Slash", "_", { shiftKey: true })), -1);
+    assert.equal(zoomStep(on("Digit0", "0")), 0);
+    // The keys where US has "=" and "-" type "¡" and "'" here: no zoom.
+    assert.equal(zoomStep(on("Equal", "¡")), null);
+    assert.equal(zoomStep(on("Minus", "'")), null);
+    assert.equal(zoomStep(on("BracketRight", "*", { shiftKey: true })), null);
+    // AltGr with "+" types "]".
+    assert.equal(zoomStep(on("BracketRight", "]", { altKey: true })), null);
+  });
+
+  it("follows the character on German and French layouts too", () => {
+    assert.equal(zoomStep(on("BracketRight", "+")), 1);
+    assert.equal(zoomStep(on("Digit0", "}", { altKey: true })), null);
+    // French: "=" and "+" on one key, 0 is Shift+à.
+    assert.equal(zoomStep(on("Equal", "=")), 1);
+    assert.equal(zoomStep(on("Equal", "+", { shiftKey: true })), 1);
+    assert.equal(zoomStep(on("Digit0", "0", { shiftKey: true })), 0);
+    assert.equal(zoomStep(on("Digit0", "à")), null);
+  });
+
+  it("leaves the digit row's 1 to 9 to the deck chords whatever they type", () => {
+    // French types "-" on 6 and "_" on 8; Ctrl+6 is still deck 6.
+    assert.equal(zoomStep(on("Digit6", "-")), null);
+    assert.equal(zoomStep(on("Digit8", "_")), null);
+    assert.equal(isBrowserChromeKey(on("Digit6", "-")), false);
+  });
+
+  it("reads the numpad by its keys, but lets Ctrl+Insert copy", () => {
+    assert.equal(zoomStep(on("NumpadAdd", "+")), 1);
+    assert.equal(zoomStep(on("NumpadSubtract", "-")), -1);
+    assert.equal(zoomStep(on("Numpad0", "0")), 0);
+    // Num Lock off: the numpad's 0 is Insert.
+    assert.equal(zoomStep(on("Numpad0", "Insert")), null);
+  });
+
+  it("catches every zoom chord as a browser key, so the page itself never zooms", () => {
+    for (const chord of [
+      on("BracketRight", "+"),
+      on("Slash", "-"),
+      on("Digit0", "=", { shiftKey: true }),
+      on("Equal", "="),
+      on("Minus", "_", { shiftKey: true }),
+      on("NumpadAdd", "+"),
+      on("Equal", "+", { metaKey: true, ctrlKey: false }),
+    ]) {
+      assert.equal(isBrowserChromeKey(chord), true, `${chord.code} ${chord.key}`);
+    }
   });
 });
 

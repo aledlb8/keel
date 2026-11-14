@@ -256,7 +256,8 @@ function TerminalSection({
       />
       <Row
         label="Text size"
-        hint={`Ctrl+= and Ctrl+- change it from anywhere; Ctrl+0 goes back to ${FONT_SIZE.default}.`}
+        // Plus and minus wherever the layout puts them (see `zoomStep`).
+        hint={`Ctrl+plus and Ctrl+minus change it from anywhere; Ctrl+0 goes back to ${FONT_SIZE.default}.`}
         control={(labelId) => (
           <Stepper
             labelId={labelId}
