@@ -207,8 +207,8 @@ checkpoints described in [review](review.md#turn-checkpoints).
 
 ### Activity trail
 
-For Claude Code, Codex and Grok Build panes whose agent is running and whose
-conversation is linked, one background thread (`keel-trail`,
+For Claude Code, Codex and Grok Build panes of awake projects whose agent is
+running and whose conversation is linked, one background thread (`keel-trail`,
 `src-tauri/src/trail.rs`) follows the conversation file:
 
 | CLI | File |
@@ -217,8 +217,11 @@ conversation is linked, one background thread (`keel-trail`,
 | Codex | `<home>/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, or `archived_sessions/` |
 | Grok Build | `<home>/sessions/<cwd>/<id>/updates.jsonl`, and `signals.json` beside it |
 
-`<home>` is the CLI's own folder or the profile's under Keel's `accounts/`, as
-for [handoff](handoff.md#reading-each-cli). The thread stats each file about once
+`<home>` is the profile's folder under Keel's `accounts/`, or for the default
+login `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME` from Keel's own
+environment (set but empty counts as unset), else `~/.claude`, `~/.codex` or
+`~/.grok`; the same rule serves Codex capture, hand-off and plan limits (see
+[handoff](handoff.md#reading-each-cli)). The thread stats each file about once
 a second and reads only the complete lines added since; a file that shrank, was
 recreated or whose first bytes changed is read afresh, and one already long is
 picked up from its last 4 MB. A missing file is looked for again after 5
@@ -239,7 +242,10 @@ when no call is in flight), the first line of what the agent last said while it
 waits (or the call it is on), is done or has failed, and nothing when idle. A
 new prompt clears the last message and the file list. A changed conversation ID
 (`/clear`, `/new`) restarts the tail and drops the old summary; late updates
-for the previous conversation are ignored.
+for the previous conversation are ignored. Each request to change what is
+followed carries a number that only grows, so one that lands late can't undo a
+newer one. Parked projects' panes are not followed; waking a project follows
+them again.
 
 Context fill comes from Claude's latest main-thread usage record (input, cache
 and output tokens) against `max_input_tokens` for that exact model in Claude
@@ -256,10 +262,23 @@ finish you watched counts. It waits for the screen to settle (800 ms of quiet,
 6 seconds at most) and sends one message per finished turn; a pane at rest gets
 it at once. The queue holds when the last turn failed or was cancelled, when
 Keel can't tell how it ended (including a sent message that didn't start a turn
-within 20 seconds), and while the agent waits for an answer, a hold that lifts
-when the turn carries on. Messages belong to the agent process they were queued
-for: an exit, a restart or closing the pane drops them, with a toast that can
-copy them. The queue lives in memory only.
+within 20 seconds), while the agent waits for an answer, a hold that lifts
+when the turn carries on, and while you have an unsent draft in the agent's
+prompt (`src/lib/composerDraft.ts`: typed or pasted text, cleared by Enter,
+`Ctrl+C`, `Ctrl+U` or deleting it all; keys during a question and text Keel
+types itself don't count), a hold that lifts when the draft is sent or cleared
+or on **Resume**. Messages belong to the agent process they were queued for: an
+exit, a restart or closing the pane drops them, with a toast that can copy
+them. The queue lives in memory only.
+
+Everything that types into a pane (`terminalType`: the queue, Send to agent,
+Send to several panes, first prompts, hand-off, the main agent's
+`send_to_pane`, a peek's typed answer) requires that the pane's agent has been
+seen in this shell generation, by the process watcher or a hook
+(`src/state/typing.ts`); otherwise a message would land at a shell prompt and
+each line would run, so nothing is typed. Each typer holds the pane from its
+paste to its Enter and the next waits its turn (`src/lib/typingLock.ts`). Key
+presses (a peek's keys, `press_key`) take neither.
 
 ### Parked projects
 
@@ -267,9 +286,11 @@ A parked project's panes have no process. Parking clears their status, `doneAt`,
 turn clocks and `exited` flag, and they are left out of the supervisor, the
 status tracker (so turn clocks and alerts), F8 and the waiting lists, the board,
 the switcher, peek and history, the restore count, hand-off, pop-out and windows
-of their own (`paneRefs` and `awakeProjects` in `src/lib/island.ts`;
-`src/lib/parking.ts`). The main agent sees the project as parked, with no pane
-IDs.
+of their own, the activity trail, the usage meter's running CLIs, and every
+list of agents to act on: Send to several panes, the Send to agent picker,
+Send when it finishes and the away log (`paneRefs` and `awakeProjects` in
+`src/lib/island.ts`; `isAwakePane` in `src/lib/parking.ts`). The main agent
+sees the project as parked, with no pane IDs.
 
 ## Persistence
 
