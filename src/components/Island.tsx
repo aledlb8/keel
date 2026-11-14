@@ -35,31 +35,30 @@ import {
 import { Popover } from "radix-ui";
 import {
   ArrowUpRight,
-  FileSearch,
+  ChevronRight,
   FileText,
   FolderOpen,
-  FolderPlus,
-  Keyboard,
   Layers,
-  LayoutGrid,
   LoaderCircle,
-  PanelLeft,
-  PanelRight,
-  Plus,
   Search,
-  Send,
   ShieldCheck,
-  SquareTerminal,
-  UsersRound,
+  Square,
+  SquareCheck,
 } from "lucide-react";
 
 import { AgentMark } from "@/components/AgentMark";
 import { STATUS_COLOR, StatusDot } from "@/components/StatusDot";
 import { FileIcon } from "@/components/inspector/FileIcon";
+import {
+  mainScope,
+  switcherCommands,
+  type SwitcherScope,
+  type ViewState,
+} from "@/components/switcher/commands";
 import { useFileMatches } from "@/components/switcher/useFileMatches";
 import type { TitlebarActions } from "@/components/Titlebar";
 import { StatusLight } from "@/components/VpnDialog";
-import { WorkspaceGlyph, WorkspaceMark } from "@/components/WorkspaceMark";
+import { WorkspaceMark } from "@/components/WorkspaceMark";
 import * as backend from "@/lib/backend";
 import { freshAgents, paneCount } from "@/lib/closedPanes";
 import {
@@ -123,11 +122,13 @@ function countPill(status: NeedsYou): CSSProperties {
 
 export interface IslandProps {
   actions: TitlebarActions;
+  /** Which docks are open, for the switcher's show-and-hide commands. */
+  view?: ViewState | undefined;
   /** Called after the island moves you somewhere, so covering views can lift. */
   onNavigate: () => void;
 }
 
-export function Island({ actions, onNavigate }: IslandProps) {
+export function Island({ actions, view, onNavigate }: IslandProps) {
   const projects = useKeel((state) => state.projects);
   const workspaces = useKeel((state) => state.workspaces);
   const activeProjectId = useKeel((state) => state.activeProjectId);
@@ -552,6 +553,7 @@ export function Island({ actions, onNavigate }: IslandProps) {
             working={working}
             agentById={agentById}
             actions={actions}
+            view={view}
             hasProject={project !== null}
             activeProjectId={activeProjectId}
             onJump={jump}
@@ -665,6 +667,8 @@ interface Entry {
   search: string[];
   leading: ReactNode;
   trailing?: ReactNode;
+  /** An action shown before anything is typed. */
+  resting?: boolean;
   run: () => void;
 }
 
@@ -686,6 +690,8 @@ function Switcher({
   working,
   agentById,
   actions,
+  view,
+  scope,
   hasProject,
   activeProjectId,
   onJump,
@@ -695,7 +701,11 @@ function Switcher({
   waiting: WaitingPane[];
   working: PaneRef[];
   agentById: Map<string, Agent>;
-  actions: TitlebarActions;
+  /** The main window's actions; null in a window of its own. */
+  actions: TitlebarActions | null;
+  view?: ViewState | undefined;
+  /** Which pane, deck and project the actions are for; the main window's by default. */
+  scope?: SwitcherScope | undefined;
   hasProject: boolean;
   activeProjectId: string | null;
   onJump: (paneId: string) => void;
@@ -966,43 +976,47 @@ function Switcher({
       });
     }
 
-    const action = (
-      id: string,
-      label: string,
-      icon: ReactNode,
-      run: () => void,
-      keys?: string,
-    ): Entry => ({
-      id: `action:${id}`,
-      group: "Actions",
-      label,
-      search: [label],
-      leading: <Tile>{icon}</Tile>,
-      trailing: keys ? <Keys>{keys}</Keys> : undefined,
-      run: () => {
-        onClose();
-        run();
-      },
-    });
-
-    result.push(
-      ...(hasProject
-        ? [
-            action("terminals", "Add terminals", <Plus className="size-3.5" />, actions.addTerminals, shortcutKeys("addTerminals")),
-            action("deck", "New deck", <SquareTerminal className="size-3.5" />, actions.newDeck, shortcutKeys("newDeck")),
-            action("overview", "Overview of every deck", <LayoutGrid className="size-3.5" />, actions.showOverview, shortcutKeys("overview")),
-          ]
-        : []),
-      action("folder", "Add a folder", <FolderPlus className="size-3.5" />, actions.addFolder),
-      action("workspace", "New workspace", <WorkspaceGlyph className="size-3.5" />, actions.addWorkspace),
-      action("agents", "Agents & profiles", <UsersRound className="size-3.5" />, actions.openCatalogue),
-      action("vpn", "Private VPN", <ShieldCheck className="size-3.5" />, actions.openVpn),
-      action("telegram", "Telegram main agent", <Send className="size-3.5" />, actions.openTelegram),
-      action("sidebar", "Collapse or expand the sidebar", <PanelLeft className="size-3.5" />, actions.toggleSidebar, shortcutKeys("toggleSidebar")),
-      action("inspector", "Collapse or expand files and git", <PanelRight className="size-3.5" />, actions.toggleInspector, shortcutKeys("toggleInspector")),
-      action("findInFiles", "Find in files", <FileSearch className="size-3.5" />, actions.findInFiles, shortcutKeys("findInFiles")),
-      action("shortcuts", "Keyboard shortcuts", <Keyboard className="size-3.5" />, actions.showShortcuts),
-    );
+    // Whatever the menus can do to this pane, deck, project and the app.
+    for (const command of switcherCommands(scope ?? mainScope(), actions, view ?? null)) {
+      const Icon = command.icon;
+      result.push({
+        id: `action:${command.key}`,
+        group: "Actions",
+        label: command.label,
+        ...(command.detail ? { detail: command.detail } : {}),
+        search: command.search,
+        leading: (
+          <Tile>
+            {command.leading ??
+              (Icon ? (
+                <Icon className="size-3.5" />
+              ) : command.checked !== undefined ? (
+                command.checked ? (
+                  <SquareCheck className="size-3.5" />
+                ) : (
+                  <Square className="size-3.5" />
+                )
+              ) : (
+                <ChevronRight className="size-3.5" />
+              ))}
+          </Tile>
+        ),
+        trailing:
+          command.shortcut || command.checked !== undefined ? (
+            <span className="flex items-center gap-2">
+              {command.checked !== undefined ? (
+                <span className="text-small text-faint">{command.checked ? "On" : "Off"}</span>
+              ) : null}
+              {command.shortcut ? <Keys>{command.shortcut}</Keys> : null}
+            </span>
+          ) : undefined,
+        resting: command.resting === true,
+        run: () => {
+          onClose();
+          command.run();
+        },
+      });
+    }
 
     return result;
   }, [
@@ -1016,8 +1030,9 @@ function Switcher({
     sidebar,
     closed,
     activeProjectId,
-    hasProject,
     actions,
+    view,
+    scope,
     query,
     now,
     onJump,
@@ -1033,7 +1048,12 @@ function Switcher({
       group === "Files"
         ? fileEntries
         : ranked
-            .filter((entry) => entry.group === group)
+            .filter(
+              (entry) =>
+                entry.group === group &&
+                // Every menu's actions are a search away; a few show at rest.
+                (searching || group !== "Actions" || entry.resting),
+            )
             .slice(0, searching ? 8 : RESTING_LIMIT[group]),
     );
   }, [entries, fileEntries, query]);

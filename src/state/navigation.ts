@@ -7,7 +7,29 @@
 
 import { toast } from "sonner";
 
+import { displayAt, displaysInOrder, sameDisplay, windowOfDeck } from "../lib/screens.ts";
+import { displays, windowBounds } from "../lib/windows.ts";
 import { useKeel } from "./store.ts";
+
+/**
+ * Send a deck to the next monitor along, left to right and wrapping: onto the
+ * window already there, home to the main window if that is there, or into a
+ * new window filling it.
+ */
+export async function sendDeckToNextScreen(deckId: string): Promise<void> {
+  const [monitors, places] = await Promise.all([displays(), windowBounds()]);
+  const ordered = displaysInOrder(monitors);
+  if (ordered.length < 2) {
+    toast("There is no other screen to send it to");
+    return;
+  }
+  const state = useKeel.getState();
+  const bounds = places.get(windowOfDeck(state.screens, deckId));
+  const here = bounds ? displayAt(ordered, bounds) : null;
+  const index = here ? ordered.findIndex((display) => sameDisplay(display, here)) : -1;
+  const next = ordered[(index + 1) % ordered.length];
+  if (next) state.showDeckOn(deckId, next.name);
+}
 
 /**
  * Reopen the most recently closed pane or deck, or the entry `entryId`, and go

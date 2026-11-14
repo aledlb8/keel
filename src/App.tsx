@@ -636,7 +636,11 @@ export default function App() {
     <div className="flex h-full flex-col text-foreground">
       <Titlebar
         island={
-          <Island actions={actions} onNavigate={() => setOverview(false)} />
+          <Island
+            actions={actions}
+            view={{ sidebar, inspector }}
+            onNavigate={() => setOverview(false)}
+          />
         }
         sidebarVisible={sidebar}
         inspectorVisible={inspector}

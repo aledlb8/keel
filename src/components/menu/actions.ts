@@ -733,6 +733,7 @@ export function deckMenu(projectId: string, deckId: string): MenuEntry[] {
             kind: "item",
             label: "Open in its own window",
             icon: AppWindow,
+            shortcut: shortcutKeys("deckToWindow"),
             onSelect: () => state.openScreen(projectId, deckId),
           },
         ] satisfies MenuEntry[])),
