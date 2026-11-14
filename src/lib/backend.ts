@@ -55,9 +55,22 @@ export interface FollowSpec {
   root: string;
 }
 
+let trailCall = 0;
+
+/**
+ * The number for the next `trail_follow` call: always larger than the last,
+ * and than any this window made before a reload, since it starts from the
+ * clock. Rust keeps the set from the highest number it has seen, so a call
+ * that lands late cannot put back a set the window has moved past.
+ */
+export function nextTrailCall(now = Date.now()): number {
+  trailCall = Math.max(trailCall + 1, now);
+  return trailCall;
+}
+
 /** Follow exactly these panes for their activity trail. */
 export function trailFollow(panes: FollowSpec[]): Promise<void> {
-  return invoke("trail_follow", { panes });
+  return invoke("trail_follow", { call: nextTrailCall(), panes });
 }
 
 export function loadState(): Promise<PersistedState | null> {

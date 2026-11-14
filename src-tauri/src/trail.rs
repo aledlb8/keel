@@ -109,18 +109,37 @@ struct Wanted {
     revision: u64,
     panes: Vec<FollowSpec>,
     running: bool,
+    /// The window's number for the set in `panes`. Calls are checked against
+    /// the registered roots before the lock is taken, so two sent a moment
+    /// apart can arrive the other way round; the older must not win.
+    call: u64,
+}
+
+impl Wanted {
+    /// Take `panes` as the set to follow, unless a later call already gave
+    /// one. True when what is followed changed.
+    fn accept(&mut self, call: u64, panes: Vec<FollowSpec>) -> bool {
+        if call <= self.call {
+            return false;
+        }
+        self.call = call;
+        if self.panes == panes {
+            return false;
+        }
+        self.panes = panes;
+        self.revision += 1;
+        true
+    }
 }
 
 impl TrailManager {
-    fn follow(&self, app: &AppHandle, panes: Vec<FollowSpec>) {
+    fn follow(&self, app: &AppHandle, call: u64, panes: Vec<FollowSpec>) {
         let Ok(mut wanted) = self.shared.wanted.lock() else {
             return;
         };
-        if wanted.panes == panes {
+        if !wanted.accept(call, panes) {
             return;
         }
-        wanted.panes = panes;
-        wanted.revision += 1;
         let start = !wanted.running && !wanted.panes.is_empty();
         wanted.running |= start;
         drop(wanted);
@@ -140,15 +159,16 @@ impl TrailManager {
     }
 }
 
-/// Follow exactly these panes; any others stop being followed.
+/// Follow exactly these panes; any others stop being followed. `call` grows
+/// with every call the window makes; one older than the last taken is stale.
 #[tauri::command]
-pub async fn trail_follow(app: AppHandle, panes: Vec<FollowSpec>) {
+pub async fn trail_follow(app: AppHandle, call: u64, panes: Vec<FollowSpec>) {
     let panes: Vec<FollowSpec> = panes
         .into_iter()
         .filter(FollowSpec::valid)
         .take(MAX_PANES)
         .collect();
-    app.state::<TrailManager>().follow(&app, panes);
+    app.state::<TrailManager>().follow(&app, call, panes);
 }
 
 fn run(app: &AppHandle, shared: &Shared) {
@@ -722,6 +742,30 @@ mod tests {
         assert_eq!(tails["b"].spec.session_id, "s3");
         reconcile(&mut tails, &[]);
         assert!(tails.is_empty());
+    }
+
+    #[test]
+    fn a_call_that_arrives_after_a_later_one_is_ignored() {
+        let spec = |pane: &str, session: &str| FollowSpec {
+            pane_id: pane.into(),
+            agent_id: "codex".into(),
+            account_id: None,
+            session_id: session.into(),
+            cwd: "/p".into(),
+            root: "/p".into(),
+        };
+        let mut wanted = Wanted::default();
+        assert!(wanted.accept(10, vec![spec("a", "s1")]));
+        // Sent second, with the conversation /new started; it lands first.
+        assert!(wanted.accept(12, vec![spec("a", "s2")]));
+        // The first call's checks took longer, and it lands after.
+        assert!(!wanted.accept(11, vec![spec("a", "s1")]));
+        assert_eq!(wanted.panes, vec![spec("a", "s2")]);
+        assert_eq!(wanted.revision, 2);
+        // The same set again changes nothing, but is still the latest call.
+        assert!(!wanted.accept(13, vec![spec("a", "s2")]));
+        assert!(!wanted.accept(12, vec![]));
+        assert!(wanted.accept(14, vec![]));
     }
 
     /// Reads real conversation files on this machine. Not run by default: set
