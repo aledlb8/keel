@@ -5,6 +5,15 @@ import type { PaneStatus } from "./types.ts";
 
 type Phase = "idle" | "working" | "waiting" | "completed" | "cancelled" | "failed" | "ended";
 
+/**
+ * Keys that answer a question or a permission prompt: Enter, a number, y or
+ * n — or one of them repeated, as `press_key` sends with `times`. Esc is not
+ * among them: it interrupts, and is handled as one.
+ */
+export function isAnswerKey(data: string): boolean {
+  return /^(?:\r\n?|[0-9yYnN])+$/.test(data);
+}
+
 /** One shell generation. Process, conversation and turn lifetimes are distinct.
  * All hook validation happens here, before the store changes durable identity.
  * Screen inference is isolated in AgentActivity and never owns a conversation.
@@ -28,11 +37,19 @@ export class AgentRuntime {
    */
   private failure = false;
   private interrupted = false;
+  /**
+   * A hook-reported wait was answered here (Enter, a number, y or n). Claude
+   * sends nothing after an approval until the approved tool has finished, so
+   * the turn is taken as working again, and the screen is watched as after an
+   * interrupt: a rejection that ends the turn without a hook still settles
+   * once a stable prompt shows. Any turn event from the agent ends this.
+   */
+  private answered = false;
   private revision = 0;
   private printed = -Infinity;
 
   get usesProtocol(): boolean { return this.protocol; }
-  get needsScreen(): boolean { return !this.protocol || this.interrupted; }
+  get needsScreen(): boolean { return !this.protocol || this.interrupted || this.answered; }
   get processRevision(): number { return this.revision; }
   get hasOwner(): boolean { return this.agentId !== undefined; }
   /** A failed turn is waiting to be seen. Events after it are not news about it. */
@@ -90,6 +107,7 @@ export class AgentRuntime {
     this.completion = false;
     this.failure = false;
     this.interrupted = false;
+    this.answered = false;
     this.screenActivity = new AgentActivity();
     // Sequence belongs to the shell channel and survives CLI exits.
   }
@@ -111,6 +129,7 @@ export class AgentRuntime {
       this.completion = false;
       this.failure = false;
       this.interrupted = false;
+      this.answered = false;
       this.turnId = undefined;
       this.retiredTurns.clear();
       this.sessionId = event.sessionId;
@@ -124,6 +143,10 @@ export class AgentRuntime {
     }
     if (turnId) this.turnId = turnId;
     this.protocol = true;
+    // The agent speaks for its turn again; identity refreshes say nothing of it.
+    if (event.kind !== "session" && event.kind !== "identity" && event.kind !== "idle") {
+      this.answered = false;
+    }
     switch (event.kind) {
       case "session": case "identity": case "idle":
         // Identity refresh and compaction are not turn boundaries.
@@ -173,10 +196,18 @@ export class AgentRuntime {
   }
 
   input(data: string, now: number): "submit" | "input" | "report" {
+    const answer = !this.screenActivity.inPaste && isAnswerKey(data);
     const signal = this.screenActivity.input(data, now);
     if (signal !== "report") this.acknowledge();
     if (this.protocol && (this.phase === "working" || this.phase === "waiting") && signal === "interrupt") {
       this.interrupted = true;
+      this.screenActivity.interrupt();
+    } else if (this.protocol && this.phase === "waiting" && answer) {
+      // You answered: the wait is over, whoever typed it (you, the peek's
+      // answer bar, the Telegram agent's keys). Its next hook corrects this
+      // either way; until then a fresh, settled prompt may end the turn.
+      this.phase = "working";
+      this.answered = true;
       this.screenActivity.interrupt();
     }
     return signal === "interrupt" ? "input" : signal;
@@ -197,11 +228,14 @@ export class AgentRuntime {
 
   status(previous: PaneStatus, now: number, watching: boolean): PaneStatus {
     if (!this.protocol) return this.screenActivity.status(previous, now, watching);
-    // Claude does not fire Stop on user interruption. A local interrupt may
-    // settle to cancelled from a live prompt, but can never announce success.
-    if (this.interrupted && this.screenActivity.status("working", now, true) === "idle") {
+    // Claude does not fire Stop on user interruption, nor when you turn a
+    // permission down. A local interrupt or answer may settle to cancelled
+    // from a live prompt, but can never announce success.
+    if ((this.interrupted || this.answered) &&
+      this.screenActivity.status("working", now, true) === "idle") {
       this.phase = "cancelled";
       this.interrupted = false;
+      this.answered = false;
     }
     if (this.phase === "working" || this.phase === "waiting") return this.phase;
     if (this.completion) {

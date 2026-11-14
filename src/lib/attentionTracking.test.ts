@@ -673,6 +673,22 @@ it("a question sounds its own tone once it has held, and only once", () => {
   assert.deepEqual(tones, ["waiting", "waiting"]);
 });
 
+it("answering a permission, from anywhere, ends the wait before its tone", () => {
+  hook("working", 1);
+  hook("waiting", 2);
+  tick();
+  assert.equal(state().status.agent, "waiting");
+  // A key from a peek's answer bar or the Telegram agent arrives the same way.
+  state().noteActivity("agent", "input", "1");
+  ticks(180_000);
+  assert.equal(state().status.agent, "working");
+  assert.deepEqual(tones, []);
+  hook("progress", 3);
+  hook("completed", 4);
+  tick();
+  assert.equal(state().status.agent, "done");
+});
+
 it("a question in the terminal you are typing in is silent", () => {
   focused = true;
   hook("working", 1);

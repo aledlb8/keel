@@ -175,6 +175,8 @@ export class AgentActivity {
    * interrupt, or settled with no sign either way. `null` while one runs.
    */
   lastEnd: "done" | "cancelled" | "unknown" | null = null;
+  /** Inside a bracketed paste: what arrives is text, not keys. */
+  get inPaste(): boolean { return this.pasting; }
   /** An interrupt request needs a fresh, settled prompt before becoming idle. */
   interrupt(): void {
     this.running = true;
