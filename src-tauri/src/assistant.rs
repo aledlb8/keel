@@ -55,8 +55,9 @@ const STALE_SECS: i64 = 10 * 60;
 const LOG_LIMIT: usize = 300;
 /// Follow-up turns Keel may start on its own before a person speaks again.
 const AUTO_TURN_LIMIT: u32 = 8;
-/// The longest a turn may run. Real work is delegated to panes, so a turn this
-/// long is a CLI that hung, and it would hold up every message behind it.
+/// The longest a turn may go without a line from the CLI. A long turn that
+/// keeps reporting its steps is working and is left to finish; one this quiet
+/// has hung, and it would hold up every message behind it.
 const TURN_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Asked something and silent this long, the agent's turn tells the phone it's
 /// still at it; then again every `STILL_WORKING_EVERY`.
@@ -1733,7 +1734,7 @@ fn run_turn(inner: &Arc<Inner>, prompt: &str, images: &[PathBuf], retry_fresh: b
             inner.say_error(&error);
         }
         Outcome::TimedOut => inner.say_error(&format!(
-            "{name} was still going after {} minutes, so I stopped it. Ask again, or in smaller steps.",
+            "Nothing from {name} in {} minutes, so I stopped it. Ask again, or in smaller steps.",
             TURN_LIMIT.as_secs() / 60
         )),
         // A conversation the CLI no longer has would fail every turn.
@@ -1845,7 +1846,7 @@ enum Outcome {
         /// The end of its stderr, if it said anything.
         detail: String,
     },
-    /// Ended by Keel after `TURN_LIMIT` without finishing.
+    /// Ended by Keel after `TURN_LIMIT` of silence without finishing.
     TimedOut,
     Failed {
         error: String,
@@ -2058,7 +2059,7 @@ fn execute(
     }
 
     // Lines arrive on a channel rather than straight off the pipe, so this
-    // loop also keeps time: a turn past `TURN_LIMIT` is ended, the phone hears
+    // loop also keeps time: a turn quiet for `TURN_LIMIT` is ended, the phone hears
     // that a long one is still going, and a stopped turn is over at once,
     // even if something the CLI started still holds its output open.
     let (lines, incoming) = mpsc::channel::<String>();
@@ -2077,6 +2078,7 @@ fn execute(
         drop(lines);
     }
     let begun = Instant::now();
+    let mut heard_at = begun;
     let mut nudged = false;
     let mut overran = false;
     let mut reading = Reading::default();
@@ -2107,7 +2109,7 @@ fn execute(
                     end_this();
                     break;
                 }
-                if begun.elapsed() >= TURN_LIMIT {
+                if heard_at.elapsed() >= TURN_LIMIT {
                     overran = true;
                     end_this();
                     break;
@@ -2119,6 +2121,7 @@ fn execute(
             }
         };
         heard.store(true, Ordering::SeqCst);
+        heard_at = Instant::now();
         if let Some(label) = agents::read_line(agent_id, &line, &mut reading) {
             inner.log("tool", label.clone());
             if let Ok(mut live) = inner.live.lock() {
