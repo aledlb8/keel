@@ -7,6 +7,7 @@ import {
   isAppModalOpen,
   isBrowserChromeKey,
   isLocalKey,
+  isShortcutChord,
   isTerminalTarget,
   isWindowManagementAction,
   nativeReloadGuard,
@@ -379,6 +380,21 @@ describe("isWindowManagementAction", () => {
     assert.equal(isWindowManagementAction("findInFiles"), false);
     assert.equal(isWindowManagementAction("toggleSidebar"), false);
     assert.equal(isWindowManagementAction("menuBar"), false);
+  });
+});
+
+describe("isShortcutChord", () => {
+  it("is any chord a window shortcut is bound to", () => {
+    assert.equal(isShortcutChord(key("F8"), false), true);
+    assert.equal(isShortcutChord(key("ArrowRight", { ctrlKey: true, altKey: true }), false), true);
+    assert.equal(isShortcutChord(key("F2"), false), true);
+    assert.equal(isShortcutChord(key("ContextMenu"), true), true);
+  });
+
+  it("is not a key the terminal reads", () => {
+    assert.equal(isShortcutChord(key("ArrowRight"), false), false);
+    assert.equal(isShortcutChord(key("KeyA"), false), false);
+    assert.equal(isShortcutChord(key("ControlLeft", { ctrlKey: true }), false), false);
   });
 });
 

@@ -68,6 +68,15 @@ export function isWindowManagementAction(action: string): boolean {
 }
 
 /**
+ * Bound to one of the window's shortcuts, whatever it would do here. Rename
+ * and the pane's menu count (`paneMenu`: the caller's own test, since the
+ * context-menu key does too).
+ */
+export function isShortcutChord(event: Chord, paneMenu: boolean): boolean {
+  return paneMenu || matchesBinding(event, bindingFor("rename")) || matchShortcut(event) !== null;
+}
+
+/**
  * Actions on the panes of the deck on screen: the focused pane, which pane has
  * the focus, and how the deck is laid out.
  */

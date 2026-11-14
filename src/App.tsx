@@ -61,6 +61,7 @@ import {
   isAppModalOpen,
   isBrowserChromeKey,
   isLocalKey,
+  isShortcutChord,
   isTerminalTarget,
   nativeReloadGuard,
   pausedByOverview,
@@ -369,13 +370,15 @@ export default function App() {
 
       if (passing === "pass") return;
       // A shortcut acts once per press. Holding its chord must not repeat it
-      // into whichever pane has the keyboard now (see `heldKeys`); any other
-      // key's repeats go on to the terminal.
-      if (held.continues(event)) {
+      // into whichever pane has the keyboard now, here or in the window it
+      // brought forward (see `heldKeys`); any other key's repeats go on to
+      // the terminal.
+      const press = held.classify(event);
+      if (press === "held" || (press === "unseen" && isShortcutChord(event, isPaneMenuKey(event)))) {
         swallowKey(event);
         return;
       }
-      if (event.repeat) return;
+      if (press !== "fresh") return;
 
       const keel = useKeel.getState();
       const modalOpen = isAppModalOpen({

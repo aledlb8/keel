@@ -41,6 +41,7 @@ import {
   chromeKeyGoesToTerminal,
   isBrowserChromeKey,
   isLocalKey,
+  isShortcutChord,
   isTerminalTarget,
   nativeReloadGuard,
   zoomStep,
@@ -439,11 +440,12 @@ function useScreenShortcuts(label: string, screenId: string) {
       }
       if (passing === "pass") return;
       // Holding a shortcut does not repeat it into the next pane (see `heldKeys`).
-      if (held.continues(event)) {
+      const press = held.classify(event);
+      if (press === "held" || (press === "unseen" && isShortcutChord(event, isPaneMenuKey(event)))) {
         swallowKey(event);
         return;
       }
-      if (event.repeat) return;
+      if (press !== "fresh") return;
       const state = useKeel.getState();
       if (state.launcher || document.querySelector("[role='dialog']")) return;
       // The diff view's Alt+↑/↓ and the like stay with the pane (see `isLocalKey`).
