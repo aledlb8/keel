@@ -16,6 +16,7 @@ import type { CSSProperties } from "react";
 import { Check, FolderPlus, Layers, Plus } from "lucide-react";
 
 import { RailTip, RailTipProvider } from "@/components/Dock";
+import { STATUS_COLOR } from "@/components/StatusDot";
 import { WorkspaceGlyph } from "@/components/WorkspaceMark";
 import { pickProjectFolder, projectMenu } from "@/components/menu/actions";
 import {
@@ -48,12 +49,16 @@ import type { PaneStatus, Workspace } from "@/lib/types";
 import { useKeel, type Attention } from "@/state/store";
 import { projectAttention } from "./ProjectList";
 
-const BADGE: Record<Attention, string> = {
-  working: "var(--keel-working)",
-  waiting: "var(--keel-working)",
-  done: "var(--keel-done)",
-  failed: "var(--keel-dead)",
-};
+/** The badge is cut out of the tile by a ring of ground; waiting is hollow inside it. */
+function badge(attention: Attention): CSSProperties {
+  const ground = "var(--k-ground, var(--keel-chrome))";
+  return attention === "waiting"
+    ? {
+        background: ground,
+        boxShadow: `inset 0 0 0 2px ${STATUS_COLOR.waiting}, 0 0 0 2px ${ground}`,
+      }
+    : { background: STATUS_COLOR[attention] };
+}
 
 function tileDelay(index: number): CSSProperties {
   return { ["--i" as string]: index };
@@ -191,7 +196,7 @@ export function Rail({
                         <span
                           aria-hidden
                           className="k-rail-badge"
-                          style={{ background: BADGE[attention] }}
+                          style={badge(attention)}
                         />
                       ) : null}
                     </button>

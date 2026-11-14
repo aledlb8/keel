@@ -16,6 +16,7 @@ import { Check, ChevronDown, Minus, PanelLeftClose, Pin, PinOff, Square, X } fro
 import { Canvas } from "@/components/Canvas";
 import { focusTerminal } from "@/components/Island";
 import { LaunchDialog } from "@/components/LaunchDialog";
+import { StatusDot } from "@/components/StatusDot";
 import { KeelMark, WindowButton } from "@/components/Titlebar";
 import {
   DropdownMenu,
@@ -28,6 +29,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { isBrowserChromeKey } from "@/lib/appShortcuts";
 import { waitingPanes } from "@/lib/island";
 import { bindingFor, isEditableTarget, matchesBinding, matchShortcut } from "@/lib/keymap";
+import { needsYouPhrase } from "@/lib/paneStatus";
 import { screenLabel, screenOfDeck } from "@/lib/screens";
 import { startWindowFocusTracking } from "@/lib/windowFocus";
 import { onAddTerminalsRequest, onFocusPaneRequest } from "@/lib/windows";
@@ -219,9 +221,9 @@ function ScreenBar({ screenId }: { screenId: string }) {
             title="Go to the agent that has waited longest"
             onClick={() => keel().jumpToPane(waiting[0]!.paneId)}
           >
-            <span className="size-1.5 rounded-full bg-[color:var(--keel-done)]" />
+            <StatusDot status={waiting[0]!.status} />
             {waiting.length === 1
-              ? `${waiting[0]!.title} is waiting`
+              ? `${waiting[0]!.title} ${needsYouPhrase(waiting[0]!.status)}`
               : `${waiting.length} agents waiting`}
           </button>
         ) : null}

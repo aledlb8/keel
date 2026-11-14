@@ -26,7 +26,7 @@
  *    tree rather than as a list of places.
  *
  * 3. **The chrome has no hue.** The surfaces are pure graphite, not blue-black,
- *    and hover, selection and pressed are white at three fixed alphas. With eight agent colours and four status colours already in
+ *    and hover, selection and pressed are white at three fixed alphas. With eight agent colours and five status colours already in
  *    play, an accent on the chrome is the thing that turns the screen to noise.
  *    Colour here answers exactly two questions: which agent, and what is it
  *    doing.
@@ -51,6 +51,7 @@
 
     /* The only colours with meaning. */
     --color-working: var(--keel-working);
+    --color-waiting: var(--keel-waiting);
     --color-done: var(--keel-done);
     --color-idle: var(--keel-idle);
     --color-dead: var(--keel-dead);
@@ -196,13 +197,23 @@
 
     /* ---- State (opaque, and the only colour in the chrome) -------------- */
     /*
-     * Agent status, spent only on the sidebar dot. The deploy-status idiom:
-     * amber is in progress, green is ready, grey is at rest, red is broken.
+     * Agent status, spent only on status marks (the dots, the rail badge, the
+     * island's count) and the same meaning wherever else they appear. The
+     * deploy-status idiom: amber is in progress, blue is waiting on you, green
+     * is ready, grey is at rest, red is broken (a process gone, a turn that
+     * stopped on an error).
      */
     --keel-working: #e9a23b;
     --keel-done: #4cc38a;
     --keel-idle: #707070;
     --keel-dead: #ec5d5e;
+    /*
+     * Blocked on you: a question or a permission. The terminal's own blue
+     * (`--keel-ansi-blue`), clear of amber and green in hue and a step darker
+     * than both, 4.7:1 on the lightest chrome fill. Hue alone is never the
+     * only cue: waiting is also the one state drawn as a hollow ring.
+     */
+    --keel-waiting: #6c9bf5;
 
     /* ---- Agent identity ------------------------------------------------- */
     /* Accents come from the catalogue; this is the one an agent without one gets. */
@@ -231,8 +242,8 @@
      * ANSI 0-15. Locked hex — agents rely on these reading true. Every hue
      * keeps its name (blue is still blue) but sits at an even lightness, so
      * no one colour jumps out of a diff; black and white are neutral greys.
-     * Red, green and yellow reuse the status colours, so a green check in a
-     * TUI and a green dot in the sidebar are the same green.
+     * Red, green, yellow and blue reuse the status colours, so a green check
+     * in a TUI and a green dot in the sidebar are the same green.
      */
     --keel-ansi-black: #111111;
     --keel-ansi-red: #ec5d5e;

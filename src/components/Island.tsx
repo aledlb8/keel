@@ -52,6 +52,7 @@ import {
 } from "lucide-react";
 
 import { AgentMark } from "@/components/AgentMark";
+import { STATUS_COLOR, StatusDot } from "@/components/StatusDot";
 import type { TitlebarActions } from "@/components/Titlebar";
 import { StatusLight } from "@/components/VpnDialog";
 import { WorkspaceGlyph, WorkspaceMark } from "@/components/WorkspaceMark";
@@ -69,7 +70,7 @@ import {
 } from "@/lib/island";
 import { shortcutKeys, withShortcut } from "@/lib/keymap";
 import { monogram } from "@/lib/monogram";
-import { needsYouPhrase } from "@/lib/paneStatus";
+import { needsYouPhrase, type NeedsYou } from "@/lib/paneStatus";
 import { agentAccent } from "@/lib/tokens";
 import { cn } from "@/lib/utils";
 import type { Agent } from "@/lib/types";
@@ -103,6 +104,12 @@ export function focusTerminal(paneId: string | null | undefined) {
 
 function whereOf(ref: PaneRef): string {
   return ref.deckCount > 1 ? `${ref.projectName} / ${ref.deckName}` : ref.projectName;
+}
+
+/** A count of agents waiting on you, tinted by the most urgent of them. */
+function countPill(status: NeedsYou): CSSProperties {
+  const color = STATUS_COLOR[status];
+  return { color, background: `color-mix(in srgb, ${color} 15%, transparent)` };
 }
 
 export interface IslandProps {
@@ -419,16 +426,9 @@ export function Island({ actions, onNavigate }: IslandProps) {
               )}
               aria-label={`${waiting.length} agents waiting`}
               className="-ml-1 mr-[3px] flex h-5 items-center gap-1.5 rounded-full pl-1.5 pr-2 text-small font-semibold tabular-nums outline-none transition-[filter] hover:brightness-125"
-              style={{
-                color: "var(--keel-done)",
-                background:
-                  "color-mix(in srgb, var(--keel-done) 15%, transparent)",
-              }}
+              style={countPill(lead?.status ?? "done")}
             >
-              <span
-                aria-hidden
-                className="size-1.5 rounded-full bg-[color:var(--keel-done)]"
-              />
+              <StatusDot status={lead?.status ?? "done"} />
               {waiting.length}
             </button>
           ) : null}
@@ -738,7 +738,7 @@ function Switcher({
           entry,
           "Waiting",
           <span className="flex items-center gap-1.5 text-small text-dim">
-            <span className="size-1.5 rounded-full bg-[color:var(--keel-done)]" />
+            <StatusDot status={entry.status} />
             {sinceLabel(entry.since, now)}
           </span>,
         ),
@@ -1003,7 +1003,10 @@ function Switcher({
                   <p className="flex items-center gap-2 px-4 pb-1 pt-2.5 text-small font-medium text-faint">
                     {entry.group}
                     {entry.group === "Waiting" ? (
-                      <span className="rounded-full bg-[color:color-mix(in_srgb,var(--keel-done)_15%,transparent)] px-1.5 text-micro font-semibold leading-4 tabular-nums text-[color:var(--keel-done)]">
+                      <span
+                        className="rounded-full px-1.5 text-micro font-semibold leading-4 tabular-nums"
+                        style={countPill(waiting[0]?.status ?? "done")}
+                      >
                         {waiting.length}
                       </span>
                     ) : null}
