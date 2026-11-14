@@ -521,8 +521,8 @@ fn refresh_answer(status: u16, value: Value) -> Result<Value, Refusal> {
         200..=299 => Ok(value),
         // How token endpoints say the refresh token is dead (invalid_grant)
         // or not theirs. A 403 is more often bot protection in front of
-        // them — usage requests go through Keel's tunnel — and says nothing
-        // about the sign-in.
+        // them — these requests go out through Keel's tunnel — and says
+        // nothing about the sign-in.
         400 | 401 => Err(Refusal::Refused),
         _ => Err(Refusal::Failed(http_message(status))),
     }
@@ -961,7 +961,7 @@ mod tests {
             refresh_answer(403, Value::Null),
             Err(Refusal::Failed(reason)) if reason.contains("HTTP 403")
         ));
-        assert!(matches!(refresh_answer(200, json!({})), Ok(_)));
+        assert!(refresh_answer(200, json!({})).is_ok());
     }
 
     #[test]
