@@ -14,6 +14,13 @@ generation. `src/lib/agentActivity.ts` is exclusively the parsed-screen fallback
 The store persists accepted identities and presents activity; it does not
 implement a second hook state machine.
 
+A pane's status is one of `idle`, `working`, `waiting`, `done` and `failed`
+(`src/lib/types.ts`). The runtime's phases are finer: `idle`, `working`,
+`waiting`, `completed`, `cancelled`, `failed` and `ended`, and it remembers how
+the last turn ended (`lastTurn`) so a finished turn can be told from a cancelled
+one even after the pane was watched. An exited process is tracked separately
+(`exited`) and shows as `idle`.
+
 The backend attaches the verified owner process identity to every hook and to
 watcher start/exit events. It compares processes as well as provider names. Windows
 identities include creation time; other platforms currently use PID identity
@@ -52,6 +59,10 @@ Reviewed 2026-09-26 against primary sources:
 Installed versions inspected: Claude Code 2.1.283, Grok 1.0.41, OpenCode 1.18.32.
 Version inspection is not a live conversation smoke test.
 
+Pi has no hooks. It documents an extension API that runs inside its own process,
+so Keel reports Pi through an extension instead (below). `piHooks.test.ts`
+executes the exact embedded extension; no live Pi conversation was driven.
+
 The installed Claude startup hook was also exercised against the built Keel
 executable using an isolated configuration, open loopback listener and the Windows
 PowerShell launcher. It delivered one SessionStart with conversation identity.
@@ -62,7 +73,9 @@ model request, and does not modify the user's provider configuration.
 Hook installation precedes launch and preserves user groups and explicit Codex
 hook disabling. PostToolUse provides continuation and permission-response evidence.
 Claude waits for every hook, so its PreToolUse group matches only AskUserQuestion,
-the one tool that changes a pane's state before it runs. Hooks receive a pane-scoped
+the one tool that changes a pane's state before it runs. StopFailure and
+SessionEnd are installed for every provider but Codex, which gets Interrupt;
+Grok also gets StopCancelled. Hooks receive a pane-scoped
 loopback capability. Process ancestry rejects imported hooks from the wrong provider
 and nested CLIs. The helper reads one JSON value without waiting for EOF, posts it
 over a plain loopback socket (no HTTP client, TLS roots or async runtime per hook)
@@ -75,25 +88,52 @@ path as a plain forward-slash word. When the install path has a space (as under
 `C:\Program Files`), Keel uses its 8.3 short name. If the drive keeps no short
 names, it quotes the path for bash.
 
+On Windows, Keel removes its command hooks from Codex and Grok instead of
+installing them. Their hook runners have no console of their own, so each hook
+would open a console window per tool call. Codex and Grok panes on Windows
+therefore get their status from the screen alone, never show `failed`, and have
+their conversation captured from the CLI's own files (see
+[Persistence](#persistence)).
+
+Pi gets `keel-status.ts` in the profile's `extensions/` folder, or
+`$PI_CODING_AGENT_DIR/extensions/`, or `~/.pi/agent/extensions/`, rewritten only
+when its contents differ (`src-tauri/src/pi_hooks.mjs`). It is inert outside a
+Keel shell and never starts a process. It posts only the session ID, an event
+name and Pi's PID to the pane's loopback capability with `fetch`, serialized,
+never awaited by Pi, with a 2-second timeout and errors swallowed:
+
+| Pi event | Reported as |
+| --- | --- |
+| `session_start` | SessionStart |
+| `agent_start` | UserPromptSubmit |
+| `tool_execution_end`, `ui_prompt_end` | PostToolUse |
+| `ui_prompt_start` (a blocking question or confirmation) | PermissionRequest |
+| `agent_settled` (nothing will continue on its own) | Stop, StopCancelled when the run was aborted, StopFailure when it errored |
+| `session_shutdown` | SessionEnd |
+
 ## Activity
 
 | Event | Result |
 | --- | --- |
 | Session / identity / compaction | Link identity; preserve an existing turn in the same chat |
-| Submission | Working; clear previous completion/cancellation |
+| Submission | Working; clear previous completion, cancellation or failure |
 | Progress | Working unless this turn failed, ended or was cancelled |
-| Permission/question wait | Waiting for input; available through F8 navigation |
-| Stop after work | One completion, suppressed when this terminal has focus |
+| Permission/question wait | Waiting for input; alerts once it has held 1.5 seconds; first in F8 order |
+| Stop after work | Done: one completion, suppressed when this terminal has focus |
 | Duplicate or unmatched Stop | No additional completion |
-| Failure / cancellation / session end | Idle, no success alert |
-| CLI exit | Release that process; retain shell event ordering |
+| Failure during a live, uninterrupted turn (Claude StopFailure, OpenCode `session.error`, Grok StopFailure off Windows, Pi error) | Failed, shown as "Stopped on an error": one failure alert; kept until acknowledged; reached by F8 |
+| Failure after a local interrupt or with no turn under way; cancellation (including OpenCode's `MessageAbortedError`); session end | Idle, no alert |
+| CLI exit | Release that process; retain shell event ordering; one exit alert |
 | Shell restart | New generation; invalidate old callbacks and ordering |
 
-Acknowledgement clears pending completion even before the attention timer paints
-it. Waiting does not play a completion chime. A local interrupt temporarily enables
-fresh screen sampling. A stable live prompt can settle it to cancelled, never to
-done. This handles Claude's missing Stop-on-interrupt event. Ordinary protocol work
-never completes from silence, a ready-looking composer or a timeout.
+Only hook evidence produces `failed`; the screen never does. Acknowledgement
+(focusing, jumping to or typing into the pane) clears a pending completion or
+failure even before the attention timer paints it; neither the failure event
+itself nor tool teardown after it counts as one. A watched terminal goes
+straight to idle. A local interrupt temporarily enables fresh screen sampling. A
+stable live prompt can settle it to cancelled, never to done. This handles
+Claude's missing Stop-on-interrupt event. Ordinary protocol work never completes
+from silence, a ready-looking composer or a timeout.
 
 Fallback reads xterm's parsed active buffer, not ANSI bytes or the scrollback
 viewport. It requires local submission after a recognized composer, observed busy
@@ -101,6 +141,116 @@ UI, then a stable ready prompt (2 seconds, with 1 second of visible quiet).
 Pending writes block completion. Paste, focus reports, resize redraws and restored
 history cannot manufacture a turn. Unsupported/custom/localized layouts may stay
 unknown. Screen inference never assigns conversation identity.
+
+### Alerts
+
+`done`, `waiting`, `failed` and `exited` each alert once
+(`src/lib/agentNotify.ts`): a sound, and an OS toast while no Keel window is
+focused.
+
+| Kind | Toast | Tone |
+| --- | --- | --- |
+| `done` | "_title_ finished" | A rising fifth, two overlapping notes |
+| `waiting` | "_title_ needs input" | Two separate rising taps a minor third apart |
+| `failed` | "_title_ stopped on an error" | A falling tritone, slightly louder |
+| `exited` | "_title_ exited" | The `done` tone |
+
+The sound is skipped only while that pane's terminal has focus. A wait must hold
+for 1.5 seconds (`WAIT_HOLD_MS`) before it alerts, and alerts once. For agents
+read off the screen, a wait that comes back within 10 seconds of one already
+alerted is the same wait; each hook-reported wait is a new one. Repeats of one
+pane and kind within 2 seconds are dropped, and alerts within 3 seconds of each
+other make one sound unless a more urgent kind arrives (waiting, then failed,
+then done and exited). Nothing alerts while restoring, for editor panes, or for
+panes without an agent. A muted pane (**Mute desktop notifications**) skips the
+toast and still plays the sound. Quiet mode holds back sound and toast for every
+kind; each tone can also be switched off on its own, which leaves the toast. The
+volume has four steps, Normal being the level Keel always played at
+(`src/lib/chime.ts`).
+
+### F8 and turn clocks
+
+F8 goes to the first pane that needs you: questions (`waiting`), then failures,
+then finished panes, each oldest first by the time it entered that state
+(`doneAt`, `src/lib/island.ts`). It skips the pane you are looking at and parked
+projects. The sidebar ranks a deck or project by waiting, then failed, then
+working, then done (`src/lib/paneStatus.ts`).
+
+A turn starts when a pane goes from idle, done or failed to working or waiting,
+and lasts through a question (`src/lib/turnClock.ts`). A working turn with no
+output for 5 minutes is quiet; any output, a spinner's redraw included, ends
+that, and a wait is never quiet. Quiet is shown, never alerted: board and
+switcher rows read "Working 4m" or "Quiet 12m", and the sidebar dot's tooltip
+"Working 14m · quiet 12m". Labels move every 30 seconds while the window is in
+front. `turnStart` and `quietSince` are not persisted; the store sets them only
+when a turn starts, ends or goes quiet. The same turn edges drive the
+checkpoints described in [review](review.md#turn-checkpoints).
+
+### Activity trail
+
+For Claude Code, Codex and Grok Build panes whose agent is running and whose
+conversation is linked, one background thread (`keel-trail`,
+`src-tauri/src/trail.rs`) follows the conversation file:
+
+| CLI | File |
+| --- | --- |
+| Claude Code | `<home>/projects/<dir>/<id>.jsonl` |
+| Codex | `<home>/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, or `archived_sessions/` |
+| Grok Build | `<home>/sessions/<cwd>/<id>/updates.jsonl`, and `signals.json` beside it |
+
+`<home>` is the CLI's own folder or the profile's under Keel's `accounts/`, as
+for [handoff](handoff.md#reading-each-cli). The thread stats each file about once
+a second and reads only the complete lines added since; a file that shrank, was
+recreated or whose first bytes changed is read afresh, and one already long is
+picked up from its last 4 MB. A missing file is looked for again after 5
+seconds, and at most 64 panes are followed. Records go through the handoff
+readers one at a time (`src-tauri/src/trail_read.rs`). Each pane gets a summary:
+the tool call in flight and its target, the first line of what the agent last
+said, how full its context window is, and the files it wrote this turn. The main
+window hears `trail:update` only when a summary changes, at most every 900 ms
+per pane, and keeps it in the store, unpersisted; screens and the board get it
+through the mirror. Nothing is logged, kept or run, and no lock the terminals
+use is taken. opencode, whose conversation comes out only by running it, and Pi
+are not followed.
+
+The line shown on the board, in the switcher and in the sidebar dot's tooltip
+(`src/lib/trail.ts`) is the act while working ("Editing src/state/store.ts",
+"Running pnpm check", "Reading 3 files", "Searching for useKeel", "Thinking"
+when no call is in flight), the first line of what the agent last said while it
+waits (or the call it is on), is done or has failed, and nothing when idle. A
+new prompt clears the last message and the file list. A changed conversation ID
+(`/clear`, `/new`) restarts the tail and drops the old summary; late updates
+for the previous conversation are ignored.
+
+Context fill comes from Claude's latest main-thread usage record (input, cache
+and output tokens) against `max_input_tokens` for that exact model in Claude
+Code's model catalogue cache, from Codex's `last_token_usage.total_tokens`
+against `model_context_window`, and from Grok's `signals.json`. The pane header
+shows it faint, "64%", or the token count ("412k") when the window is unknown.
+At 70% it becomes a chip whose tooltip ends "A compact or hand-off is near."
+
+### Follow-up queue
+
+A message queued with **Send when it finishes…** (`src/lib/followUps.ts`) is
+sent when a turn ends as done, by status or by the runtime's `lastTurn`, so a
+finish you watched counts. It waits for the screen to settle (800 ms of quiet,
+6 seconds at most) and sends one message per finished turn; a pane at rest gets
+it at once. The queue holds when the last turn failed or was cancelled, when
+Keel can't tell how it ended (including a sent message that didn't start a turn
+within 20 seconds), and while the agent waits for an answer, a hold that lifts
+when the turn carries on. Messages belong to the agent process they were queued
+for: an exit, a restart or closing the pane drops them, with a toast that can
+copy them. The queue lives in memory only.
+
+### Parked projects
+
+A parked project's panes have no process. Parking clears their status, `doneAt`,
+turn clocks and `exited` flag, and they are left out of the supervisor, the
+status tracker (so turn clocks and alerts), F8 and the waiting lists, the board,
+the switcher, peek and history, the restore count, hand-off, pop-out and windows
+of their own (`paneRefs` and `awakeProjects` in `src/lib/island.ts`;
+`src/lib/parking.ts`). The main agent sees the project as parked, with no pane
+IDs.
 
 ## Persistence
 
@@ -114,19 +264,35 @@ Unlinked panes launch fresh. The unused recent-session API, private SQLite schem
 readers, timestamp discovery code and SQLite dependency have been removed.
 `sessions.rs` retains ID validation and the exact-ID legacy Grok identity repair.
 
-Grok is the exception to hook capture on Windows. Its command hooks would open a
-console window per event, and its HTTP hooks accept only `https://` and refuse
-loopback. Instead, Enter in a Grok pane makes Keel read Grok's own registry of
+Grok and Codex are the exceptions to hook capture on Windows. For Grok, its HTTP
+hooks also accept only `https://` and refuse loopback. Instead, Enter in a Grok
+pane makes Keel read Grok's own registry of
 live chats (`active_sessions.json`) after 2 and 10 seconds. It takes the entry
 whose `pid` is a `grok` process under that pane's shell, newest first, and
 ignores entries opened before that process started (an earlier holder of the
 PID). New Grok panes still launch bare; the captured ID is resumed with
 `--resume`, and a `/new` is picked up on the next Enter.
 
+Enter in a Codex pane on Windows likewise makes Keel look, after 2 and 10
+seconds, for the rollout that belongs to it (`codex_pane_session` in
+`sessions.rs`). It reads only the first line (`session_meta`, up to 1 MB) of
+rollouts under `<home>/sessions/YYYY/MM/DD/` modified since the pane's Codex
+started, and takes the newest one begun in the pane's folder no earlier than a
+second before that process started, by a person at the terminal rather than a
+subagent, on the pane's login (`CODEX_HOME` for a named profile), and not held
+by another pane. When another Codex pane on the same login and folder was
+already running when that session began, either could own it, and Keel links
+nothing rather than guess (`src/lib/sessionCapture.ts`). A `/new` is picked up
+on the next Enter, and the captured ID is resumed with `resume`. A linked Codex
+pane reopens its conversation after a restart and can be handed off.
+
 Grok also imports the hooks in `~/.claude/settings.json`, which holds Keel's Claude
 observer. On Windows every Keel shell sets `GROK_CLAUDE_HOOKS_ENABLED=0`, so
 Grok skips that file instead of starting a console shell for each event. A
 user's own Claude hooks therefore do not run inside Grok in a Keel pane.
+
+Pi's ID comes from its extension's `session_start`; a linked Pi pane shows the
+linked mark and reopens its conversation with `--session` after a restart.
 
 The linked indicator confirms a captured ID, not a successful future resume.
 Deleted provider history, disabled persistence, external account changes or an
@@ -139,9 +305,23 @@ Run `pnpm check` for type checking, frontend tests, rustfmt, Clippy with warning
 denied, and Rust tests. Relevant behavior coverage:
 
 - `attentionTracking.test.ts`: five regressions first demonstrated failing against
-  the old implementation, plus store/timer, focus, hidden-deck and generation tests.
+  the old implementation, plus store/timer, focus, hidden-deck and generation
+  tests, a failure reached by F8, the wait tone, quiet mode and the turn clock.
 - `agentRuntime.test.ts`: watcher ordering across all four providers, retired
-  processes and turns, interruption, paste and malformed events.
+  processes and turns, interruption, paste and malformed events, failure,
+  cancellation after an interrupt, and `lastTurn`.
+- `agentNotify.test.ts`: quiet mode, per-pane mute, the 1.5-second wait hold,
+  sound coalescing and toast text. `chime.test.ts`: the three tones and volume.
+- `island.test.ts` and `paneStatus.test.ts`: F8 order and the needs-you ranking.
+  `turnClock.test.ts`: turn starts, quiet and labels.
+- `trail.test.ts` and `trailFollow.test.ts`: trail phrases, truncation, context
+  fill, and which panes are followed.
+- `sessionCapture.test.ts`: Codex rivals and IDs already taken. `piHooks.test.ts`
+  runs the embedded Pi extension: event order, aborted against errored runs, a
+  new session. `opencodeHooks.test.ts`: an abort counts as a cancellation.
+- `followUps.test.ts`: when a queued message sends, holds and is dropped.
+  `parking.test.ts` and `parkingStore.test.ts`: parked panes out of the
+  supervisor, tracker and board.
 - `persistRestore.test.ts`: eight concurrent panes written to a temporary disk
   file and reloaded, separate accounts, replacement processes, stale events,
   failed writes and recovery.
@@ -150,6 +330,11 @@ denied, and Rust tests. Relevant behavior coverage:
 - Rust hook tests: real child processes, open stdin, loopback HTTP, process-tree
   checks, Tauri serialization, identity, isolation and revocation. The test
   executable stands in for a provider; this does not test its hook loader.
+  `hook_config.rs` also covers where Pi's extension is written.
+- Rust trail tests (`trail.rs`, `trail_read.rs`): line-at-a-time reading, a
+  replaced file, the 4 MB tail, the once-a-second throttle and the model's
+  window. `sessions.rs`: a Codex rollout is the one begun in that folder since
+  that Codex started, read by its first line.
 - OpenCode tests execute the exact embedded plugin. Config tests preserve user
   hook groups, Codex trust and disabled settings.
 
