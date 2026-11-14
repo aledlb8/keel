@@ -2,8 +2,8 @@
  * The agent board: every agent in Keel, in one small window.
  *
  * For the monitor at the edge of a big setup, or a corner of a small one —
- * what is waiting on you, what is still working, and what is idle, across
- * every project, deck and window. Clicking a row goes to that agent in
+ * what is waiting on you, what is still working, what is idle and what has
+ * exited, across every project, deck and window (see `boardGroups`). Clicking a row goes to that agent in
  * whichever window it is in. Like a screen it holds no state of its own; it
  * mirrors the main window's.
  */
@@ -16,26 +16,25 @@ import { AgentMark } from "@/components/AgentMark";
 import { StatusDot } from "@/components/StatusDot";
 import { KeelMark, WindowButton } from "@/components/Titlebar";
 import { isBrowserChromeKey } from "@/lib/appShortcuts";
-import { paneRefs, sinceLabel, type PaneRef } from "@/lib/island";
-import { screenOfDeck } from "@/lib/screens";
+import { boardGroups } from "@/lib/board";
+import { sinceLabel } from "@/lib/island";
+import { needsYou, needsYouPhrase } from "@/lib/paneStatus";
 import { agentAccent } from "@/lib/tokens";
 import { turnLabel } from "@/lib/turnClock";
-import type { PaneStatus } from "@/lib/types";
 import { useForegroundNow } from "@/lib/useForegroundNow";
+import { cn } from "@/lib/utils";
 import { startWindowFocusTracking } from "@/lib/windowFocus";
 import { useKeel } from "@/state/store";
 
-interface Row extends PaneRef {
-  status: PaneStatus;
-  since: number | null;
-  /** In a window of its own, rather than the main window. */
-  away: boolean;
+function sentence(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 export default function BoardApp() {
   const projects = useKeel((state) => state.projects);
   const status = useKeel((state) => state.status);
   const doneAt = useKeel((state) => state.doneAt);
+  const exited = useKeel((state) => state.exited);
   const agents = useKeel((state) => state.agents);
   const screens = useKeel((state) => state.screens);
   const turnStart = useKeel((state) => state.turnStart);
@@ -63,24 +62,10 @@ export default function BoardApp() {
     };
   }, []);
 
-  const groups = useMemo(() => {
-    const rows: Row[] = paneRefs(projects)
-      .filter((ref) => ref.agentId !== null)
-      .map((ref) => ({
-        ...ref,
-        status: status[ref.paneId] ?? "idle",
-        since: doneAt[ref.paneId] ?? null,
-        away: screenOfDeck(screens, ref.deckId) !== null,
-      }));
-    const waiting = rows
-      .filter((row) => row.status === "done" || row.status === "waiting")
-      .sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
-    return [
-      { title: "Waiting on you", rows: waiting },
-      { title: "Working", rows: rows.filter((row) => row.status === "working") },
-      { title: "Idle", rows: rows.filter((row) => row.status === "idle") },
-    ].filter((group) => group.rows.length > 0);
-  }, [projects, status, doneAt, screens]);
+  const groups = useMemo(
+    () => boardGroups(projects, status, doneAt, exited, screens),
+    [projects, status, doneAt, exited, screens],
+  );
 
   const keel = useKeel.getState;
   const appWindow = getCurrentWindow();
@@ -129,6 +114,7 @@ export default function BoardApp() {
                   const agent = agents.find((item) => item.id === row.agentId) ?? null;
                   const where =
                     row.deckCount > 1 ? `${row.projectName} / ${row.deckName}` : row.projectName;
+                  const gone = group.title === "Exited";
                   return (
                     <li key={row.paneId}>
                       <button
@@ -145,8 +131,12 @@ export default function BoardApp() {
                           size={16}
                         />
                         <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="truncate text-row text-foreground">{row.title}</span>
+                          <span className={cn("truncate text-row", gone ? "text-dim" : "text-foreground")}>
+                            {row.title}
+                          </span>
                           <span className="truncate text-small text-faint">
+                            {/* Said in words too, so the dot is never the only cue. */}
+                            {!gone && needsYou(row.status) ? `${sentence(needsYouPhrase(row.status))} · ` : ""}
                             {where}
                             {row.away ? " · own window" : ""}
                           </span>
