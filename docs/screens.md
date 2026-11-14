@@ -19,9 +19,10 @@ The main window never shows a deck a screen has. When its own deck leaves it
 moves to the next deck of the project; when every deck of a project is out, it
 says where they went and offers to bring them back. Selecting a deck that is in
 another window, from the sidebar, the status bar or `Ctrl+1…9`, brings that
-window forward instead. In the status bar, a deck in a window of its own has ↗
-after its number, and a deck with an agent that needs you has a status mark in
-its corner, for the most urgent one.
+window forward instead. In the status bar's deck pills (shown when a project has
+more than one deck), a deck in a window of its own has ↗ after its number, and a
+deck other than the one in front with an agent that needs you has a status mark
+in its corner, for the most urgent one.
 
 A screen's bar has the deck's name, a menu to show another deck of the same
 project there, a search button, the agents waiting on you ("_name_ needs input",
