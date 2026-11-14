@@ -315,15 +315,24 @@ PID). New Grok panes still launch bare; the captured ID is resumed with
 
 Enter in a Codex pane on Windows likewise makes Keel look, after 2 and 10
 seconds, for the rollout that belongs to it (`codex_pane_session` in
-`sessions.rs`). It reads only the first line (`session_meta`, up to 1 MB) of
-rollouts under `<home>/sessions/YYYY/MM/DD/` modified since the pane's Codex
-started, and takes the newest one begun in the pane's folder no earlier than a
-second before that process started, by a person at the terminal rather than a
-subagent, on the pane's login (`CODEX_HOME` for a named profile), and not held
-by another pane. When another Codex pane on the same login and folder was
-already running when that session began, either could own it, and Keel links
-nothing rather than guess (`src/lib/sessionCapture.ts`). A `/new` is picked up
-on the next Enter, and the captured ID is resumed with `resume`. A linked Codex
+`sessions.rs`). Codex writes nothing until a conversation's first message, and
+that first line carries its own time stamp, so a rollout is a candidate only if
+its first line was written between a second before the later of the pane's
+Codex start and that Enter, and 12 seconds after the Enter. It must also have
+begun in the pane's folder no earlier than a second before that Codex started,
+on the pane's login (the profile's folder, or `CODEX_HOME`), by a person at the
+terminal rather than a subagent, and not be taken: held by another open pane or
+on the recently-closed list. Only the first line (`session_meta`, up to 1 MB) of
+rollouts modified since then is read. If the pane's own linked rollout was
+written to since the Enter, the Enter went there and nothing changes. Keel links
+a candidate only when it is the only one and no other Codex pane on the same
+login and folder could have begun it, that is, one whose Codex was running and
+in which Enter was pressed around the same moment (`src/lib/sessionCapture.ts`).
+When it can't tell and the pane's own conversation wasn't written to, the pane
+is unlinked on the last look, 10 seconds after the Enter: the next launch starts
+fresh, and the trail, hand-off and the closed list treat it as having no
+conversation. A `/new` is picked up on the next Enter, beside an earlier-started
+Codex pane too, and the captured ID is resumed with `resume`. A linked Codex
 pane reopens its conversation after a restart and can be handed off.
 
 Grok also imports the hooks in `~/.claude/settings.json`, which holds Keel's Claude
