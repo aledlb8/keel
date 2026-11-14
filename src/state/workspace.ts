@@ -437,6 +437,13 @@ const editorReloads = new WeakMap<EditorTab, Promise<void>>();
 export const FS_GIT_GAP_MS = 2_000;
 let fsGitAt = 0;
 let fsGitTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * Open diff tabs whose file was written since the last of those reads. A
+ * status that comes back different redraws the diffs on screen by itself
+ * (DiffView follows it); one that comes back the same — an agent rewrote a
+ * line without adding or removing any — doesn't, so these are read then.
+ */
+const fsDiffTabs = new Set<string>();
 
 function refreshGitForFs(refresh: () => void) {
   // A read is already due, and it will see this change too.
@@ -455,6 +462,7 @@ function resetFsGit() {
   if (fsGitTimer !== null) clearTimeout(fsGitTimer);
   fsGitTimer = null;
   fsGitAt = 0;
+  fsDiffTabs.clear();
 }
 
 type EditorDocs = Pick<
@@ -1235,7 +1243,20 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // write kept the tree busy the whole time an agent was editing.
     if (full) void get().refreshTree();
     else if (rels.length > 0) void get().refreshTree(rels);
-    if (git || full) refreshGitForFs(() => void get().refreshGit(true));
+    for (const tab of get().editors) {
+      if (tab.kind === "diff" && !tab.rev && fileRelAffected(tab.rel, rels)) fsDiffTabs.add(tab.id);
+    }
+    if (git || full) {
+      refreshGitForFs(() => {
+        const before = get().git;
+        const diffs = [...fsDiffTabs];
+        fsDiffTabs.clear();
+        void get().refreshGit(true).then(() => {
+          if (get().git !== before) return;
+          for (const id of diffs) void get().refreshDiff(id);
+        });
+      });
+    }
     // Clean tabs follow the disk; dirty ones are flagged if it really changed.
     for (const tab of get().editors) {
       if (tab.kind !== "file") continue;

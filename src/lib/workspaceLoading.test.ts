@@ -240,6 +240,26 @@ it("sends each hunk's fingerprint with picked lines, and redraws the diff after"
   assert.equal(diffs, 2);
 });
 
+it("redraws an open diff when its file is rewritten without the status changing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 5_000_000 });
+  let diffs = 0;
+  mockIPC((cmd) => {
+    if (cmd === "git_diff") { diffs++; return diff; }
+    if (cmd === "git_status") return status;
+    return [];
+  });
+  await state().openDiff("a.ts", false);
+  assert.equal(diffs, 1);
+  state().applyFsChange("project-a", ["a.ts"], true);
+  for (let i = 0; i < 4; i++) await tick();
+  assert.equal(diffs, 2);
+  // Another file's write leaves it be.
+  t.mock.timers.tick(FS_GIT_GAP_MS);
+  state().applyFsChange("project-a", ["b.ts"], true);
+  for (let i = 0; i < 4; i++) await tick();
+  assert.equal(diffs, 2);
+});
+
 function ipc(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
   mockIPC((cmd, args) => {
     const handler = handlers[cmd];
