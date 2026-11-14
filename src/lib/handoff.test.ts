@@ -49,7 +49,7 @@ describe("canHandOff", () => {
     for (const agentId of ["codex", "grok", "opencode"]) {
       assert.equal(canHandOff(pane({ agentId })), true, agentId);
     }
-    assert.equal(canHandOff(pane({ agentId: "pi" })), false, "no hooks, no captured id");
+    assert.equal(canHandOff(pane({ agentId: "pi" })), false, "Keel has no reader for Pi's conversations");
     assert.equal(canHandOff(pane({ agentId: null })), false);
     assert.equal(canHandOff(pane({ sessionReady: false })), false);
     assert.equal(canHandOff(pane({ sessionId: null })), false);
