@@ -312,6 +312,25 @@ export function pruneTree(
   };
 }
 
+/**
+ * `tree` evened out as `pruneTree(tree, keep)` draws it. In every split the
+ * children holding a leaf `keep` accepts share what they had between them
+ * equally, and the rest keep their sizes: the drawn layout comes out exactly
+ * as `balance` would make it, and the leaves left out — a parked project's
+ * terminals — come back exactly where they were.
+ */
+export function balanceKept(tree: LayoutNode, keep: (paneId: string) => boolean): LayoutNode {
+  if (tree.kind === "pane") return tree;
+  const kept = tree.children.map((child) => listPanes(child).some(keep));
+  const count = kept.filter(Boolean).length;
+  const share = tree.sizes.reduce((sum, size, index) => sum + (kept[index] ? size : 0), 0);
+  return {
+    ...tree,
+    sizes: tree.sizes.map((size, index) => (kept[index] ? share / count : size)),
+    children: tree.children.map((child) => balanceKept(child, keep)),
+  };
+}
+
 function editorsOnly(deck: Deck): Deck {
   const editor = (paneId: string) => Boolean(deck.panes[paneId]?.editor);
   const ids = Object.keys(deck.panes).filter(editor);

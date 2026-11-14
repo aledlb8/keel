@@ -71,6 +71,8 @@ import { editorRefId, editorRefName, isRev } from "../lib/editorRefs.ts";
 import {
   atLaunch,
   awakeProjects,
+  balanceKept,
+  drawnDeck,
   isParked,
   OPENED_RESOLUTION_MS,
   terminalIds,
@@ -3076,7 +3078,9 @@ export const useKeel = create<KeelState>((set, get) => {
 
     cyclePane(projectId, step, deckId) {
       const project = get().projects.find((item) => item.id === projectId);
-      const deck = targetDeck(project, deckId);
+      const saved = targetDeck(project, deckId);
+      // Over the panes on screen: a parked deck's editors alone.
+      const deck = project && saved ? drawnDeck(project, saved) : null;
       if (!project || !deck?.focused) return;
       const next = neighbourPane(deck.tree, deck.focused, step);
       if (!next) return;
@@ -3091,7 +3095,9 @@ export const useKeel = create<KeelState>((set, get) => {
 
     focusPaneToward(projectId, direction, deckId) {
       const project = get().projects.find((item) => item.id === projectId);
-      const deck = targetDeck(project, deckId);
+      const saved = targetDeck(project, deckId);
+      // By where panes sit on screen: a parked deck's editors among themselves.
+      const deck = project && saved ? drawnDeck(project, saved) : null;
       if (!project || !deck?.focused) return;
       const next = paneToward(deck.tree, deck.focused, direction);
       if (!next) return;
@@ -3132,13 +3138,21 @@ export const useKeel = create<KeelState>((set, get) => {
     },
 
     balanceLayout(projectId, deckId) {
-      const deck = targetDeck(
-        get().projects.find((item) => item.id === projectId),
-        deckId,
-      );
+      const project = get().projects.find((item) => item.id === projectId);
+      const deck = targetDeck(project, deckId);
       if (!deck) return;
+      // A parked deck draws its editors alone: even those out, and leave the
+      // hidden terminals' layout as it will come back on waking.
+      const parked = isParked(project);
       updateDeck(projectId, deck.id, (current) =>
-        current.tree ? { ...current, tree: balance(current.tree) } : current,
+        !current.tree
+          ? current
+          : {
+              ...current,
+              tree: parked
+                ? balanceKept(current.tree, (paneId) => Boolean(current.panes[paneId]?.editor))
+                : balance(current.tree),
+            },
       );
     },
 

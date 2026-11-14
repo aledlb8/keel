@@ -9,6 +9,7 @@ import {
   asleepView,
   atLaunch,
   autoParkIds,
+  balanceKept,
   isAwakePane,
   leftAsleepNote,
   parkWarning,
@@ -343,5 +344,55 @@ describe("pruneTree", () => {
     assert.deepEqual(pruneTree(tree, (id) => id === "e3"), { kind: "pane", id: "e3" });
     assert.equal(pruneTree(tree, () => false), null);
     assert.equal(pruneTree(tree, () => true), tree);
+  });
+});
+
+describe("balanceKept", () => {
+  const tree: LayoutNode = {
+    kind: "split",
+    id: "outer",
+    direction: "row",
+    children: [
+      { kind: "pane", id: "t1" },
+      { kind: "pane", id: "e1" },
+      {
+        kind: "split",
+        id: "right",
+        direction: "column",
+        children: [
+          { kind: "pane", id: "e2" },
+          { kind: "pane", id: "e3" },
+          { kind: "pane", id: "t2" },
+        ],
+        sizes: [0.6, 0.1, 0.3],
+      },
+    ],
+    sizes: [0.5, 0.4, 0.1],
+  };
+  const editor = (id: string) => id.startsWith("e");
+  const percent = (sizes: number[]) => sizes.map((size) => Math.round(size * 100));
+
+  it("evens out what is drawn and leaves what is hidden where it was", () => {
+    const even = balanceKept(tree, editor);
+    assert.ok(even.kind === "split");
+    // t1 keeps its half; e1 and the right column share the rest equally.
+    assert.deepEqual(percent(even.sizes), [50, 25, 25]);
+    const right = even.children[2]!;
+    assert.ok(right.kind === "split");
+    assert.deepEqual(percent(right.sizes), [35, 35, 30]);
+    // As drawn, that is every split evened out.
+    const drawn = pruneTree(even, editor);
+    assert.ok(drawn?.kind === "split");
+    assert.deepEqual(percent(drawn.sizes), [50, 50]);
+    const column = drawn.children[1]!;
+    assert.ok(column.kind === "split");
+    assert.deepEqual(percent(column.sizes), [50, 50]);
+  });
+
+  it("is plain balancing when everything is drawn, and changes nothing when nothing is", () => {
+    const all = balanceKept(tree, () => true);
+    assert.ok(all.kind === "split");
+    assert.deepEqual(percent(all.sizes), [33, 33, 33]);
+    assert.deepEqual(balanceKept(tree, () => false), tree);
   });
 });
