@@ -20,7 +20,7 @@ import { handoffInterrupted, handoffProblem, handoffTitle, targetLabel } from "@
 import { invoke } from "@/lib/invoke";
 import { askMain, inScreen, runsInMain } from "@/lib/mirror";
 import { isParked } from "@/lib/parking";
-import { deckOfPane, useKeel } from "@/state/store";
+import { agentSeen, deckOfPane, useKeel } from "@/state/store";
 
 const NOTES_KEY = "keel.handoff.notes";
 /** Long enough for an agent to write a page of notes; past it, go without. */
@@ -99,11 +99,28 @@ function setPhase(paneId: string, phase: string | null) {
   });
 }
 
-/** The pane is a live agent at its prompt, so it can be asked for notes. */
+/**
+ * The pane is a live agent at its prompt, so it can be asked for notes. Seen
+ * running, not only saved as one: the prompt would otherwise go to a shell.
+ */
 export function canAskForNotes(paneId: string): boolean {
   const state = useKeel.getState();
   const status = state.status[paneId];
-  return !(paneId in state.exited) && status !== "working" && status !== "waiting";
+  return !(paneId in state.exited) && agentSeen(paneId) &&
+    status !== "working" && status !== "waiting";
+}
+
+/** How long a new pane's agent gets to show up after its screen settles. */
+const AGENT_START_MS = 15_000;
+
+/** Resolve once the agent CLI has been seen in `paneId`; false if it never was. */
+async function untilAgentSeen(paneId: string): Promise<boolean> {
+  const deadline = Date.now() + AGENT_START_MS;
+  while (!agentSeen(paneId)) {
+    if (Date.now() > deadline || paneId in useKeel.getState().exited) return false;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return true;
 }
 
 function plural(count: number, word: string): string {
@@ -265,7 +282,11 @@ export async function handOff(
     );
     if (!opened) throw new Error(`Couldn't open a pane for ${target.name}.`);
     await terminalSettled(opened);
-    await terminalType(opened, written.prompt, true);
+    if (!(await untilAgentSeen(opened)) || !(await terminalType(opened, written.prompt, true))) {
+      throw new Error(
+        `${target.name} didn't start in the new pane, so the prompt wasn't typed. The conversation is saved in ${written.folder}.`,
+      );
+    }
 
     const carried = [
       plural(written.userMessages, "message"),

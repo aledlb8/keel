@@ -55,6 +55,7 @@ import { attachTerminalLinks } from "@/lib/terminalLinkProvider";
 import type { PaneActivity } from "@/lib/types";
 import { terminalLook, watchTerminalLook } from "@/state/settings";
 import { deckOfPane, useKeel } from "@/state/store";
+import { agentMissing } from "@/state/typing";
 
 /**
  * Every PTY resize makes ConPTY repaint the whole screen, and an agent TUI
@@ -275,12 +276,16 @@ function noteRemoteInput(paneId: string, data: string) {
  * paste takes, so bracketed paste and turn tracking both see it. The Enter
  * goes separately, late enough that a TUI reads it as a submit rather than a
  * newline inside the paste.
+ *
+ * Nothing is typed into an agent pane whose agent has not been seen running
+ * (`agentMissing`): it would go to the shell. Callers say why first.
  */
 export async function terminalType(
   paneId: string,
   text: string,
   submit: boolean,
 ): Promise<boolean> {
+  if (agentMissing(paneId)) return false;
   const term = terminals.get(paneId)?.term;
   if (term) {
     if (text) term.paste(pasteable(text));

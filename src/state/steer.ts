@@ -28,6 +28,7 @@ import { runsAgent } from "@/lib/terminalKeys";
 import { listPanes } from "@/lib/tree";
 import { queueFollowUp } from "@/state/followUps";
 import { agentSeen, deckOfPane, useKeel, type PaneSpec } from "@/state/store";
+import { agentMissing, missingAgentReason } from "@/state/typing";
 
 export type SteerDialog =
   | { kind: "send"; projectId: string; refs: AgentRef[] }
@@ -175,6 +176,10 @@ export async function deliverMessage(
     toast.error("That agent isn't running any more");
     return;
   }
+  if (agentMissing(paneId)) {
+    toast.error(`Nothing was sent to ${found.pane.title}`, { description: missingAgentReason(paneId) });
+    return;
+  }
   const typed = await terminalType(paneId, text, mode === "send");
   if (!typed) {
     toast.error(`Couldn't type into ${found.pane.title}`, { description: "Its terminal isn't ready yet." });
@@ -211,7 +216,8 @@ export async function broadcast(paneIds: string[], text: string): Promise<void> 
   await Promise.all(
     paneIds.map(async (paneId) => {
       const target = targets.get(paneId);
-      if (!target) {
+      // Saved as an agent pane, but no agent has been seen in it: a shell.
+      if (!target || agentMissing(paneId)) {
         missed += 1;
         return;
       }
@@ -232,7 +238,7 @@ export async function broadcast(paneIds: string[], text: string): Promise<void> 
   const summary = parts.join(", ");
   if (missed > 0) {
     toast.warning(summary ? `${summary[0]!.toUpperCase()}${summary.slice(1)}` : "Nothing was sent", {
-      description: `${missed} ${missed === 1 ? "pane wasn't" : "panes weren't"} running an agent any more.`,
+      description: `${missed} ${missed === 1 ? "pane wasn't" : "panes weren't"} running an agent, so nothing was typed there.`,
     });
   } else if (summary) {
     toast.success(`${summary[0]!.toUpperCase()}${summary.slice(1)}`);
@@ -291,7 +297,7 @@ async function firstPrompt(paneId: string, prompt: string) {
     toast.warning(`Didn't send the first prompt to ${titleOf(paneId)}`, {
       description:
         "It wasn't at its prompt after a minute. It may be waiting for you to sign in or to trust the folder.",
-      action: { label: "Send it now", onClick: () => void terminalType(paneId, prompt, true) },
+      action: { label: "Send it now", onClick: () => void deliverMessage(paneId, prompt, "send") },
     });
     return;
   }

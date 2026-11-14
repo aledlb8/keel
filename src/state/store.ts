@@ -3594,6 +3594,11 @@ let runtimeCount = 0;
  * — a restart, a new generation, the CLI exiting and another starting — or
  * `null` when no agent is running there. Queued follow-ups keep it, so they
  * never reach a conversation they were not written for.
+ *
+ * Running means seen (`agentSeen`), not just saved as an agent pane: a CLI
+ * missing from PATH, or one that quit before the process watcher looked,
+ * leaves a pane that looks like an idle agent and is a shell, which would run
+ * a message line by line.
  */
 export function agentOwner(paneId: string): string | null {
   const state = useKeel.getState();
@@ -3602,16 +3607,13 @@ export function agentOwner(paneId: string): string | null {
     if (!pane) continue;
     const runtime = activity.get(paneId);
     // A parked pane runs nothing, whatever a spawn that landed late set up.
-    if (!runtime || isParked(project) || !runsAgent(pane, paneId in state.exited)) return null;
+    if (!runtime?.hasOwner || isParked(project) || !runsAgent(pane, paneId in state.exited)) return null;
     let number = runtimeNumbers.get(runtime);
     if (number === undefined) {
       number = ++runtimeCount;
       runtimeNumbers.set(runtime, number);
     }
-    // Seeing its first process moves a runtime on one revision; a key taken
-    // before the process watcher caught up must still match after.
-    const revision = runtime.processRevision + (runtime.hasOwner ? 0 : 1);
-    return `${state.generations[paneId] ?? 0}:${number}:${revision}:${pane.agentId}`;
+    return `${state.generations[paneId] ?? 0}:${number}:${runtime.processRevision}:${pane.agentId}`;
   }
   return null;
 }
