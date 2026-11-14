@@ -15,6 +15,7 @@ import { listen } from "@tauri-apps/api/event";
 
 import { trailFollow, type FollowSpec } from "./backend.ts";
 import { isSessionId } from "./launch.ts";
+import { awakeProjects } from "./parking.ts";
 import type { PaneTrail } from "./trail.ts";
 import type { Project } from "./types.ts";
 import { useKeel } from "../state/store.ts";
@@ -22,14 +23,19 @@ import { useKeel } from "../state/store.ts";
 /** CLIs whose conversation files Rust can follow. */
 export const TRAIL_AGENTS: readonly string[] = ["claude", "codex", "grok"];
 
-/** Every pane that should have a trail right now. */
+/**
+ * Every pane that should have a trail right now. A parked project's are left
+ * out: nothing runs there to follow, and Rust follows a bounded number of
+ * files in this order, so parked panes ahead in the list (older projects,
+ * the ones parked for being unused) would crowd out awake ones.
+ */
 export function followSpecs(
   projects: Project[],
   exited: Record<string, true>,
   closing: Record<string, true>,
 ): FollowSpec[] {
   const specs: FollowSpec[] = [];
-  for (const project of projects) {
+  for (const project of awakeProjects(projects)) {
     for (const deck of project.decks) {
       for (const pane of Object.values(deck.panes)) {
         if (

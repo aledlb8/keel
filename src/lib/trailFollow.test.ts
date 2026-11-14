@@ -69,6 +69,12 @@ describe("followSpecs", () => {
     ])], { exited: true }, { closing: true });
     assert.deepEqual(specs, []);
   });
+
+  it("leaves out a parked project's panes, however early it comes", () => {
+    const asleep = { ...project([pane("old")]), id: "old", parked: { at: 1 } };
+    const awake = { ...project([pane("new")]), id: "new" };
+    assert.deepEqual(followSpecs([asleep, awake], {}, {}).map((spec) => spec.paneId), ["new"]);
+  });
 });
 
 describe("noteTrail", () => {
