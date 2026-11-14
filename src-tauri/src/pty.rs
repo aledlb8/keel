@@ -1424,6 +1424,20 @@ pub async fn pty_clear(app: AppHandle, id: String) -> Result<(), String> {
     .await
 }
 
+/// Whether a pane's shell is running something: any process under it that is
+/// not just a console host. Closing such a shell asks first.
+#[tauri::command(async)]
+pub async fn pty_busy(app: AppHandle, id: String) -> Result<bool, String> {
+    crate::blocking::run(move || {
+        let Some(shell) = app.state::<PtyManager>().shell_pid(&id) else {
+            return Ok(false);
+        };
+        let rows = procs::process_snapshot();
+        Ok(procs::has_substantive_descendant(&rows, shell))
+    })
+    .await
+}
+
 #[tauri::command(async)]
 pub async fn pty_kill(app: AppHandle, id: String) -> Result<(), String> {
     crate::blocking::run(move || {

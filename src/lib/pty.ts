@@ -172,6 +172,11 @@ export function clearPty(id: string): Promise<void> {
   return invoke("pty_clear", { id });
 }
 
+/** The pane's shell is running something — any command under it. */
+export function ptyBusy(id: string): Promise<boolean> {
+  return invoke("pty_busy", { id });
+}
+
 /** Milliseconds since the pane last printed; `null` with no terminal. */
 export function ptyQuiet(id: string): Promise<number | null> {
   return invoke("pty_quiet", { id });

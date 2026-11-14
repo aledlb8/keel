@@ -18,6 +18,7 @@ import { noteRecent, pruneRecent } from "../lib/recentFiles.ts";
 import type { EditorRef } from "../lib/types.ts";
 import * as api from "../lib/workspace.ts";
 import { ask } from "../lib/ask.ts";
+import { ptyBusy } from "../lib/pty.ts";
 import { WorkspaceReads } from "../lib/workspaceReads.ts";
 import { sameWatchRoot } from "../lib/workspaceWatch.ts";
 import { deckOfPane, useKeel } from "./store.ts";
@@ -1683,13 +1684,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       releaseLater(root, last, set, get);
       return;
     }
-    if (
-      pane.agentId &&
-      !(paneId in keel.exited) &&
-      !(paneId in keel.closing)
-    ) {
+    const live = !(paneId in keel.exited) && !(paneId in keel.closing);
+    if (pane.agentId && live) {
       const ok = await ask(
         `Closing ${pane.title || "this terminal"} stops the agent. There is no undo.`,
+      );
+      if (!ok) return;
+    } else if (live && !pane.editor && (await ptyBusy(paneId).catch(() => false))) {
+      // A plain shell is only worth asking about while it runs something: a
+      // dev server, a build, a script you are watching.
+      const ok = await ask(
+        `Closing ${pane.title || "this terminal"} stops what is running in it. There is no undo.`,
       );
       if (!ok) return;
     }
