@@ -4,10 +4,15 @@
 //! Every call is blocking and runs on the assistant's own threads.
 //!
 //! Errors never carry the request URL — the bot token is part of it.
+//!
+//! Sending is patient: a message that meets a rate limit, a Telegram hiccup
+//! or a dropped connection is tried again a few times, waiting as long as
+//! Telegram asks (`retry_after`), before the caller hears it failed.
 
 use std::time::Duration;
 
 use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// Telegram rejects a message over 4096 characters. Markdown grows a little on
@@ -15,11 +20,19 @@ use serde_json::{json, Value};
 const CHUNK_CHARS: usize = 3500;
 const MESSAGE_LIMIT: usize = 4096;
 
+/// Waits before each retry of a send, when Telegram doesn't say how long.
+const BACKOFF_SECS: [u64; 4] = [1, 3, 8, 20];
+/// A `retry_after` longer than this isn't waited out by the sender: the
+/// caller keeps the message and sends it later instead.
+const LONGEST_WAIT_SECS: u64 = 60;
+
 #[derive(Debug, Clone)]
 pub struct ApiError {
     pub code: Option<u16>,
     pub description: String,
     pub retry_after: Option<u64>,
+    /// The request never got an answer: no connection, or a timeout.
+    pub network: bool,
 }
 
 impl ApiError {
@@ -28,6 +41,14 @@ impl ApiError {
             code: None,
             description: description.into(),
             retry_after: None,
+            network: false,
+        }
+    }
+
+    fn network(description: impl Into<String>) -> Self {
+        Self {
+            network: true,
+            ..Self::local(description)
         }
     }
 
@@ -39,11 +60,45 @@ impl ApiError {
     pub fn is_unauthorized(&self) -> bool {
         self.code == Some(401) || self.code == Some(404)
     }
+
+    /// Worth trying again: a rate limit, Telegram's own trouble, or a request
+    /// that never got an answer. Anything else would fail the same way.
+    pub fn is_transient(&self) -> bool {
+        self.network || self.code == Some(429) || self.code.is_some_and(|code| code >= 500)
+    }
 }
 
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.description)
+    }
+}
+
+/// How long to wait before retry number `retries` (0 for the first) after
+/// `err`, or `None` to give up.
+fn retry_wait(err: &ApiError, retries: usize) -> Option<Duration> {
+    if !err.is_transient() {
+        return None;
+    }
+    let backoff = *BACKOFF_SECS.get(retries)?;
+    match err.retry_after {
+        Some(secs) if secs > LONGEST_WAIT_SECS => None,
+        Some(secs) => Some(Duration::from_secs(secs.max(1))),
+        None => Some(Duration::from_secs(backoff)),
+    }
+}
+
+/// A message that didn't all reach the chat: why, and the part still to send.
+#[derive(Debug, Clone)]
+pub struct Unsent {
+    pub error: ApiError,
+    /// The text from the first piece that didn't go out. Pieces before it did.
+    pub rest: String,
+}
+
+impl std::fmt::Display for Unsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
     }
 }
 
@@ -64,7 +119,8 @@ pub struct Message {
     pub media_group: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum MediaKind {
     Photo,
     Voice,
@@ -74,8 +130,11 @@ pub enum MediaKind {
     Document,
 }
 
-/// Something attached to a message, still on Telegram's servers.
-#[derive(Debug, Clone, PartialEq)]
+/// Something attached to a message, still on Telegram's servers. Kept with a
+/// message waiting its turn across a restart: Telegram serves a file id for a
+/// good while after it was sent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Media {
     pub kind: MediaKind,
     pub file_id: String,
@@ -146,6 +205,8 @@ pub struct Bot {
     client: Client,
     base: String,
     files: String,
+    /// How a retry waits; tests don't.
+    pause: fn(Duration),
 }
 
 impl Bot {
@@ -173,6 +234,7 @@ impl Bot {
             client,
             base: format!("{}/bot{token}", api.trim_end_matches('/')),
             files: format!("{}/file/bot{token}", api.trim_end_matches('/')),
+            pause: std::thread::sleep,
         })
     }
 
@@ -182,15 +244,36 @@ impl Bot {
             .post(format!("{}/{method}", self.base))
             .json(&body)
             .send()
-            .map_err(|err| ApiError::local(describe_transport(err)))?;
+            .map_err(|err| ApiError::network(describe_transport(err)))?;
         Self::result(response)
+    }
+
+    /// Run `send` again while it fails in a way worth retrying, waiting as
+    /// long as Telegram asks, up to a few times.
+    fn patiently<T>(&self, mut send: impl FnMut() -> Result<T, ApiError>) -> Result<T, ApiError> {
+        let mut retries = 0;
+        loop {
+            match send() {
+                Err(err) => match retry_wait(&err, retries) {
+                    Some(wait) => {
+                        (self.pause)(wait);
+                        retries += 1;
+                    }
+                    None => return Err(err),
+                },
+                done => return done,
+            }
+        }
     }
 
     fn result(response: reqwest::blocking::Response) -> Result<Value, ApiError> {
         let status = response.status().as_u16();
-        let value: Value = response
-            .json()
-            .map_err(|err| ApiError::local(err.without_url().to_string()))?;
+        // A proxy or Telegram's front end can answer an outage with a page
+        // that isn't JSON; its status still says whether to try again.
+        let value: Value = response.json().map_err(|err| ApiError {
+            code: Some(status),
+            ..ApiError::local(err.without_url().to_string())
+        })?;
         if value.get("ok").and_then(Value::as_bool) == Some(true) {
             return Ok(value.get("result").cloned().unwrap_or(Value::Null));
         }
@@ -208,6 +291,7 @@ impl Bot {
             retry_after: value
                 .pointer("/parameters/retry_after")
                 .and_then(Value::as_u64),
+            network: false,
         })
     }
 
@@ -242,6 +326,7 @@ impl Bot {
         Ok((messages, next))
     }
 
+    /// One message, tried again on a rate limit or a dropped connection.
     pub fn send(&self, chat_id: i64, text: &str, html: bool) -> Result<i64, ApiError> {
         let mut body = json!({
             "chat_id": chat_id,
@@ -251,26 +336,34 @@ impl Bot {
         if html {
             body["parse_mode"] = json!("HTML");
         }
-        let sent = self.call("sendMessage", body)?;
+        let sent = self.patiently(|| self.call("sendMessage", body.clone()))?;
         Ok(sent.get("message_id").and_then(Value::as_i64).unwrap_or(0))
     }
 
     /// Agent Markdown, split to fit and formatted for Telegram. A chunk Telegram
-    /// cannot parse goes again as plain text rather than not at all.
-    pub fn send_markdown(&self, chat_id: i64, markdown: &str) -> Result<(), ApiError> {
-        for chunk in chunk_markdown(markdown, CHUNK_CHARS) {
-            let html = markdown_to_html(&chunk);
+    /// cannot parse goes again as plain text rather than not at all. When a
+    /// chunk can't be sent at all, the error says what's left, so a later try
+    /// doesn't repeat the chunks that went.
+    pub fn send_markdown(&self, chat_id: i64, markdown: &str) -> Result<(), Unsent> {
+        let chunks = chunk_markdown(markdown, CHUNK_CHARS);
+        for (index, chunk) in chunks.iter().enumerate() {
+            let html = markdown_to_html(chunk);
             let sent = if html.chars().count() <= MESSAGE_LIMIT {
                 self.send(chat_id, &html, true)
             } else {
                 Err(ApiError::local("too long once formatted"))
             };
-            match sent {
-                Ok(_) => {}
-                Err(err) if err.code == Some(429) => return Err(err),
-                Err(_) => {
-                    self.send(chat_id, &chunk, false)?;
-                }
+            let sent = match sent {
+                // Already tried again; plain text would meet the same trouble.
+                Err(err) if err.is_transient() => Err(err),
+                Err(_) => self.send(chat_id, chunk, false),
+                ok => ok,
+            };
+            if let Err(error) = sent {
+                return Err(Unsent {
+                    error,
+                    rest: chunks[index..].join("\n\n"),
+                });
             }
         }
         Ok(())
@@ -295,12 +388,12 @@ impl Bot {
             ));
         }
         if let Some((method, field)) = shown_inline(path, size) {
-            match self.upload(chat_id, method, field, path, caption) {
+            match self.patiently(|| self.upload(chat_id, method, field, path, caption)) {
                 Err(err) if err.code == Some(400) => {}
                 other => return other,
             }
         }
-        self.upload(chat_id, "sendDocument", "document", path, caption)
+        self.patiently(|| self.upload(chat_id, "sendDocument", "document", path, caption))
     }
 
     fn upload(
@@ -332,7 +425,15 @@ impl Bot {
             .multipart(form)
             .timeout(Duration::from_secs(300))
             .send()
-            .map_err(|err| ApiError::local(describe_transport(err)))?;
+            .map_err(|err| {
+                // Five minutes without an answer: the file may well have
+                // arrived, and sending it again is another five.
+                if err.is_timeout() {
+                    ApiError::local(describe_transport(err))
+                } else {
+                    ApiError::network(describe_transport(err))
+                }
+            })?;
         Self::result(response).map(|_| ())
     }
 
@@ -909,35 +1010,108 @@ mod tests {
 
     /// A stand-in Bot API that answers one request and hands back what it got.
     fn stand_in(reply: &'static str) -> (Bot, std::thread::JoinHandle<String>) {
+        let (bot, server) = stand_in_for(vec![("200 OK", reply)]);
+        let server = std::thread::spawn(move || server.join().unwrap().remove(0));
+        (bot, server)
+    }
+
+    /// One that answers a request with each reply in turn, and hands back
+    /// every request it got.
+    fn stand_in_for(
+        replies: Vec<(&'static str, &'static str)>,
+    ) -> (Bot, std::thread::JoinHandle<Vec<String>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_millis(500)))
-                .unwrap();
-            let mut got = Vec::new();
-            let mut buffer = [0u8; 8192];
-            while let Ok(read) = stream.read(&mut buffer) {
-                if read == 0 {
-                    break;
+            let mut requests = Vec::new();
+            for (status, reply) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(500)))
+                    .unwrap();
+                let mut got = Vec::new();
+                let mut buffer = [0u8; 8192];
+                while let Ok(read) = stream.read(&mut buffer) {
+                    if read == 0 {
+                        break;
+                    }
+                    got.extend_from_slice(&buffer[..read]);
                 }
-                got.extend_from_slice(&buffer[..read]);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                requests.push(String::from_utf8_lossy(&got).into_owned());
             }
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                reply.len()
-            );
-            String::from_utf8_lossy(&got).into_owned()
+            requests
         });
         let bot = Bot {
             client: Client::new(),
             base: format!("http://127.0.0.1:{port}/botTEST"),
             files: String::new(),
+            pause: |_| {},
         };
         (bot, server)
+    }
+
+    #[test]
+    fn a_rate_limited_message_is_sent_again_when_telegram_says() {
+        let (bot, server) = stand_in_for(vec![
+            (
+                "429 Too Many Requests",
+                r#"{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 3","parameters":{"retry_after":3}}"#,
+            ),
+            ("502 Bad Gateway", "<html>bad gateway</html>"),
+            ("200 OK", r#"{"ok":true,"result":{"message_id":9}}"#),
+        ]);
+        assert_eq!(bot.send(42, "Done, tests pass.", false).unwrap(), 9);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests.iter().all(|got| got.contains("Done, tests pass.")));
+    }
+
+    #[test]
+    fn retries_wait_as_asked_and_give_up_in_the_end() {
+        let limited = ApiError {
+            code: Some(429),
+            retry_after: Some(7),
+            ..ApiError::local("Too Many Requests")
+        };
+        assert_eq!(retry_wait(&limited, 0), Some(Duration::from_secs(7)));
+        let long = ApiError {
+            retry_after: Some(3600),
+            ..limited.clone()
+        };
+        assert_eq!(retry_wait(&long, 0), None, "kept for later instead");
+        let dropped = ApiError::network("Couldn't reach Telegram.");
+        assert_eq!(retry_wait(&dropped, 0), Some(Duration::from_secs(1)));
+        assert_eq!(retry_wait(&dropped, BACKOFF_SECS.len()), None);
+        let refused = ApiError {
+            code: Some(400),
+            ..ApiError::local("Bad Request: chat not found")
+        };
+        assert_eq!(retry_wait(&refused, 0), None);
+    }
+
+    #[test]
+    fn a_message_that_cant_go_out_says_what_is_left() {
+        // Nothing listens here, so every try fails to connect.
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let bot = Bot {
+            client: Client::new(),
+            base: format!("http://127.0.0.1:{port}/botTEST"),
+            files: String::new(),
+            pause: |_| {},
+        };
+        let unsent = bot.send_markdown(42, "**Done.** All green.").unwrap_err();
+        assert!(unsent.error.network);
+        assert_eq!(unsent.rest, "**Done.** All green.");
     }
 
     #[test]
