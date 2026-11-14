@@ -366,17 +366,32 @@ fn workspace_create_blocking(root: String, rel: String, kind: String) -> Result<
     }
 }
 
+/// Answers with `rel` when it can't go to the Recycle Bin and was left where
+/// it is; `permanent` deletes it for good then, once that has been asked.
 #[tauri::command]
-pub async fn workspace_delete(root: String, rel: String) -> Result<(), String> {
-    crate::blocking::run(move || workspace_delete_blocking(root, rel)).await
+pub async fn workspace_delete(
+    root: String,
+    rel: String,
+    permanent: Option<bool>,
+) -> Result<Vec<String>, String> {
+    crate::blocking::run(move || workspace_delete_blocking(root, rel, permanent.unwrap_or(false)))
+        .await
 }
 
 /// To the Recycle Bin, the way the git panel discards untracked files: a
 /// delete from the tree used to be gone for good. A link goes as itself.
-fn workspace_delete_blocking(root: String, rel: String) -> Result<(), String> {
+fn workspace_delete_blocking(
+    root: String,
+    rel: String,
+    permanent: bool,
+) -> Result<Vec<String>, String> {
     let root = crate::roots::require(&root)?;
     rejects_git_component(&normalize_rel(&rel)?)?;
-    crate::trash::remove_rel(&root, &rel)
+    match crate::trash::recycle_rel(&root, &rel, permanent) {
+        Ok(()) => Ok(Vec::new()),
+        Err(crate::trash::Kept::NoBin) => Ok(vec![rel]),
+        Err(crate::trash::Kept::Failed(err)) => Err(err),
+    }
 }
 
 #[tauri::command]
@@ -886,9 +901,12 @@ mod tests {
         ))
         .expect_err("create");
         assert!(create.contains("cannot be changed"), "{create}");
-        let delete =
-            tauri::async_runtime::block_on(workspace_delete(root.clone(), ".git/hooks/x".into()))
-                .expect_err("delete");
+        let delete = tauri::async_runtime::block_on(workspace_delete(
+            root.clone(),
+            ".git/hooks/x".into(),
+            None,
+        ))
+        .expect_err("delete");
         assert!(delete.contains("cannot be changed"), "{delete}");
         let rename_from = tauri::async_runtime::block_on(workspace_rename(
             root.clone(),

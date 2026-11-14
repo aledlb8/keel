@@ -602,6 +602,25 @@ function settledDocs(state: WorkspaceState): EditorDocs {
   };
 }
 
+/**
+ * Ask before deleting for good what couldn't go to the Recycle Bin — a
+ * network drive, too big for the bin, the bin turned off. Keel left it where
+ * it was rather than let Windows destroy it unasked.
+ */
+function askPermanent(rels: string[]): Promise<boolean> {
+  const one = rels.length === 1 ? fileName(rels[0]!) : null;
+  return ask(
+    one
+      ? `${one} can't go to the Recycle Bin, so deleting it can't be undone.`
+      : `${rels.length} files can't go to the Recycle Bin, so deleting them can't be undone.`,
+    {
+      title: one ? `Delete ${one} permanently?` : `Delete ${rels.length} files permanently?`,
+      confirm: "Delete permanently",
+      destructive: true,
+    },
+  );
+}
+
 /** Put a tab on screen: in an editor pane on the deck you are looking at. */
 function revealInLayout(root: string, tab: EditorTab) {
   const keel = useKeel.getState();
@@ -2181,7 +2200,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       if (!ok || get().root !== root) return;
     }
     try {
-      await api.workspaceDelete(root, rel);
+      if ((await api.workspaceDelete(root, rel)).length > 0) {
+        // Left where it was, since the bin can't take it: deleting it now
+        // can't be undone, and that has to be chosen.
+        if (!(await askPermanent([rel])) || get().root !== root) return;
+        await api.workspaceDelete(root, rel, true);
+      }
       useKeel
         .getState()
         .rewriteEditorTabs(root, (ref) =>
@@ -2221,8 +2245,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     runGit(set, get, async (root) => {
       const whole = new Set(everything);
       const unstaged = paths.filter((path) => !whole.has(path));
-      if (unstaged.length) await api.gitDiscard(root, unstaged);
-      if (whole.size) await api.gitDiscard(root, [...whole], true);
+      const noBin: string[] = [];
+      if (unstaged.length) noBin.push(...(await api.gitDiscard(root, unstaged)));
+      if (whole.size) noBin.push(...(await api.gitDiscard(root, [...whole], true)));
+      // Files git never had, left where they were since the bin can't take
+      // them. By now they are untracked, so a plain discard deletes them.
+      if (noBin.length && (await askPermanent(noBin))) {
+        await api.gitDiscard(root, noBin, false, true);
+      }
     }),
 
   commit: async (andPush = false) => {

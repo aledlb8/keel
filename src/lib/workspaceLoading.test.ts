@@ -690,7 +690,7 @@ it("takes a deleted folder's listing and fold away at once", async () => {
       if (rel === "src") return [file("src/a.ts")];
       return [];
     },
-    workspace_delete: () => null,
+    workspace_delete: () => [],
   });
   state().setRoot("delete-project");
   await tick();
@@ -713,7 +713,7 @@ it("asks before a delete takes unsaved edits with it", async () => {
     workspace_read: () => contents,
     workspace_delete: (args) => {
       deleted.push(String(args.rel));
-      return null;
+      return [];
     },
   });
   Object.assign((globalThis as unknown as { window: object }).window, {
@@ -736,6 +736,65 @@ it("asks before a delete takes unsaved edits with it", async () => {
   assert.deepEqual(deleted, ["src"]);
   assert.equal(state().editors.length, 0);
   assert.equal(state().buffers[id], undefined);
+});
+
+it("asks before deleting for good what can't go to the Recycle Bin", async () => {
+  const calls: { rel: unknown; permanent: unknown }[] = [];
+  let answer = false;
+  const asked: string[] = [];
+  ipc({
+    workspace_list: () => [file("disk.iso")],
+    // The bin can't take it, so it was left where it was.
+    workspace_delete: (args) => {
+      calls.push({ rel: args.rel, permanent: args.permanent });
+      return args.permanent ? [] : [String(args.rel)];
+    },
+  });
+  Object.assign((globalThis as unknown as { window: object }).window, {
+    confirm: (text: string) => {
+      asked.push(text);
+      return answer;
+    },
+  });
+  await state().loadDir("");
+
+  await state().deleteEntry("disk.iso");
+  assert.equal(asked.length, 1);
+  assert.match(asked[0]!, /can't go to the Recycle Bin, so deleting it can't be undone/);
+  assert.deepEqual(calls, [{ rel: "disk.iso", permanent: false }]);
+
+  answer = true;
+  await state().deleteEntry("disk.iso");
+  assert.deepEqual(calls.slice(1), [
+    { rel: "disk.iso", permanent: false },
+    { rel: "disk.iso", permanent: true },
+  ]);
+});
+
+it("discards untracked files the bin can't take only once that is agreed to", async () => {
+  const calls: Record<string, unknown>[] = [];
+  const asked: string[] = [];
+  ipc({
+    git_discard: (args) => {
+      calls.push(args);
+      return args.permanent ? [] : ["disk.iso"];
+    },
+  });
+  Object.assign((globalThis as unknown as { window: object }).window, {
+    confirm: (text: string) => {
+      asked.push(text);
+      return true;
+    },
+  });
+  await state().discard(["disk.iso", "note.txt"]);
+  assert.match(asked[0]!, /disk\.iso can't go to the Recycle Bin/);
+  assert.deepEqual(
+    calls.map((args) => [args.paths, args.permanent]),
+    [
+      [["disk.iso", "note.txt"], false],
+      [["disk.iso"], true],
+    ],
+  );
 });
 
 it("brings back a project's open folders and selection when you return to it", async () => {

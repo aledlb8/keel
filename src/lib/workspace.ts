@@ -72,8 +72,13 @@ export function workspaceCreate(
   return invoke("workspace_create", { root, rel, kind });
 }
 
-export function workspaceDelete(root: string, rel: string): Promise<void> {
-  return invoke("workspace_delete", { root, rel });
+/**
+ * To the Recycle Bin. Answers with what couldn't go there — a network drive,
+ * too big for the bin, the bin turned off — and so was left alone rather than
+ * destroyed. `permanent` deletes those for good, once that has been asked.
+ */
+export function workspaceDelete(root: string, rel: string, permanent = false): Promise<string[]> {
+  return invoke("workspace_delete", { root, rel, permanent });
 }
 
 export function workspaceRename(
@@ -414,8 +419,17 @@ export function gitUnstage(root: string, paths: string[], all = false): Promise<
  * which puts each file back to its last commit. Untracked files go to the
  * Recycle Bin.
  */
-export function gitDiscard(root: string, paths: string[], includeStaged = false): Promise<void> {
-  return invoke("git_discard", { root, paths, includeStaged });
+/**
+ * Throw away changes; files git never had go to the Recycle Bin. Answers with
+ * those that couldn't go there and were left alone (see `workspaceDelete`).
+ */
+export function gitDiscard(
+  root: string,
+  paths: string[],
+  includeStaged = false,
+  permanent = false,
+): Promise<string[]> {
+  return invoke("git_discard", { root, paths, includeStaged, permanent });
 }
 
 export interface CommitOptions {

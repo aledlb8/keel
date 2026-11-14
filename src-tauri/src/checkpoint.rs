@@ -39,6 +39,7 @@ use crate::git::{
 };
 use crate::git_ops::{parse_name_status, CommitFile};
 use crate::paths::normalize_rel;
+use crate::trash::Kept;
 
 /// The most one snapshot may take before the turn goes without. Tests share
 /// the machine with hundreds of others, so there the limit only stops a hang;
@@ -1028,17 +1029,21 @@ fn make_match(root: &Path, source: &str, plan: Plan) -> Matched {
         if restore.iter().any(|other| same_entry(other, rel)) {
             continue;
         }
-        let gone = normalize_rel(rel).and_then(|path| {
+        let gone = normalize_rel(rel).map_err(Kept::Failed).and_then(|path| {
             if std::fs::symlink_metadata(root.join(path)).is_err() {
                 return Ok(());
             }
-            crate::trash::remove_rel(root, rel)?;
+            // Never for good: a file the bin can't take stays, and says so.
+            crate::trash::recycle_rel(root, rel, false)?;
             prune_empty_parents(root, rel);
             Ok(())
         });
         match gone {
             Ok(()) => removed += 1,
-            Err(err) => {
+            Err(Kept::NoBin) => {
+                error.get_or_insert(crate::trash::no_bin(rel));
+            }
+            Err(Kept::Failed(err)) => {
                 error.get_or_insert(format!("{rel}: {err}"));
             }
         }
@@ -1852,6 +1857,33 @@ mod tests {
         assert_eq!(restored.restored, 0);
         assert_eq!(repo.read("a.txt/keep.md").unwrap(), "yours\n");
         assert_eq!(repo.read("dir").unwrap(), "yours too\n");
+    }
+
+    #[test]
+    fn a_rewind_never_deletes_for_good_what_the_bin_cant_take() {
+        let repo = Scratch::repo("no-bin");
+        repo.write("a.txt", "one\n");
+        repo.commit_all("first");
+        let start = repo.checkpoint().commit.unwrap();
+        repo.write("a.txt", "one, edited\n");
+        repo.write("huge.bin", "made by the turn, too big for the bin\n");
+        let end = repo.checkpoint().commit.unwrap();
+
+        crate::trash::pretend_no_bin("huge.bin");
+        forget(&repo.0);
+        let rewound = rewind(repo.root(), start, Some(end), None).unwrap();
+        let err = rewound.error.unwrap();
+        assert!(
+            err.contains("huge.bin can't go to the Recycle Bin"),
+            "{err}"
+        );
+        assert_eq!(
+            repo.read("huge.bin").unwrap(),
+            "made by the turn, too big for the bin\n"
+        );
+        // The rest still went back.
+        assert_eq!(repo.read("a.txt").unwrap(), "one\n");
+        assert_eq!((rewound.restored, rewound.removed), (1, 0));
     }
 
     #[test]

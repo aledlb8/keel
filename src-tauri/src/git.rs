@@ -1369,15 +1369,42 @@ fn git_unstage_blocking(root: String, paths: Vec<String>, all: bool) -> Result<(
 /// commit, index and all, for "discard everything" and rows under Staged.
 ///
 /// Untracked files, and files new in the index that `include_staged` takes
-/// out of it, go to the Recycle Bin rather than vanishing.
+/// out of it, go to the Recycle Bin rather than vanishing. One the bin can't
+/// take is left where it is and answered with, for the panel to ask about;
+/// `permanent` deletes those for good.
 #[tauri::command]
 pub async fn git_discard(
     root: String,
     paths: Vec<String>,
     include_staged: Option<bool>,
+    permanent: Option<bool>,
+) -> Result<Vec<String>, String> {
+    crate::blocking::run(move || {
+        git_discard_with(
+            root,
+            paths,
+            include_staged.unwrap_or(false),
+            permanent.unwrap_or(false),
+        )
+    })
+    .await
+}
+
+/// Off the disk by way of the Recycle Bin, collecting what the bin can't take.
+fn recycle_or_keep(
+    root: &Path,
+    rel: &str,
+    permanent: bool,
+    no_bin: &mut Vec<String>,
 ) -> Result<(), String> {
-    crate::blocking::run(move || git_discard_blocking(root, paths, include_staged.unwrap_or(false)))
-        .await
+    match crate::trash::recycle_rel(root, rel, permanent) {
+        Ok(()) => Ok(()),
+        Err(crate::trash::Kept::NoBin) => {
+            no_bin.push(rel.to_string());
+            Ok(())
+        }
+        Err(crate::trash::Kept::Failed(err)) => Err(err),
+    }
 }
 
 /// What `git status --untracked-files=normal` says about the paths a discard
@@ -1415,11 +1442,26 @@ fn discard_facts(root: &Path) -> Result<DiscardFacts, String> {
     Ok(facts)
 }
 
+#[cfg(test)]
 fn git_discard_blocking(
     root: String,
     paths: Vec<String>,
     include_staged: bool,
 ) -> Result<(), String> {
+    let no_bin = git_discard_with(root, paths, include_staged, false)?;
+    if no_bin.is_empty() {
+        Ok(())
+    } else {
+        Err(crate::trash::no_bin(&no_bin.join(", ")))
+    }
+}
+
+fn git_discard_with(
+    root: String,
+    paths: Vec<String>,
+    include_staged: bool,
+    permanent: bool,
+) -> Result<Vec<String>, String> {
     let root = crate::roots::require(&root)?;
     let facts = discard_facts(&root)?;
     let mut tracked = Vec::new();
@@ -1452,20 +1494,21 @@ fn git_discard_blocking(
         };
         git_ok_paths(&root, restore, &tracked)?;
     }
+    let mut no_bin = Vec::new();
     if !fresh.is_empty() {
         // Out of the index (HEAD never had them), then off the disk the safe way.
         git_ok_paths(&root, &["restore", "--staged"], &fresh)?;
         for rel in &fresh {
             if std::fs::symlink_metadata(root.join(normalize_rel(rel)?)).is_ok() {
-                crate::trash::remove_rel(&root, rel)?;
+                recycle_or_keep(&root, rel, permanent, &mut no_bin)?;
             }
         }
     }
     // To the Recycle Bin; a link goes as itself, never followed out of the project.
     for rel in untracked {
-        crate::trash::remove_rel(&root, &rel)?;
+        recycle_or_keep(&root, &rel, permanent, &mut no_bin)?;
     }
-    Ok(())
+    Ok(no_bin)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2724,6 +2767,34 @@ mod tests {
         let untracked = git_diff_blocking(root, "new.txt".into(), false, None).unwrap();
         assert_eq!(untracked.hunks.len(), 1);
         assert_eq!(untracked.hunks[0].lines[0].text, "fresh");
+    }
+
+    #[test]
+    fn discarding_a_file_the_bin_cant_take_leaves_it_and_says_which() {
+        let scratch = Scratch::new("discard-no-bin");
+        crate::roots::register(&scratch.0).expect("register");
+        let root = scratch.0.to_string_lossy().into_owned();
+        git(&scratch.0, &["init", "--quiet"]).expect("git init");
+        git(&scratch.0, &["config", "core.autocrlf", "false"]).expect("config");
+        std::fs::write(scratch.0.join("a.txt"), "one\n").unwrap();
+        commit_all(&scratch.0);
+        std::fs::write(scratch.0.join("disk.iso"), "too big for the bin\n").unwrap();
+        std::fs::write(scratch.0.join("note.txt"), "small\n").unwrap();
+        crate::trash::pretend_no_bin("disk.iso");
+
+        let paths = vec!["disk.iso".to_string(), "note.txt".to_string()];
+        let left = git_discard_with(root.clone(), paths, false, false).unwrap();
+        assert_eq!(left, vec!["disk.iso".to_string()]);
+        assert!(
+            scratch.0.join("disk.iso").exists(),
+            "never destroyed unasked"
+        );
+        assert!(!scratch.0.join("note.txt").exists());
+
+        // Asked, and agreed to: for good.
+        let left = git_discard_with(root, vec!["disk.iso".into()], false, true).unwrap();
+        assert!(left.is_empty());
+        assert!(!scratch.0.join("disk.iso").exists());
     }
 
     #[test]
