@@ -25,6 +25,7 @@ import {
   paneOfTarget,
   startPaneMenuKey,
 } from "@/components/paneMenuKey";
+import { SteerHost } from "@/components/steer/SteerHost";
 import { KeelMark, WindowButton } from "@/components/Titlebar";
 import {
   DropdownMenu,
@@ -67,7 +68,9 @@ import {
   startRecencyTracking,
 } from "@/state/navigation";
 import { openPreferencesInMain, stepTerminalFont, toggleQuiet } from "@/state/settings";
+import { runsAgent } from "@/lib/terminalKeys";
 import { useKeel } from "@/state/store";
+import { openFollowUp } from "@/state/steer";
 import { useWorkspace } from "@/state/workspace";
 
 /** The terminal that has the keyboard in this window, if one does. */
@@ -167,6 +170,7 @@ export default function ScreenApp({ screenId }: { screenId: string }) {
         deckId={deck?.id}
       />
       <ZoomHint />
+      <SteerHost />
       <Toaster />
     </div>
   );
@@ -561,6 +565,11 @@ function useScreenShortcuts(label: string, screenId: string) {
           cycleEditorTab(project.id, pane, matched.action === "nextTab" ? 1 : -1);
           return;
         }
+        case "followUp":
+          if (!runsAgent(deck.panes[focused], focused in state.exited)) return;
+          claim();
+          openFollowUp(focused);
+          return;
         default:
           return;
       }

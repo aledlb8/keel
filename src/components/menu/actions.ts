@@ -34,6 +34,7 @@ import {
   Layers,
   LayoutGrid,
   ListFilter,
+  ListPlus,
   Maximize2,
   Minimize2,
   Moon,
@@ -71,6 +72,7 @@ import { pickProjectFolder as pickRegisteredFolder } from "@/lib/backend";
 import { canHandOff, handoffTargets, targetLabel } from "@/lib/handoff";
 import { openSelectedPath } from "@/lib/terminalFiles";
 import { pathsInSelection } from "@/lib/terminalLinks";
+import { runsAgent } from "@/lib/terminalKeys";
 import { agentAccent } from "@/lib/tokens";
 import type { Agent } from "@/lib/types";
 import { lookingAt, waitingPanes } from "@/lib/island";
@@ -90,6 +92,7 @@ import { handOff, useHandoff } from "@/state/handoff";
 import { canGoBack, canGoForward } from "@/state/navigation";
 import { askToPark } from "@/state/parking";
 import { setQuiet } from "@/state/settings";
+import { openFollowUp } from "@/state/steer";
 import { useWorkspace } from "@/state/workspace";
 
 const DEFAULT_PROFILE = "__default__";
@@ -982,6 +985,17 @@ export function paneMenu(
       disabled: isParked(project),
       onSelect: () => state.popOutPane(projectId, paneId),
     },
+    ...(runsAgent(pane, paneId in state.exited)
+      ? [
+          {
+            kind: "item",
+            label: "Send when it finishes…",
+            icon: ListPlus,
+            shortcut: shortcutKeys("followUp"),
+            onSelect: () => openFollowUp(paneId),
+          } satisfies MenuEntry,
+        ]
+      : []),
     ...(handoff.length > 0
       ? [{ kind: "sub", label: "Hand off to", icon: Forward, entries: handoff } satisfies MenuEntry]
       : []),

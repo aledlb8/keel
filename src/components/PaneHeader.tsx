@@ -51,6 +51,7 @@ import {
 import { AgentMark } from "@/components/AgentMark";
 import { InlineRename } from "@/components/InlineRename";
 import { DropdownMenuEntries, type MenuEntry } from "@/components/menu/MenuEntries";
+import { FollowUpChip } from "@/components/steer/FollowUpChip";
 import { withShortcut } from "@/lib/keymap";
 import { passKeyPane, subscribePassKey } from "@/lib/passKey";
 import { hasAgentHooks } from "@/lib/agentEvents";
@@ -353,6 +354,8 @@ export function PaneHeader({
           <span className="truncate">Next key goes to the terminal</span>
         </span>
       ) : null}
+
+      <FollowUpChip paneId={pane.id} />
 
       {pane.muted && !pane.editor ? (
         <HeaderButton label="Unmute desktop notifications" onClick={() => onMute(false)}>

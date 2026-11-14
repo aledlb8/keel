@@ -45,6 +45,7 @@ import { ProjectParked } from "@/components/ProjectParked";
 import { PreferencesDialog } from "@/components/PreferencesDialog";
 import { RestoreChrome } from "@/components/RestoreChrome";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
+import { SteerHost } from "@/components/steer/SteerHost";
 import { Inspector } from "@/components/inspector/Inspector";
 import { scopedProjectIds, Sidebar } from "@/components/sidebar";
 import { StatusBar } from "@/components/StatusBar";
@@ -83,6 +84,7 @@ import { armPassKey, takePassKey } from "@/lib/passKey";
 import { startScreenHost } from "@/lib/screenHost";
 import { startSupervisor } from "@/lib/supervisor";
 import { listPanes } from "@/lib/tree";
+import { runsAgent } from "@/lib/terminalKeys";
 import { onFocusPaneRequest } from "@/lib/windows";
 import { mainDeckOf, MAIN_WINDOW } from "@/lib/screens";
 import { pruneRecent } from "@/lib/recentFiles";
@@ -104,6 +106,8 @@ import {
   startRecencyTracking,
 } from "@/state/navigation";
 import { startParking } from "@/state/parking";
+import { startFollowUps } from "@/state/followUps";
+import { openFollowUp } from "@/state/steer";
 import {
   deckOfPane,
   startAttentionTracking,
@@ -255,6 +259,7 @@ export default function App() {
     const stopAudio = startChimeAudio();
     const stopFocus = startWindowFocusTracking();
     const stopAssistant = startAssistant();
+    const stopFollowUps = startFollowUps();
     const stopPanes = startPaneEvents();
     const stopRecency = startRecencyTracking();
     const stopParking = startParking();
@@ -276,6 +281,7 @@ export default function App() {
       stopAudio();
       stopFocus();
       stopAssistant();
+      stopFollowUps();
       stopPanes();
       stopRecency();
       stopParking();
@@ -631,6 +637,12 @@ export default function App() {
           cycleEditorTab(project.id, pane, matched.action === "nextTab" ? 1 : -1);
           break;
         }
+        case "followUp":
+          // Only an agent has a turn to finish.
+          if (!runsAgent(shown?.panes[focused], focused in state.exited)) break;
+          claim();
+          openFollowUp(focused);
+          break;
         default:
           break;
       }
@@ -897,6 +909,7 @@ export default function App() {
       <AgentSettingsDialog />
       <VpnDialog />
       <AssistantDialog />
+      <SteerHost />
       <AskHost />
       <Toaster />
     </div>

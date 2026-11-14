@@ -125,3 +125,38 @@ it("every provider tolerates watcher-start arriving anywhere in a fast hook turn
     }
   }
 });
+
+it("remembers how the last turn ended, even when it was watched", () => {
+  const runtime = new AgentRuntime();
+  assert.equal(runtime.lastTurn, null);
+  runtime.event(event("working", 1));
+  assert.equal(runtime.lastTurn, null, "nothing has ended while it runs");
+  runtime.event(event("completed", 2));
+  assert.equal(runtime.status("working", 0, true), "idle", "watched, so no done");
+  assert.equal(runtime.lastTurn, "done");
+
+  runtime.event(event("working", 3, { turnId: "turn-b" }));
+  runtime.input("\x03", 10);
+  runtime.event(event("completed", 4, { turnId: "turn-b" }));
+  assert.equal(runtime.lastTurn, "cancelled", "an interrupted turn is not done");
+
+  runtime.event(event("working", 5, { turnId: "turn-c" }));
+  runtime.event(event("failed", 6, { turnId: "turn-c" }));
+  assert.equal(runtime.lastTurn, "failed");
+});
+
+it("reads the last turn's end off the screen for agents without hooks", () => {
+  const runtime = new AgentRuntime();
+  runtime.screen("ready", 0, "prompt");
+  runtime.input("go", 10);
+  runtime.input("\r", 20);
+  runtime.output(30);
+  runtime.screen("busy", 40, "spinner");
+  assert.equal(runtime.status("idle", 50, true), "working");
+  runtime.output(100);
+  runtime.screen("ready", 100, "prompt again");
+  assert.equal(runtime.status("working", 5_000, true), "idle");
+  assert.equal(runtime.lastTurn, "done");
+  runtime.input("\r", 6_000);
+  assert.equal(runtime.lastTurn, null, "a new turn has started");
+});

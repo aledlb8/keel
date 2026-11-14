@@ -38,6 +38,22 @@ export class AgentRuntime {
   /** A failed turn is waiting to be seen. Events after it are not news about it. */
   get stoppedOnError(): boolean { return this.failure; }
 
+  /**
+   * How the last turn ended, whether or not anyone was watching: unlike
+   * `status`, a finish in front of you still reads "done" here. `null` while a
+   * turn runs or before the first. "unknown" when the screen settled without
+   * saying either way.
+   */
+  get lastTurn(): "done" | "cancelled" | "failed" | "unknown" | null {
+    if (!this.protocol) return this.screenActivity.lastEnd;
+    switch (this.phase) {
+      case "completed": return "done";
+      case "cancelled": case "ended": return "cancelled";
+      case "failed": return "failed";
+      default: return null;
+    }
+  }
+
   /** False means a delayed process observation, not a new owner. */
   observeProcess(agentId: string, processId?: string): boolean {
     if (processId && this.retiredProcesses.has(processId)) return false;

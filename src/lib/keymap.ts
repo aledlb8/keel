@@ -64,6 +64,7 @@ export type ShortcutId =
   | "deckToWindow"
   | "focusWindow"
   | "sendDeck"
+  | "followUp"
   | "openPreferences"
   | "quietMode";
 
@@ -294,6 +295,14 @@ export const SHORTCUTS: Shortcut[] = [
     group: "Panes",
     family: "single",
     defaults: bind("KeyQ", { ctrl: true, shift: true }),
+  },
+  {
+    // L for later. With Shift it is no key a shell or agent CLI reads.
+    id: "followUp",
+    label: "Send a message when the agent finishes",
+    group: "Panes",
+    family: "single",
+    defaults: bind("KeyL", { ctrl: true, shift: true }),
   },
   {
     id: "newDeck",
@@ -646,6 +655,7 @@ export type ShortcutMatch =
   | { action: "deckToWindow" }
   | { action: "focusWindow"; direction: MoveDirection }
   | { action: "sendDeck"; direction: MoveDirection }
+  | { action: "followUp" }
   | { action: "openPreferences" }
   | { action: "quietMode" };
 

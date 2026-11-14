@@ -170,6 +170,11 @@ export class AgentActivity {
   private fingerprint: string | undefined;
   private lastSubmit = -Infinity;
   private pasting = false;
+  /**
+   * How the last turn ended: finished after a busy screen, stopped by an
+   * interrupt, or settled with no sign either way. `null` while one runs.
+   */
+  lastEnd: "done" | "cancelled" | "unknown" | null = null;
   /** An interrupt request needs a fresh, settled prompt before becoming idle. */
   interrupt(): void {
     this.running = true;
@@ -209,6 +214,7 @@ export class AgentActivity {
       this.signal = "unknown";
       this.readySince = null;
       this.lastSubmit = now;
+      this.lastEnd = null;
       return "submit";
     }
     return "input";
@@ -255,6 +261,7 @@ export class AgentActivity {
       const cancelled = this.cancelRequested;
       this.cancelRequested = false;
       if (cancelled) this.submitted = false;
+      this.lastEnd = cancelled ? "cancelled" : "done";
       return watching || cancelled ? "idle" : "done";
     }
     // Empty Enter, slash menus and very fast turns need not show a spinner.
@@ -262,6 +269,7 @@ export class AgentActivity {
     if (!this.sawBusy && !this.cancelRequested && ((ready && now - this.lastSubmit >= 10_000) ||
       (this.signal === "unknown" && now - this.lastSubmit >= 30_000))) {
       this.running = false;
+      this.lastEnd = "unknown";
       return "idle";
     }
     return this.signal === "blocked" ? "waiting" : "working";

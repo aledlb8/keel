@@ -37,6 +37,7 @@ import {
 } from "../lib/closedPanes.ts";
 import type { DropZone } from "../lib/dock.ts";
 import { lookingAt, waitingPanes } from "../lib/island.ts";
+import type { FollowUpView, TurnEnd } from "../lib/followUps.ts";
 import { louder, type Attention } from "../lib/paneStatus.ts";
 import { nextTurnStart, quietSince } from "../lib/turnClock.ts";
 import {
@@ -76,6 +77,7 @@ import {
 import { moveTo, swapAt } from "../lib/order.ts";
 import { killPty } from "../lib/pty.ts";
 import { pathWithin } from "../lib/terminalCwd.ts";
+import { runsAgent } from "../lib/terminalKeys.ts";
 import {
   balance,
   closePane as closeInTree,
@@ -335,6 +337,12 @@ export interface KeelState {
   turnStart: Record<string, number>;
   /** Working panes that have printed nothing for five minutes: since when. Not persisted. */
   quietSince: Record<string, number>;
+  /**
+   * Follow-up messages queued per pane, as headers show them. The queues
+   * themselves live in memory in the main window (`state/followUps.ts`);
+   * this copy is what reaches screens. Never saved.
+   */
+  followUps: Record<string, FollowUpView>;
   /** The go-to switcher that drops out of the top bar's island. */
   switcher: boolean;
   setSwitcher: (open: boolean) => void;
@@ -1340,6 +1348,7 @@ export const useKeel = create<KeelState>((set, get) => {
     doneAt: {},
     turnStart: {},
     quietSince: {},
+    followUps: {},
     keybindings: {},
     settings: DEFAULT_SETTINGS,
     switcher: false,
@@ -3486,6 +3495,49 @@ function watchedTerminal(state: KeelState): string | null {
 export function keelFocused(state: KeelState = useKeel.getState()): boolean {
   if (typeof document !== "undefined" && document.hasFocus()) return true;
   return state.windowFocus !== null;
+}
+
+/** A number per runtime, so a replacement is never taken for the one before. */
+const runtimeNumbers = new WeakMap<AgentRuntime, number>();
+let runtimeCount = 0;
+
+/**
+ * The agent process in a pane, as a key that changes whenever it is replaced
+ * — a restart, a new generation, the CLI exiting and another starting — or
+ * `null` when no agent is running there. Queued follow-ups keep it, so they
+ * never reach a conversation they were not written for.
+ */
+export function agentOwner(paneId: string): string | null {
+  const state = useKeel.getState();
+  for (const project of state.projects) {
+    const pane = deckOfPane(project, paneId)?.panes[paneId];
+    if (!pane) continue;
+    const runtime = activity.get(paneId);
+    if (!runtime || !runsAgent(pane, paneId in state.exited)) return null;
+    let number = runtimeNumbers.get(runtime);
+    if (number === undefined) {
+      number = ++runtimeCount;
+      runtimeNumbers.set(runtime, number);
+    }
+    // Seeing its first process moves a runtime on one revision; a key taken
+    // before the process watcher caught up must still match after.
+    const revision = runtime.processRevision + (runtime.hasOwner ? 0 : 1);
+    return `${state.generations[paneId] ?? 0}:${number}:${revision}:${pane.agentId}`;
+  }
+  return null;
+}
+
+/** How the agent's last turn in a pane ended (`AgentRuntime.lastTurn`). */
+export function lastTurnEnd(paneId: string): TurnEnd | null {
+  return activity.get(paneId)?.lastTurn ?? null;
+}
+
+/**
+ * The agent CLI itself has been seen in the pane — its process, or a hook
+ * from it — not just the shell it is typed into.
+ */
+export function agentSeen(paneId: string): boolean {
+  return activity.get(paneId)?.hasOwner ?? false;
 }
 
 function paneAlert(
