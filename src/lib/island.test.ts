@@ -82,6 +82,21 @@ describe("waitingPanes", () => {
       ["d", "b"],
     );
   });
+
+  it("puts blocked agents first: a question, then a failure, then what finished", () => {
+    const mixed = { a: "done", b: "failed", c: "waiting", d: "done" } as const;
+    // The finishes are older than the question and the failure.
+    const since = { a: 10, b: 400, c: 900, d: 5 };
+    const waiting = waitingPanes(projects, mixed, since, null);
+    assert.deepEqual(waiting.map((entry) => entry.paneId), ["c", "b", "d", "a"]);
+    assert.deepEqual(waiting.map((entry) => entry.status), ["waiting", "failed", "done", "done"]);
+  });
+
+  it("orders each kind by how long it has waited", () => {
+    const twoQuestions = { a: "waiting", b: "failed", c: "waiting", d: "failed" } as const;
+    const waiting = waitingPanes(projects, twoQuestions, { a: 50, b: 30, c: 20, d: 10 }, null);
+    assert.deepEqual(waiting.map((entry) => entry.paneId), ["c", "a", "d", "b"]);
+  });
 });
 
 describe("workingPanes", () => {

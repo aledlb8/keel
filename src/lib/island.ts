@@ -4,14 +4,15 @@
  * Kept free of React and of the store so the rules can be tested on their own.
  * The component asks three questions of this file:
  *
- *  - **Who is waiting?** Agents that finished and have not been looked at, the
- *    one that has waited longest first — that is the order you should go to them.
+ *  - **Who is waiting?** Agents that asked something, stopped on an error, or
+ *    finished and have not been looked at — blocked ones first, then the one
+ *    that has waited longest. That is the order you should go to them.
  *  - **What does the window need to say?** At most one system state, the most
  *    urgent one. Agents waiting only get the island when nothing is on fire.
  *  - **What did you mean?** A small, forgiving matcher for the switcher.
  */
 
-import { needsYou, type NeedsYou } from "./paneStatus.ts";
+import { needsYou, needsYouRank, type NeedsYou } from "./paneStatus.ts";
 import type { PaneStatus, Project } from "./types";
 
 /** A terminal, with everything needed to name it and to go to it. */
@@ -72,8 +73,12 @@ export function lookingAt(
 }
 
 /**
- * Finished agents you have not been back to, longest-waiting first. The one you
- * are looking at never counts: it is not waiting for you, you are already there.
+ * Agents waiting on you, in the order to go to them: blocked on a question
+ * first, then stopped on an error, then finished and unseen — each of those
+ * longest-waiting first. A fresh question beats a finish from half an hour
+ * ago, because the agent asking makes no progress until you answer. The one
+ * you are looking at never counts: it is not waiting for you, you are already
+ * there.
  */
 export function waitingPanes(
   projects: Project[],
@@ -88,7 +93,7 @@ export function waitingPanes(
         ? [{ ...ref, status: state, since: doneAt[ref.paneId] ?? 0 }]
         : [];
     })
-    .sort((a, b) => a.since - b.since);
+    .sort((a, b) => needsYouRank(a.status) - needsYouRank(b.status) || a.since - b.since);
 }
 
 export function workingPanes(

@@ -218,7 +218,7 @@ function ScreenBar({ screenId }: { screenId: string }) {
           <button
             type="button"
             className="k-tag flex items-center gap-1.5"
-            title="Go to the agent that has waited longest"
+            title="Go to the next agent waiting on you"
             onClick={() => keel().jumpToPane(waiting[0]!.paneId)}
           >
             <StatusDot status={waiting[0]!.status} />

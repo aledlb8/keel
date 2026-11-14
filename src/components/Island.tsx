@@ -347,19 +347,20 @@ export function Island({ actions, onNavigate }: IslandProps) {
           type="button"
           onClick={() => jump(lead.paneId)}
           title={withShortcut(
-            many ? "Go to the one waiting longest" : "Go to it",
+            many ? "Go to the next one" : "Go to it",
             "nextWaiting",
           )}
           className="flex h-full items-center gap-2.5 pl-1 pr-[3px] outline-none"
         >
-          <MarkStack panes={waiting.slice(-3).reverse()} agentById={agentById} />
+          {/* The one Jump goes to lies on top. */}
+          <MarkStack panes={waiting.slice(0, 3)} agentById={agentById} />
           <span className="text-body font-medium text-foreground">
             {many
               ? `${waiting.length} agents waiting`
               : `${leadAgent?.name ?? "Shell"} ${activityLabel}`}
           </span>
           <span className="max-w-[220px] truncate text-body text-faint">
-            {many ? `longest in ${lead.projectName}` : `in ${whereOf(lead)}`}
+            {many ? `next in ${lead.projectName}` : `in ${whereOf(lead)}`}
           </span>
           <span className="flex h-5 items-center gap-1 rounded-full bg-foreground pl-2 pr-1.5 text-small font-medium text-background">
             Jump
@@ -421,7 +422,7 @@ export function Island({ actions, onNavigate }: IslandProps) {
               type="button"
               onClick={() => lead && jump(lead.paneId)}
               title={withShortcut(
-                `${waiting.length} waiting. Go to the longest`,
+                `${waiting.length} waiting. Go to the next one`,
                 "nextWaiting",
               )}
               aria-label={`${waiting.length} agents waiting`}
