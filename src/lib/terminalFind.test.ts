@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   isTerminalFindChord,
+  terminalFindAction,
   type FindChord,
 } from "./terminalFind.ts";
 
@@ -53,5 +54,24 @@ describe("isTerminalFindChord", () => {
     assert.equal(isTerminalFindChord(chord("Enter")), null);
     assert.equal(isTerminalFindChord(chord("Escape")), null);
     assert.equal(isTerminalFindChord(chord("F3", { ctrlKey: true })), null);
+  });
+});
+
+describe("terminalFindAction", () => {
+  it("opens the bar on Ctrl+F whether or not it is open", () => {
+    assert.equal(terminalFindAction(chord("KeyF", { ctrlKey: true }), false), "open");
+    assert.equal(terminalFindAction(chord("KeyF", { ctrlKey: true }), true), "open");
+  });
+
+  it("leaves Ctrl+G and F3 to the program while the bar is closed", () => {
+    assert.equal(terminalFindAction(chord("KeyG", { ctrlKey: true }), false), null);
+    assert.equal(terminalFindAction(chord("F3"), false), null);
+    assert.equal(terminalFindAction(chord("F3", { shiftKey: true }), false), null);
+  });
+
+  it("steps through matches while the bar is open", () => {
+    assert.equal(terminalFindAction(chord("KeyG", { ctrlKey: true }), true), "next");
+    assert.equal(terminalFindAction(chord("F3"), true), "next");
+    assert.equal(terminalFindAction(chord("F3", { shiftKey: true }), true), "previous");
   });
 });

@@ -3,6 +3,8 @@
  *
  * Ctrl+F in the editor is CodeMirror's. These only fire from a pane's xterm
  * helper textarea or that pane's search bar, so they cannot steal from it.
+ * From the terminal itself only Ctrl+F is always find; the rest are find keys
+ * only while the bar is open (see `terminalFindAction`).
  */
 
 export type TerminalFindAction = "open" | "next" | "previous";
@@ -28,6 +30,21 @@ export function isTerminalFindChord(event: FindChord): TerminalFindAction | null
     return event.shiftKey ? "previous" : "next";
   }
   return null;
+}
+
+/**
+ * What a find chord does when it is pressed in the terminal rather than in the
+ * search bar. Ctrl+F always opens the bar. Next and previous (Ctrl+G, F3,
+ * Shift+F3) are find keys only while the bar is open; with it closed they are
+ * the program's like any other key — Ctrl+G is a readline and editor key, F3
+ * a TUI's.
+ */
+export function terminalFindAction(
+  event: FindChord,
+  barOpen: boolean,
+): TerminalFindAction | null {
+  const action = isTerminalFindChord(event);
+  return action === "open" || barOpen ? action : null;
 }
 
 /**

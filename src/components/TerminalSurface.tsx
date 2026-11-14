@@ -44,7 +44,7 @@ import {
   type OutputChannel,
 } from "@/lib/pty";
 import {
-  isTerminalFindChord,
+  terminalFindAction,
   TERMINAL_SEARCH_DECORATIONS,
 } from "@/lib/terminalFind";
 import type { PaneActivity } from "@/lib/types";
@@ -862,9 +862,9 @@ export const TerminalSurface = memo(function TerminalSurface({
     // back to the browser fires a real paste event, which xterm sends on as
     // text — bracketed, when the program asked for that.
     //
-    // Find is the same idea: Ctrl+F / Ctrl+G / F3 must not become ^F / ^G or an
-    // escape sequence. They only run while this textarea is focused, so they
-    // cannot steal Ctrl+F from CodeMirror.
+    // Find is the same idea: Ctrl+F (and, while the bar is open, Ctrl+G / F3)
+    // must not become ^F / ^G or an escape sequence. They only run while this
+    // textarea is focused, so they cannot steal Ctrl+F from CodeMirror.
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       const key = event.key.toLowerCase();
@@ -873,7 +873,7 @@ export const TerminalSurface = memo(function TerminalSurface({
       const shiftInsert =
         key === "insert" && event.shiftKey && !event.ctrlKey && !event.altKey;
       if (ctrlV || shiftInsert) return false;
-      const action = isTerminalFindChord(event);
+      const action = terminalFindAction(event, searchOpenRef.current);
       if (!action) return true;
       event.preventDefault();
       if (action === "open") findApi.current.open();
