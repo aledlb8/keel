@@ -135,4 +135,35 @@ describe("createPromptDraft", () => {
       "rewrite the overview schematic",
     );
   });
+
+  it("titles a bracketed paste once the Enter after it submits", () => {
+    const draft = createPromptDraft();
+    assert.equal(draft.push("\x1b[200~fix the\rlogin redirect\x1b[201~"), null);
+    assert.equal(draft.push("\r"), "fix the login redirect");
+  });
+
+  it("joins typed text and a paste, even one split across writes", () => {
+    const draft = createPromptDraft();
+    for (const char of "please ") draft.push(char);
+    assert.equal(draft.push("\x1b[200~fix the "), null);
+    assert.equal(draft.push("login redirect\x1b[201~"), null);
+    assert.equal(draft.push("\x1b[A"), null);
+    assert.equal(draft.push("\r"), "please fix the login redirect");
+  });
+
+  it("forgets an unfinished paste on reset", () => {
+    const draft = createPromptDraft();
+    draft.push("\x1b[200~half a paste");
+    draft.reset();
+    for (const char of "fix auth") draft.push(char);
+    assert.equal(draft.push("\r"), "fix auth");
+  });
+
+  it("keeps composing across a lone line feed (Ctrl+J, Shift+Enter)", () => {
+    const draft = createPromptDraft();
+    for (const char of "first line") draft.push(char);
+    assert.equal(draft.push("\n"), null);
+    for (const char of "second line") draft.push(char);
+    assert.equal(draft.push("\r"), "first line second line");
+  });
 });

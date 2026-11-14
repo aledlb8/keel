@@ -84,12 +84,42 @@ export interface PromptDraft {
   reset(): void;
 }
 
+/** How a program that asked for bracketed paste is sent one (DEC 2004). */
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+
 export function createPromptDraft(): PromptDraft {
   let buffer = "";
+  /** Inside a bracketed paste that has not ended yet. */
+  let pasting = false;
+
+  const append = (text: string) => {
+    for (const char of text) {
+      const code = char.codePointAt(0) ?? 0;
+      if (char === "\t") {
+        buffer += " ";
+        continue;
+      }
+      if (code < 32) continue;
+      buffer += char;
+    }
+    if (buffer.length > 400) buffer = buffer.slice(-400);
+  };
 
   return {
     push(data: string): string | null {
       if (!data) return null;
+      // A bracketed paste starts with ESC but is text, not a key: a pasted
+      // prompt — yours, a hand-off's, the Telegram agent's — joins the line
+      // being written, its newlines included, and the Enter after it submits.
+      if (pasting || data.startsWith(PASTE_START)) {
+        let text = pasting ? data : data.slice(PASTE_START.length);
+        const end = text.indexOf(PASTE_END);
+        pasting = end < 0;
+        if (end >= 0) text = text.slice(0, end);
+        append(text.replace(/\r\n|\r|\n/g, " "));
+        return null;
+      }
       // Arrow keys, focus reports, mouse tracking — one escape chunk. Ignore.
       if (data.startsWith("\x1b")) return null;
 
@@ -103,10 +133,18 @@ export function createPromptDraft(): PromptDraft {
         return null;
       }
 
-      if (data === "\r" || data === "\n" || data === "\r\n") {
+      if (data === "\r" || data === "\r\n") {
         const brief = briefFromPrompt(buffer);
         buffer = "";
         return brief;
+      }
+
+      // A lone LF is Ctrl+J, or Shift+Enter in an agent pane: a new line
+      // inside the prompt, which agent CLIs keep composing (agentActivity
+      // reads it the same way). Only agent panes take a title from a prompt.
+      if (data === "\n") {
+        append(" ");
+        return null;
       }
 
       if (data.includes("\r") || data.includes("\n")) {
@@ -116,20 +154,12 @@ export function createPromptDraft(): PromptDraft {
         return brief;
       }
 
-      for (const char of data) {
-        const code = char.codePointAt(0) ?? 0;
-        if (char === "\t") {
-          buffer += " ";
-          continue;
-        }
-        if (code < 32) continue;
-        buffer += char;
-      }
-      if (buffer.length > 400) buffer = buffer.slice(-400);
+      append(data);
       return null;
     },
     reset() {
       buffer = "";
+      pasting = false;
     },
   };
 }

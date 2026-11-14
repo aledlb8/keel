@@ -290,6 +290,10 @@ export async function terminalType(
   if (submit) {
     await pause(text ? 350 : 0);
     await terminalPress(paneId, "\r");
+    // A pane drawn here is titled from what its terminal sent, the paste
+    // included. One drawn in no window, or another, never had it go through
+    // a terminal here, so it is titled from the prompt directly.
+    if (!term && text) useKeel.getState().autoTitlePane(paneId, text, "prompt");
   }
   return true;
 }
