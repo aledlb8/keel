@@ -7,6 +7,7 @@ mod assistant_media;
 mod assistant_persist;
 mod assistant_queue;
 mod assistant_report;
+mod backups;
 mod blocking;
 mod git;
 mod git_ops;
@@ -94,6 +95,9 @@ pub fn run() {
             sessions::grok_pane_session,
             store::state_save,
             store::state_path,
+            store::state_backups,
+            store::state_restore,
+            store::state_set_aside,
             store::list_subdirectories,
             roots::project_pick,
             workspace::workspace_list,
