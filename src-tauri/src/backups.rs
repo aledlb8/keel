@@ -17,6 +17,9 @@
 //!   last three are kept, and so is the one holding the layout a launch
 //!   replaced first — what the owner had before trying backups.
 //!
+//! A `keel.json` that will not load is moved aside, next to it, as
+//! `keel.json.broken-<secs>`. The newest three stay, for up to thirty days.
+//!
 //! Each copy keeps the modified time of the file it came from, so its date is
 //! when that layout was last saved rather than when it was copied. Nothing
 //! here runs on the normal save path except a date comparison; the one copy a
@@ -40,6 +43,8 @@ const BROKEN_PREFIX: &str = "keel.json.broken-";
 const KEEP_LAUNCHES: usize = 3;
 const KEEP_DAYS: usize = 7;
 const KEEP_REPLACED: usize = 3;
+const KEEP_BROKEN: usize = 3;
+const BROKEN_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -414,16 +419,60 @@ pub(crate) fn list(dir: &Path) -> Vec<BackupInfo> {
         .collect()
 }
 
+fn broken_stamp(name: &str) -> Option<u64> {
+    let rest = name.strip_prefix(BROKEN_PREFIX)?;
+    if !all_digits(rest) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
 /// The newest `keel.json.broken-*` in the config folder.
 pub(crate) fn newest_broken(config: &Path) -> Option<String> {
     names_in(config)
         .into_iter()
-        .filter_map(|name| {
-            let stamp: u64 = name.strip_prefix(BROKEN_PREFIX)?.parse().ok()?;
-            Some((stamp, name))
-        })
+        .filter_map(|name| Some((broken_stamp(&name)?, name)))
         .max_by_key(|(stamp, _)| *stamp)
         .map(|(_, name)| name)
+}
+
+/// Broken files to delete: those beyond the newest `keep`, and those moved
+/// aside more than `max_age_secs` ago — never `spare`, the one just moved.
+/// Keel cannot read them; they stay a while for anyone who wants to look
+/// inside, and nothing else ever removes them.
+pub(crate) fn broken_to_prune(
+    names: &[String],
+    keep: usize,
+    max_age_secs: u64,
+    now_secs: u64,
+    spare: Option<&str>,
+) -> Vec<String> {
+    let mut found: Vec<(u64, &String)> = names
+        .iter()
+        .filter_map(|name| Some((broken_stamp(name)?, name)))
+        .collect();
+    found.sort_by_key(|(stamp, _)| std::cmp::Reverse(*stamp));
+    found
+        .into_iter()
+        .enumerate()
+        .filter(|(index, (stamp, name))| {
+            (*index >= keep || now_secs.saturating_sub(*stamp) > max_age_secs)
+                && Some(name.as_str()) != spare
+        })
+        .map(|(_, (_, name))| name.clone())
+        .collect()
+}
+
+pub(crate) fn prune_broken(config: &Path, spare: Option<&str>) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let names = names_in(config);
+    remove_all(
+        config,
+        &broken_to_prune(&names, KEEP_BROKEN, BROKEN_MAX_AGE_SECS, now, spare),
+    );
 }
 
 /// There was a layout here before: a backup, or a file that was moved aside.
@@ -736,12 +785,50 @@ mod tests {
     }
 
     #[test]
+    fn broken_files_are_kept_a_while_then_pruned() {
+        const DAY: u64 = 24 * 60 * 60;
+        let now = 1_794_700_800;
+        let names: Vec<String> = [now, now - DAY, now - 2 * DAY, now - 3 * DAY, now - 40 * DAY]
+            .iter()
+            .map(|stamp| broken_name(*stamp))
+            .chain(["keel.json".to_string(), "keel-launch-1.json".to_string()])
+            .collect();
+        assert_eq!(
+            broken_to_prune(&names, 3, 30 * DAY, now, None),
+            vec![broken_name(now - 3 * DAY), broken_name(now - 40 * DAY)]
+        );
+        // Old, but the only one and just moved aside: it stays.
+        let one = vec![broken_name(now - 40 * DAY)];
+        assert!(broken_to_prune(&one, 3, 30 * DAY, now, Some(&one[0])).is_empty());
+        assert_eq!(broken_to_prune(&one, 3, 30 * DAY, now, None), one);
+    }
+
+    #[test]
+    fn pruning_broken_files_leaves_everything_else() {
+        let config = scratch("prune-broken");
+        for stamp in [1, 2, 3, 4] {
+            fs::write(config.join(broken_name(stamp)), "x").unwrap();
+        }
+        fs::write(config.join("keel.json"), "{}").unwrap();
+        prune_broken(&config, Some(&broken_name(1)));
+        let mut left = names_in(&config);
+        left.sort();
+        assert_eq!(left, vec!["keel.json".to_string(), broken_name(1)]);
+        fs::remove_dir_all(&config).ok();
+    }
+
+    #[test]
     fn history_is_a_backup_or_a_file_moved_aside() {
         let config = scratch("history");
         assert!(!has_history(&config));
         fs::write(config.join("keel.json.broken-17"), "x").unwrap();
         fs::write(config.join("keel.json.broken-9"), "x").unwrap();
         assert!(has_history(&config));
+        assert_eq!(
+            newest_broken(&config).as_deref(),
+            Some("keel.json.broken-17")
+        );
+        fs::write(config.join("keel.json.broken-99.tmp"), "x").unwrap();
         assert_eq!(
             newest_broken(&config).as_deref(),
             Some("keel.json.broken-17")

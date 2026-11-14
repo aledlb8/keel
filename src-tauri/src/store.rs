@@ -71,7 +71,36 @@ fn quarantine_corrupt(file: &Path) -> Option<String> {
     let name = backups::broken_name(stamp);
     fs::rename(file, file.with_file_name(&name)).ok()?;
     *guard(&BROKEN) = Some(name.clone());
+    if let Some(config) = file.parent() {
+        backups::prune_broken(config, Some(&name));
+    }
     Some(name)
+}
+
+/// What a load says when the file was there but could not be used; it has
+/// been moved aside.
+const UNREADABLE: &str = "Saved layout could not be read.";
+const TOO_LARGE: &str = "Saved layout is too large.";
+
+/// The moved-aside file the recovery panel and a restore may name: the one
+/// this process moved, or — when this load found the file unreadable and it
+/// is gone — the newest. Never an old broken file left from some other day
+/// just because keel.json is missing now.
+fn broken_to_name(
+    moved: Option<String>,
+    present: bool,
+    error: Option<&str>,
+    newest: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if moved.is_some() {
+        return moved;
+    }
+    let unreadable = matches!(error, Some(UNREADABLE | TOO_LARGE));
+    if !present && unreadable {
+        newest()
+    } else {
+        None
+    }
 }
 
 fn unique_temp(file: &Path) -> PathBuf {
@@ -128,7 +157,7 @@ fn load_from_disk(file: &Path) -> Result<Option<Loaded>, String> {
     let meta = fs::metadata(file).map_err(|err| err.to_string())?;
     if meta.len() > MAX_STATE_BYTES {
         quarantine_corrupt(file);
-        return Err("Saved layout is too large.".into());
+        return Err(TOO_LARGE.into());
     }
     let bytes = fs::read(file).map_err(|err| err.to_string())?;
     match serde_json::from_slice(&bytes) {
@@ -139,7 +168,7 @@ fn load_from_disk(file: &Path) -> Result<Option<Loaded>, String> {
         })),
         Err(_) => {
             quarantine_corrupt(file);
-            Err("Saved layout could not be read.".into())
+            Err(UNREADABLE.into())
         }
     }
 }
@@ -165,6 +194,7 @@ pub async fn state_load(app: AppHandle) -> Result<Option<Value>, String> {
             if let Some(config) = file.parent() {
                 let saved = saved.unwrap_or_else(SystemTime::now);
                 let _ = backups::rotate_launches(&backups::folder(config), &bytes, saved);
+                backups::prune_broken(config, guard(&BROKEN).clone().as_deref());
             }
         }
         crate::sessions::repair_imported_grok_panes(&mut value, |id, cwd, account| {
@@ -224,7 +254,8 @@ pub async fn state_save(app: AppHandle, state: Value) -> Result<(), String> {
 pub struct Replaced {
     /// The backup it was copied to.
     backup: Option<String>,
-    /// Where a file that would not load was moved instead, or had been moved.
+    /// Where a file that would not load was moved instead, or had been moved
+    /// by this launch.
     broken: Option<String>,
 }
 
@@ -242,10 +273,11 @@ fn set_aside(
         .parent()
         .ok_or_else(|| "no config directory".to_string())?;
     if !file.is_file() {
-        let broken = moved.or_else(|| backups::newest_broken(config));
+        // Only what this process moved aside: an old broken file in the
+        // folder is not what this restore replaced.
         return Ok(Replaced {
             backup: None,
-            broken,
+            broken: moved,
         });
     }
     let bytes = fs::read(file)
@@ -318,19 +350,16 @@ pub async fn state_backups(app: AppHandle) -> Result<StateRecovery, String> {
     crate::blocking::run(move || {
         let config = config_dir(&app)?;
         let present = config.join(STATE_FILE).is_file();
-        let broken = guard(&BROKEN).clone().or_else(|| {
-            if present {
-                None
-            } else {
-                backups::newest_broken(&config)
-            }
+        let error = guard(&LOAD_ERROR).clone();
+        let broken = broken_to_name(guard(&BROKEN).clone(), present, error.as_deref(), || {
+            backups::newest_broken(&config)
         });
         let folder = backups::folder(&config);
         Ok(StateRecovery {
             folder: folder.to_string_lossy().into_owned(),
             present,
             broken,
-            error: guard(&LOAD_ERROR).clone(),
+            error,
             backups: backups::list(&folder),
         })
     })
@@ -503,15 +532,16 @@ mod tests {
     }
 
     #[test]
-    fn set_aside_names_what_was_already_moved() {
+    fn set_aside_names_only_what_this_launch_moved() {
         let dir = scratch("aside");
         let file = dir.join("keel.json");
+        // Left from weeks ago; keel.json is simply missing now.
         fs::write(dir.join("keel.json.broken-42"), "x").unwrap();
         assert_eq!(
             set_aside(&file, None, &mut None).unwrap(),
             Replaced {
                 backup: None,
-                broken: Some("keel.json.broken-42".into()),
+                broken: None,
             }
         );
         assert_eq!(
@@ -521,6 +551,50 @@ mod tests {
                 .as_deref(),
             Some("keel.json.broken-50")
         );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_recovery_panel_blames_no_old_broken_file() {
+        let old = || Some("keel.json.broken-1700000000".to_string());
+        // keel.json is simply missing: the weeks-old file has nothing to do with it.
+        assert_eq!(
+            broken_to_name(None, false, Some("keel.json is missing."), old),
+            None
+        );
+        // This launch moved it aside.
+        assert_eq!(
+            broken_to_name(
+                Some("keel.json.broken-9".into()),
+                false,
+                Some(UNREADABLE),
+                old
+            )
+            .as_deref(),
+            Some("keel.json.broken-9")
+        );
+        // The load found it unreadable and it is gone.
+        assert_eq!(broken_to_name(None, false, Some(UNREADABLE), old), old());
+        assert_eq!(broken_to_name(None, false, Some(TOO_LARGE), old), old());
+        // Still there: nothing was moved.
+        assert_eq!(broken_to_name(None, true, Some(UNREADABLE), old), None);
+    }
+
+    #[test]
+    fn moving_a_file_aside_prunes_old_broken_files() {
+        let dir = scratch("quarantine-prune");
+        let file = dir.join("keel.json");
+        for stamp in [10, 11, 12, 13] {
+            fs::write(dir.join(backups::broken_name(stamp)), "x").unwrap();
+        }
+        fs::write(&file, "not json").unwrap();
+        let moved = quarantine_corrupt(&file).expect("moved aside");
+        let left: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, vec![moved]);
         fs::remove_dir_all(&dir).ok();
     }
 
