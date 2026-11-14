@@ -239,15 +239,32 @@ pub(crate) fn copy_day(dir: &Path, day: &str, source: &Path) -> io::Result<DayCo
 }
 
 /// Day backups to delete: all but the newest `keep`, except that the newest
-/// one written before this launch (`ours` are the ones it wrote) always stays.
-pub(crate) fn days_to_prune(names: &[String], ours: &[String], keep: usize) -> Vec<String> {
+/// one written before this launch (`ours` are the ones it wrote) always stays,
+/// and so does `today`'s, the one just written.
+///
+/// A day after `today` was written while the clock ran ahead. Taken as the
+/// newest, a few of those would get each real day's copy pruned the moment it
+/// was written; so they rank below every real day, and go first.
+pub(crate) fn days_to_prune(
+    names: &[String],
+    ours: &[String],
+    keep: usize,
+    today: &str,
+) -> Vec<String> {
+    let today_name = day_name(today);
     let mut days: Vec<&String> = names
         .iter()
         .filter(|name| kind_of(name) == Some(Kind::Day))
         .collect();
-    // ISO dates sort as text.
-    days.sort_by(|a, b| b.cmp(a));
+    // ISO dates sort as text; real days first, newest first, then the future.
+    days.sort_by(|a, b| {
+        let ahead = |name: &String| name.as_str() > today_name.as_str();
+        ahead(a).cmp(&ahead(b)).then_with(|| b.cmp(a))
+    });
     let mut kept: HashSet<&String> = days.iter().take(keep).copied().collect();
+    if let Some(name) = days.iter().find(|name| name.as_str() == today_name) {
+        kept.insert(name);
+    }
     let earlier = |name: &String| !ours.contains(name);
     if !kept.iter().any(|name| earlier(name)) {
         if let Some(name) = days.iter().find(|name| earlier(name)) {
@@ -260,8 +277,18 @@ pub(crate) fn days_to_prune(names: &[String], ours: &[String], keep: usize) -> V
         .collect()
 }
 
-pub(crate) fn prune_days(dir: &Path, ours: &[String]) {
-    remove_all(dir, &days_to_prune(&names_in(dir), ours, KEEP_DAYS));
+pub(crate) fn prune_days(dir: &Path, ours: &[String], today: &str) {
+    remove_all(dir, &days_to_prune(&names_in(dir), ours, KEEP_DAYS, today));
+}
+
+fn replaced_stamp(name: &str) -> Option<u64> {
+    if kind_of(name) != Some(Kind::Replaced) {
+        return None;
+    }
+    name.strip_prefix(REPLACED_PREFIX)?
+        .strip_suffix(".json")?
+        .parse()
+        .ok()
 }
 
 /// Replaced-layout backups to delete: all but the newest `keep`, and never
@@ -269,15 +296,7 @@ pub(crate) fn prune_days(dir: &Path, ours: &[String]) {
 pub(crate) fn replaced_to_prune(names: &[String], keep: usize, spare: &[&str]) -> Vec<String> {
     let mut found: Vec<(u64, &String)> = names
         .iter()
-        .filter(|name| kind_of(name) == Some(Kind::Replaced))
-        .filter_map(|name| {
-            let stamp = name
-                .strip_prefix(REPLACED_PREFIX)?
-                .strip_suffix(".json")?
-                .parse()
-                .ok()?;
-            Some((stamp, name))
-        })
+        .filter_map(|name| Some((replaced_stamp(name)?, name)))
         .collect();
     found.sort_by_key(|(stamp, _)| std::cmp::Reverse(*stamp));
     found
@@ -335,7 +354,14 @@ pub(crate) fn keep_replaced(
             written: false,
         });
     }
-    let mut stamp = millis(SystemTime::now());
+    // Its stamp orders the copies for pruning, so it is always the newest:
+    // after the clock was set back, copies stamped in the future would
+    // otherwise outrank it and push it out next time.
+    let newest = names_in(dir)
+        .iter()
+        .filter_map(|name| replaced_stamp(name))
+        .max();
+    let mut stamp = millis(SystemTime::now()).max(newest.map_or(0, |at| at.saturating_add(1)));
     let mut name = format!("{REPLACED_PREFIX}{stamp}.json");
     while dir.join(&name).exists() {
         stamp += 1;
@@ -627,9 +653,47 @@ mod tests {
             "notes.txt",
         ]);
         assert_eq!(
-            days_to_prune(&names, &[], 7),
+            days_to_prune(&names, &[], 7, "2026-11-08"),
             strings(&["keel-day-2026-11-01.json"])
         );
+    }
+
+    #[test]
+    fn days_written_while_the_clock_ran_ahead_never_push_today_out() {
+        // A week of copies dated in December, then the clock was put right.
+        let mut names: Vec<String> = (1..=7)
+            .map(|day| format!("keel-day-2026-12-{day:02}.json"))
+            .collect();
+        names.push("keel-day-2026-11-13.json".into());
+        names.push("keel-day-2026-11-14.json".into());
+        let ours = strings(&["keel-day-2026-11-14.json"]);
+        let pruned = days_to_prune(&names, &ours, 7, "2026-11-14");
+        assert!(!pruned.contains(&"keel-day-2026-11-14.json".to_string()));
+        assert!(!pruned.contains(&"keel-day-2026-11-13.json".to_string()));
+        // The suspect future copies go first, newest of them kept longest.
+        assert_eq!(
+            pruned,
+            strings(&["keel-day-2026-12-02.json", "keel-day-2026-12-01.json"])
+        );
+    }
+
+    #[test]
+    fn a_new_day_copy_survives_pruning_on_disk() {
+        let config = scratch("future-days");
+        let dir = folder(&config);
+        fs::create_dir_all(&dir).unwrap();
+        for day in 1..=7 {
+            fs::write(dir.join(format!("keel-day-2027-01-{day:02}.json")), "{}").unwrap();
+        }
+        let file = config.join("keel.json");
+        fs::write(&file, "{\"projects\":[]}").unwrap();
+        assert_eq!(
+            copy_day(&dir, "2026-11-14", &file).unwrap(),
+            DayCopy::Written
+        );
+        prune_days(&dir, &strings(&["keel-day-2026-11-14.json"]), "2026-11-14");
+        assert!(dir.join("keel-day-2026-11-14.json").is_file());
+        fs::remove_dir_all(&config).ok();
     }
 
     #[test]
@@ -640,7 +704,7 @@ mod tests {
             .map(|day| format!("keel-day-2026-11-{day:02}.json"))
             .collect();
         let ours: Vec<String> = names[2..].to_vec();
-        let pruned = days_to_prune(&names, &ours, 7);
+        let pruned = days_to_prune(&names, &ours, 7, "2026-11-12");
         assert!(!pruned.contains(&"keel-day-2026-11-02.json".to_string()));
         assert!(pruned.contains(&"keel-day-2026-11-01.json".to_string()));
         assert!(pruned.contains(&"keel-day-2026-11-05.json".to_string()));
@@ -710,6 +774,30 @@ mod tests {
             .filter(|name| kind_of(name) == Some(Kind::Replaced))
             .count();
         assert_eq!(replaced, 1, "copies of backups that were already there");
+        fs::remove_dir_all(&config).ok();
+    }
+
+    #[test]
+    fn a_replaced_copy_outranks_copies_stamped_in_the_future() {
+        // Three copies stamped a day ahead, before the clock was put right.
+        let config = scratch("future-replaced");
+        let dir = folder(&config);
+        fs::create_dir_all(&dir).unwrap();
+        let ahead = millis(SystemTime::now()) + 86_400_000;
+        for n in 0..3 {
+            fs::write(
+                dir.join(format!("{REPLACED_PREFIX}{}.json", ahead + n)),
+                format!("{{\"ahead\":{n}}}"),
+            )
+            .unwrap();
+        }
+        let first = keep_replaced(&dir, b"{\"now\":1}", at(1), None).unwrap();
+        assert!(dir.join(&first.name).is_file(), "kept, as the toast says");
+        assert!(replaced_stamp(&first.name).unwrap() > ahead + 2);
+        // The next one does not push it out either: it is among the newest.
+        let next = keep_replaced(&dir, b"{\"now\":2}", at(2), Some(&first.name)).unwrap();
+        assert!(dir.join(&next.name).is_file());
+        assert!(dir.join(&first.name).is_file());
         fs::remove_dir_all(&config).ok();
     }
 

@@ -99,11 +99,21 @@ describe("foldUsage", () => {
       updatedAt: 2_000,
       windows: [window(30, "5h")],
       error: "Sign-in expired. Run Claude to renew it.",
+      saved: true,
     });
     const after = foldUsage(live1, [saved], live);
     assert.equal(after.get("claude:")?.usage.windows[0]?.usedPercent, 70);
     assert.equal(after.get("claude:")?.asOf, 5_000);
     assert.equal(after.get("claude:")?.error, "Sign-in expired. Run Claude to renew it.");
+  });
+
+  it("always takes a live reading, even after the clock was set back", () => {
+    // Read at 5 000 before the clock was corrected; the next poll says 2 000.
+    const ahead = foldUsage(new Map(), [reading("claude", null, { updatedAt: 5_000, windows: [window(70, "5h")] })], live);
+    const after = foldUsage(ahead, [reading("claude", null, { updatedAt: 2_000, windows: [window(75, "5h")] })], live);
+    assert.equal(after.get("claude:")?.usage.windows[0]?.usedPercent, 75);
+    assert.equal(after.get("claude:")?.asOf, 2_000);
+    assert.equal(after.get("claude:")?.error, null);
   });
 
   it("dates a saved reading by when it was written, not when it was read", () => {

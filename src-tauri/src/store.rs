@@ -221,7 +221,7 @@ fn back_up_day(file: &Path) {
         Ok(backups::DayCopy::Written) => {
             let mut ours = guard(&DAYS_WRITTEN);
             ours.push(backups::day_name(&day));
-            backups::prune_days(&dir, &ours);
+            backups::prune_days(&dir, &ours, &day);
         }
         Ok(backups::DayCopy::Exists) => {}
         // Nothing readable to copy yet: the next save tries again.

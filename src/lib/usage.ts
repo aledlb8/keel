@@ -27,6 +27,11 @@ export interface AgentUsage {
   status: "ok" | "error";
   error: string | null;
   updatedAt: number;
+  /**
+   * The numbers came from a file the CLI saved, not from asking the service
+   * now; `updatedAt` is when that file was written.
+   */
+  saved?: boolean;
 }
 
 export interface UsageSnapshot {
@@ -185,11 +190,14 @@ const NO_READING = "Couldn't read usage.";
 /**
  * Fold a poll into what is on screen, login by login.
  *
- * Numbers are only ever replaced by newer numbers: an error, or an older
- * reading (a CLI's saved file), keeps the numbers already shown and adds its
- * reason. Each login keeps its own "as of" time — the backend's, which for a
- * saved file is when the file was written — and its own error, so one login
- * failing never makes another look stale or fresh.
+ * Numbers are only ever replaced by newer numbers: an error, or a saved
+ * file's reading older than what is shown, keeps the numbers already shown
+ * and adds its reason. A live reading always replaces them — it was just
+ * asked for, and comparing it by the clock would keep old numbers looking
+ * current for as long as the clock had been set back. Each login keeps its
+ * own "as of" time — the backend's, which for a saved file is when the file
+ * was written — and its own error, so one login failing never makes another
+ * look stale or fresh.
  *
  * A login the backend left out has no sign-in, or nothing to meter, and goes.
  * A login that fails stays, with its reason. `fresh` is null when the whole
@@ -211,7 +219,8 @@ export function foldUsage(
     const before = kept.get(key);
     const ready = isReady(usage);
     const error = usage.error ?? (ready ? null : NO_READING);
-    if (ready && !(before?.asOf != null && before.asOf > usage.updatedAt)) {
+    const older = usage.saved === true && before?.asOf != null && before.asOf > usage.updatedAt;
+    if (ready && !older) {
       next.set(key, { key, usage, asOf: usage.updatedAt, error });
     } else if (before && before.asOf !== null) {
       next.set(key, { ...before, error });

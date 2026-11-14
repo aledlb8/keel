@@ -109,6 +109,11 @@ pub struct AgentUsage {
     pub status: String,
     pub error: Option<String>,
     pub updated_at: u64,
+    /// The windows are numbers the CLI saved, dated by when it wrote them —
+    /// not an answer from the service just now. Only these may be judged
+    /// older than what the meter already shows; a live answer never is, or a
+    /// clock set back would keep old numbers looking current.
+    pub saved: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -542,6 +547,7 @@ fn failed(query: &UsageAgentQuery, error: impl Into<String>) -> AgentUsage {
         status: "error".into(),
         error: Some(error.into()),
         updated_at: now_ms(),
+        saved: false,
     }
 }
 
@@ -564,6 +570,7 @@ fn ok(
         status: "ok".into(),
         error: None,
         updated_at: now_ms(),
+        saved: false,
     })
 }
 
@@ -911,6 +918,7 @@ fn fetch_claude(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option
             status: "ok".into(),
             error: Some(failure.unwrap_or_else(|| "Not signed in.".into())),
             updated_at: saved.at,
+            saved: true,
         }),
         None => failure.map(|reason| failed(query, reason)),
     }
@@ -1835,6 +1843,7 @@ pub(crate) mod tests {
             .unwrap();
         let usage = fetch_claude(&client, &dir, &sample_query("Claude")).unwrap();
         assert_eq!(usage.status, "ok");
+        assert!(usage.saved);
         assert_eq!(usage.updated_at, LONG_AGO_MS);
         assert_eq!(usage.windows[0].used_percent, 64.0);
         assert!(usage.error.unwrap().starts_with("Sign-in expired"));
