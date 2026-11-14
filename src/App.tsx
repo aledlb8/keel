@@ -33,6 +33,7 @@ import { DecksAway } from "@/components/DecksAway";
 import { DockSeam, useDockWidth } from "@/components/Dock";
 import { focusTerminal, Island } from "@/components/Island";
 import { LaunchDialog } from "@/components/LaunchDialog";
+import { LoadDialog } from "@/components/LoadDialog";
 import { Overview } from "@/components/Overview";
 import {
   fromTerminal,
@@ -112,6 +113,7 @@ import {
   reopenClosed,
   startRecencyTracking,
 } from "@/state/navigation";
+import { startPressureWatch } from "@/state/load";
 import { startParking } from "@/state/parking";
 import { startAgentPriority } from "@/state/priority";
 import { startFollowUps } from "@/state/followUps";
@@ -282,6 +284,7 @@ export default function App() {
     const stopRecency = startRecencyTracking();
     const stopParking = startParking();
     const stopPriority = startAgentPriority();
+    const stopPressure = startPressureWatch();
     const stopPaneMenu = startPaneMenuKey();
     const stopTrail = startTrail();
     // Another window went to one of this window's terminals.
@@ -308,6 +311,7 @@ export default function App() {
       stopRecency();
       stopParking();
       stopPriority();
+      stopPressure();
       stopPaneMenu();
       stopTrail();
       void stopFocusRequests.then((stop) => stop());
@@ -967,6 +971,7 @@ export default function App() {
       <ZoomHint />
       <AgentSettingsDialog />
       <VpnDialog />
+      <LoadDialog />
       <AssistantDialog />
       <SteerHost />
       <AskHost />

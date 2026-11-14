@@ -30,6 +30,7 @@ import {
   FileSearch,
   FileText,
   Forward,
+  Gauge,
   Keyboard,
   Layers,
   LayoutGrid,
@@ -93,6 +94,7 @@ import {
 } from "@/state/store";
 import { handOff, useHandoff } from "@/state/handoff";
 import { canGoBack, canGoForward } from "@/state/navigation";
+import { openLoad } from "@/state/load";
 import { askToPark } from "@/state/parking";
 import { setQuiet } from "@/state/settings";
 import { openBroadcast, openFollowUp } from "@/state/steer";
@@ -453,6 +455,12 @@ export function viewBarMenu(
       checked: quietActive(useKeel.getState().settings.alerts, Date.now()),
       shortcut: shortcutKeys("quietMode"),
       onChange: (checked) => setQuiet(checked),
+    },
+    {
+      kind: "item",
+      label: "Load…",
+      icon: Gauge,
+      onSelect: openLoad,
     },
     {
       kind: "item",

@@ -75,6 +75,7 @@ import {
   type SettingsSection,
 } from "@/lib/settings";
 import { cn } from "@/lib/utils";
+import { openLoad } from "@/state/load";
 import {
   quietForAnHour,
   quietUntilLabel,
@@ -170,7 +171,7 @@ export function PreferencesDialog({
           <EditorSection settings={settings} />
           <AlertsSection settings={settings} />
           <WindowSection settings={settings} />
-          <PerformanceSection settings={settings} />
+          <PerformanceSection settings={settings} onShowLoad={goTo(openLoad)} />
 
           <section className="pt-4">
             <h3 className="px-1 pb-1.5 text-small font-medium text-faint">More settings</h3>
@@ -553,7 +554,13 @@ const PRIORITIES: { value: AgentPriority; label: string; hint: string }[] = [
 
 const ON_WINDOWS = /Windows/i.test(navigator.userAgent);
 
-function PerformanceSection({ settings }: { settings: Settings }) {
+function PerformanceSection({
+  settings,
+  onShowLoad,
+}: {
+  settings: Settings;
+  onShowLoad: () => void;
+}) {
   const performance = settings.performance;
   const priority = PRIORITIES.find((option) => option.value === performance.agentPriority);
   return (
@@ -561,6 +568,11 @@ function PerformanceSection({ settings }: { settings: Settings }) {
       <Row
         label="Run agents at lower priority"
         hint={`${priority?.hint ?? ""}${ON_WINDOWS ? "" : " Only on Windows for now."}`}
+        below={
+          <Button size="xs" variant="ghost" className="text-dim" onClick={onShowLoad}>
+            See what each terminal is using
+          </Button>
+        }
         control={(labelId) => (
           <Choice
             labelId={labelId}

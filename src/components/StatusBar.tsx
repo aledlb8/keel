@@ -25,6 +25,7 @@
 import { ArrowUpRight, Grid2X2, Plus } from "lucide-react";
 
 import { assistantView } from "@/components/AssistantDialog";
+import { LoadChip } from "@/components/LoadChip";
 import { QuietChip } from "@/components/QuietChip";
 import { StatusDot } from "@/components/StatusDot";
 import { UsageMeter } from "@/components/UsageMeter";
@@ -99,6 +100,7 @@ export function StatusBar({
       ) : null}
 
       <div className="ml-auto flex min-w-0 items-center gap-1.5">
+        <LoadChip />
         <QuietChip />
         <AssistantChip />
         <VpnChip />
