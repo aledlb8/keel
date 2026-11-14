@@ -288,29 +288,7 @@ pub fn brief(conversation: &Conversation, context: &Context) -> String {
     let after = last_request.map_or(&conversation.items[..], |index| {
         &conversation.items[index + 1..]
     });
-    let mut stopped = Vec::new();
-    for item in after.iter().take(AFTER_LAST_REQUEST) {
-        stopped.push(match item {
-            Item::Agent(text) => format!("**{source}:**\n\n{}", text.trim()),
-            Item::Thinking(text) => {
-                format!(
-                    "_{source}'s reasoning:_\n\n{}",
-                    quoted(&cut(text, TOOL_TEXT))
-                )
-            }
-            Item::Tool(tool) => format!(
-                "- Ran {}{}",
-                tool.name,
-                if tool.failed { " (it failed)" } else { "" }
-            ),
-            Item::Summary(_) => "- Compacted its context.".to_string(),
-            Item::Note(text) => format!("- {}", text.lines().next().unwrap_or("")),
-            Item::User(text) => format!("_Keel to {source}:_ {}", text.trim()),
-        });
-    }
-    if after.len() > AFTER_LAST_REQUEST {
-        stopped.push("(More follows in the transcript.)".to_string());
-    }
+    let mut stopped = where_it_stopped(after, source);
     if stopped.is_empty() && last_request.is_some() {
         stopped.push(format!(
             "{source} hadn't answered the last message yet. Answer it."
@@ -377,6 +355,48 @@ pub fn brief(conversation: &Conversation, context: &Context) -> String {
          reasoning {source} saved and each tool call with its result. It's long: search it, or \
          read the parts you need.\n"
     ));
+    out
+}
+
+/// What happened after the last request, as the brief lists it: the most
+/// recent steps, so a long turn shows where the work ended up rather than
+/// where it began, and always the agent's last message, even when a run of
+/// tool calls came after it. Whatever is left out is counted, and is in the
+/// transcript.
+fn where_it_stopped(after: &[Item], source: &str) -> Vec<String> {
+    let recent = after.len().saturating_sub(AFTER_LAST_REQUEST);
+    let last_message = after
+        .iter()
+        .rposition(|item| matches!(item, Item::Agent(_)))
+        .filter(|&index| index < recent);
+    let mut out = Vec::new();
+    let mut next = 0;
+    for index in last_message.into_iter().chain(recent..after.len()) {
+        if index > next {
+            out.push(format!(
+                "({} not shown here; {TRANSCRIPT} has them.)",
+                plural(index - next, "step")
+            ));
+        }
+        out.push(match &after[index] {
+            Item::Agent(text) => format!("**{source}:**\n\n{}", text.trim()),
+            Item::Thinking(text) => {
+                format!(
+                    "_{source}'s reasoning:_\n\n{}",
+                    quoted(&cut(text, TOOL_TEXT))
+                )
+            }
+            Item::Tool(tool) => format!(
+                "- Ran {}{}",
+                tool.name,
+                if tool.failed { " (it failed)" } else { "" }
+            ),
+            Item::Summary(_) => "- Compacted its context.".to_string(),
+            Item::Note(text) => format!("- {}", text.lines().next().unwrap_or("")),
+            Item::User(text) => format!("_Keel to {source}:_ {}", text.trim()),
+        });
+        next = index + 1;
+    }
     out
 }
 
@@ -491,6 +511,56 @@ mod tests {
         assert!(!brief.contains("stale copy"), "the file on disk wins");
         assert!(brief.contains("Never add co-authors."));
         assert!(brief.contains(" M src/login.rs"));
+    }
+
+    fn tool(name: String) -> Item {
+        Item::Tool(Tool {
+            name,
+            input: String::new(),
+            output: Some("ok".into()),
+            failed: false,
+        })
+    }
+
+    #[test]
+    fn a_long_turn_shows_where_it_ended_and_the_last_message() {
+        let mut items = vec![
+            Item::User("Fix every failing test".into()),
+            Item::Agent("Starting with the parser.".into()),
+        ];
+        items.extend((0..100).map(|n| tool(format!("step-{n}"))));
+        items.push(Item::Agent("All green, committed as abc123.".into()));
+        let long = Conversation {
+            items,
+            ..conversation()
+        };
+        let brief = brief(&long, &context());
+        let stopped = &brief[brief.find("## Where it stopped").unwrap()..];
+        assert!(stopped.contains("All green, committed as abc123."));
+        assert!(stopped.contains("- Ran step-99"));
+        assert!(!stopped.contains("- Ran step-0\n"), "the start of the turn");
+        assert!(!stopped.contains("Starting with the parser."));
+        assert!(stopped.contains("(62 steps not shown here; TRANSCRIPT.md has them.)"));
+
+        // A run of tool calls after the last thing it said still shows what
+        // it said, then where the calls ended.
+        let mut items = vec![
+            Item::User("Run the whole suite".into()),
+            Item::Agent("Running it now; it takes a while.".into()),
+        ];
+        items.extend((0..60).map(|n| tool(format!("run-{n}"))));
+        let quiet = Conversation {
+            items,
+            ..conversation()
+        };
+        let written = super::brief(&quiet, &context());
+        let stopped = &written[written.find("## Where it stopped").unwrap()..];
+        let said = stopped.find("Running it now").expect("its last message");
+        let gap = stopped.find("(20 steps not shown here").expect("the gap");
+        let last = stopped.find("- Ran run-59").expect("the latest step");
+        assert!(said < gap && gap < last);
+        assert!(!stopped.contains("- Ran run-19\n"));
+        assert!(stopped.contains("- Ran run-20\n"));
     }
 
     #[test]
