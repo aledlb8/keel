@@ -6,6 +6,7 @@
  * Named profiles are extra queries against that agent's isolated config dir.
  */
 
+import { awakeProjects } from "./parking.ts";
 import type { Agent, AgentAccount, Project, VpnPhase } from "./types";
 
 export interface UsageWindow {
@@ -60,6 +61,9 @@ export interface LiveAgent {
  * exited. A pane that is about to start its agent counts too: it will renew
  * its own sign-in in a moment, and erring towards "running" only ever means
  * Keel waits instead of renewing. The default login is `accountId` null.
+ *
+ * A parked project runs nothing, though its panes keep `resumeAgent` so they
+ * wake as the agents they were: only awake projects count.
  */
 export function liveLogins(
   projects: Project[],
@@ -67,7 +71,7 @@ export function liveLogins(
   others: LiveAgent[] = [],
 ): Set<string> {
   const live = new Set<string>();
-  for (const project of projects) {
+  for (const project of awakeProjects(projects)) {
     for (const deck of project.decks) {
       for (const pane of Object.values(deck.panes)) {
         if (pane.editor || !pane.agentId || !pane.resumeAgent || pane.id in exited) continue;

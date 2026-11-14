@@ -194,6 +194,16 @@ describe("liveLogins", () => {
     assert.deepEqual([...liveLogins(projects, { dead: true })], []);
   });
 
+  it("leaves out the panes of a parked project, which run nothing", () => {
+    const parked: Project = {
+      ...project([pane("asleep", { agentId: "claude", accountId: "work", resumeAgent: true })]),
+      id: "old",
+      parked: { at: 1 },
+    };
+    const awake = project([pane("a", { agentId: "codex", resumeAgent: true })]);
+    assert.deepEqual([...liveLogins([parked, awake], {})], ["codex:"]);
+  });
+
   it("counts the Telegram assistant's turn when it is running one", () => {
     const live = liveLogins([], {}, [
       { agentId: "claude", accountId: "work" },
