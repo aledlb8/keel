@@ -50,11 +50,17 @@ impl Whose {
     }
 }
 
-/// An agent pane finished, stopped to ask something, or exited.
+/// How a handoff the agent started with notes came out: the new pane is open.
+pub const HANDOFF: &str = "handoff";
+/// The same, when it didn't go through.
+pub const HANDOFF_FAILED: &str = "handoffFailed";
+
+/// An agent pane finished, stopped to ask something, or exited; or a handoff
+/// the agent started came out.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaneEvent {
-    /// `done`, `waiting` or `exited`.
+    /// `done`, `waiting` or `exited`, or `HANDOFF` / `HANDOFF_FAILED`.
     pub kind: String,
     pub pane_id: String,
     pub title: String,
@@ -70,6 +76,9 @@ pub struct PaneEvent {
     /// didn't say.
     #[serde(default)]
     pub cwd: String,
+    /// For a handoff, Keel's own line saying how it went.
+    #[serde(default)]
+    pub detail: String,
 }
 
 impl PaneEvent {
@@ -77,9 +86,14 @@ impl PaneEvent {
         self.kind == "waiting"
     }
 
+    /// How a handoff came out, not news from the pane itself.
+    pub fn is_handoff(&self) -> bool {
+        self.kind == HANDOFF || self.kind == HANDOFF_FAILED
+    }
+
     /// Finished or exited: how the work came out, not a question on the way.
     pub fn outcome(&self) -> bool {
-        !self.waiting()
+        !self.waiting() && !self.is_handoff()
     }
 }
 
@@ -170,7 +184,13 @@ impl Queue {
     }
 
     /// Queue a pane's report, replacing what's still queued about that pane.
+    /// How a handoff came out is a report of its own: it replaces nothing
+    /// and nothing replaces it.
     pub fn push_pane(&mut self, mut event: PaneEvent) {
+        if event.is_handoff() {
+            self.keel.push_back(Report::Pane(event));
+            return;
+        }
         let mut slot = None;
         let mut index = 0;
         while index < self.keel.len() {
@@ -178,7 +198,7 @@ impl Queue {
                 index += 1;
                 continue;
             };
-            if old.pane_id != event.pane_id {
+            if old.pane_id != event.pane_id || old.is_handoff() {
                 index += 1;
                 continue;
             }
@@ -279,6 +299,7 @@ mod tests {
             tail: format!("{id} {kind}"),
             window_focused: false,
             cwd: String::new(),
+            detail: String::new(),
         }
     }
 
@@ -398,6 +419,24 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, "exited");
         assert_eq!(events[0].whose, Whose::Handed);
+    }
+
+    #[test]
+    fn how_a_handoff_came_out_is_a_report_of_its_own() {
+        let mut queue = Queue::default();
+        // The notes turn finished in the pane being handed off…
+        queue.push_pane(pane("src", "done", Whose::Started));
+        // …then the handoff from it failed.
+        queue.push_pane(pane("src", HANDOFF_FAILED, Whose::Started));
+        queue.push_pane(pane("src", "exited", Whose::Started));
+        assert_eq!(queue.len(), 2);
+        assert_eq!(panes(queue.pop(always)), [("src".into(), "exited".into())]);
+        assert_eq!(
+            panes(queue.pop(always)),
+            [("src".into(), HANDOFF_FAILED.into())]
+        );
+        assert!(!pane("n", HANDOFF, Whose::Started).outcome());
+        assert!(pane("n", HANDOFF, Whose::Started).is_handoff());
     }
 
     #[test]

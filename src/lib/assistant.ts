@@ -88,7 +88,12 @@ export interface AssistantConfigure {
 export type AssistantPaneWhose = "started" | "handed" | "user";
 
 export interface AssistantPaneEvent {
-  kind: "done" | "waiting" | "exited";
+  /**
+   * What happened to the pane. `handoff` and `handoffFailed` say how a
+   * handoff the main agent started with notes came out: the new pane, or the
+   * pane it was to start from and why it didn't.
+   */
+  kind: "done" | "waiting" | "exited" | "handoff" | "handoffFailed";
   paneId: string;
   title: string;
   agent: string;
@@ -98,6 +103,8 @@ export interface AssistantPaneEvent {
   windowFocused: boolean;
   /** The pane's folder, so a finished pane's report can say what changed in it. */
   cwd: string;
+  /** For a handoff, Keel's own line saying how it went. */
+  detail?: string;
 }
 
 /** Panes the main agent started, and the user's panes it passed a request to. */

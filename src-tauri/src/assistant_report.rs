@@ -15,7 +15,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::assistant_queue::{PaneEvent, Whose};
+use crate::assistant_queue::{PaneEvent, Whose, HANDOFF};
 use crate::git::LineStat;
 
 /// The fence's name; each block's tags add a code of their own.
@@ -145,9 +145,30 @@ nothing new since you last told them, or a pane they closed) reply with exactly 
 When it is worth it, one short sentence going by its screen: what it did or said, and if it's asking something, what. \
 Name the agent and project. Don't act on it or touch the pane unless they ask.";
 
+/// What the agent is told about a handoff it started, which Keel answered
+/// before it was done: how it came out, in Keel's words.
+fn handoff_report(event: &PaneEvent) -> String {
+    if event.kind == HANDOFF {
+        format!(
+            "[Keel] The handoff you started is done.\n{}\n\n\
+Tell the user in a sentence. You'll get another [Keel] message when the new pane finishes.",
+            event.detail
+        )
+    } else {
+        format!(
+            "[Keel] The handoff you started didn't go through.\n{}\n\n\
+Tell the user in a sentence, with why.",
+            event.detail
+        )
+    }
+}
+
 /// What the agent is told about one pane: one doing work it handed out, to
 /// check and report on, or one the user runs, only to sum up for the phone.
 pub fn pane_report(event: &PaneEvent, changes: Option<&str>) -> String {
+    if event.is_handoff() {
+        return handoff_report(event);
+    }
     let whose = match event.whose {
         Whose::Started => "The agent you started",
         Whose::Handed => "The agent you passed the user's request to",
@@ -211,6 +232,9 @@ and nothing is sent. Don't act on them or touch the panes unless they ask.",
 
 /// The plain line, for the log and for when the agent can't sum it up.
 pub fn pane_notice(event: &PaneEvent) -> String {
+    if event.is_handoff() {
+        return event.detail.clone();
+    }
     let what = match event.kind.as_str() {
         "waiting" => "needs you",
         "exited" => "exited",
@@ -383,7 +407,28 @@ mod tests {
             tail: "All tests passed\n".into(),
             window_focused: false,
             cwd: String::new(),
+            detail: String::new(),
         }
+    }
+
+    #[test]
+    fn a_handoff_answered_early_is_reported_when_it_comes_out() {
+        let mut done = event(Whose::Started, HANDOFF);
+        done.pane_id = "n1".into();
+        done.detail = "Handed \"Fix login\" (pane p1) to Claude Code in pane n1 (project keel). Passed on 3 messages.".into();
+        let report = pane_report(&done, None);
+        assert!(report.starts_with("[Keel] The handoff you started is done.\nHanded \"Fix login\""));
+        assert!(report.contains("another [Keel] message when the new pane finishes"));
+        assert!(!report.contains("terminal-output"), "no screen to show");
+        assert_eq!(pane_notice(&done), done.detail);
+
+        let mut failed = event(Whose::Started, crate::assistant_queue::HANDOFF_FAILED);
+        failed.detail = "Couldn't hand \"Fix login\" (pane p1) to Claude Code: it exited.".into();
+        let report = pane_report(&failed, None);
+        assert!(
+            report.starts_with("[Keel] The handoff you started didn't go through.\nCouldn't hand")
+        );
+        assert!(report.contains("with why"));
     }
 
     #[test]

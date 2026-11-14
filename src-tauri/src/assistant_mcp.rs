@@ -26,9 +26,10 @@ use tauri::{AppHandle, Emitter};
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_CONNECTIONS: usize = 16;
 /// Starting an agent waits for its prompt to be typed; nothing else is close.
+/// No call waits longer: a CLI may give up on a tool sooner than Keel would,
+/// so anything slow (a handoff waiting for notes) answers at once and reports
+/// how it came out later.
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
-/// See `call_timeout`.
-const HANDOFF_TIMEOUT: Duration = Duration::from_secs(12 * 60);
 
 type Pending = Arc<Mutex<HashMap<String, Sender<Result<String, String>>>>>;
 /// Answers the tools in `LOCAL_TOOLS`.
@@ -317,21 +318,11 @@ fn ask_window(app: &AppHandle, pending: &Pending, call: ToolCall) -> Result<Stri
         pending.lock().map_err(|err| err.to_string())?.remove(&id);
         return Err("Keel's window isn't available.".into());
     }
-    let answer = receiver.recv_timeout(call_timeout(&call.name));
+    let answer = receiver.recv_timeout(CALL_TIMEOUT);
     if let Ok(mut pending) = pending.lock() {
         pending.remove(&id);
     }
     answer.unwrap_or_else(|_| Err("Keel didn't answer in time.".into()))
-}
-
-/// How long the window may take over a call. A handoff that asks the first
-/// agent for notes waits for that agent's turn, up to the ten minutes the
-/// window gives it, then writes and opens the new pane.
-fn call_timeout(name: &str) -> Duration {
-    match name {
-        "hand_off" => HANDOFF_TIMEOUT,
-        _ => CALL_TIMEOUT,
-    }
 }
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
@@ -504,7 +495,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "hand_off",
-            "Hand a pane's conversation to another agent, as the pane's Hand off menu does: Keel writes the conversation down and opens the new agent in a pane beside it, told to carry on from there. Works for Claude Code, Codex, Grok and opencode panes with a linked conversation. Returns the new pane, or why it couldn't. The new pane counts as one you started: you're told when it finishes.",
+            "Hand a pane's conversation to another agent, as the pane's Hand off menu does: Keel writes the conversation down and opens the new agent in a pane beside it, told to carry on from there. Works for Claude Code, Codex, Grok and opencode panes with a linked conversation. Returns the new pane, or why it couldn't. With ask_for_notes it answers at once instead, and a [Keel] message tells you the new pane, or why it didn't work, once it's done. The new pane counts as one you started: you're told when it finishes.",
             json!({
                 "pane_id": pane,
                 "agent": { "type": "string", "description": "Agent id to hand to (see list_projects -> agents). The same agent gives it a fresh chat." },
@@ -613,13 +604,6 @@ mod tests {
         ]) {
             assert!(names.contains(name), "{name} isn't listed");
         }
-    }
-
-    #[test]
-    fn a_handoff_may_wait_for_the_first_agents_notes() {
-        assert_eq!(call_timeout("read_pane"), CALL_TIMEOUT);
-        // The window waits up to ten minutes for notes before going without.
-        assert!(call_timeout("hand_off") > Duration::from_secs(10 * 60));
     }
 
     #[test]

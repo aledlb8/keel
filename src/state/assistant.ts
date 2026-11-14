@@ -43,6 +43,7 @@ import {
   describeWindows,
   describeWorkspace,
   findProject,
+  handoffEvent,
   leftWaiting,
   paneChanges,
   paneFolder,
@@ -56,7 +57,7 @@ import { displaysInOrder } from "@/lib/screens";
 import { listPanes } from "@/lib/tree";
 import { displays, windowBounds } from "@/lib/windows";
 import type { Pane, Project } from "@/lib/types";
-import { handOff } from "@/state/handoff";
+import { canAskForNotes, handOff, handoffCheck, type HandoffResult } from "@/state/handoff";
 import { keelFocused, useKeel } from "@/state/store";
 import { sendToPaneRefusal } from "@/state/typing";
 
@@ -357,7 +358,32 @@ async function runTool(call: AssistantToolCall): Promise<string> {
             .join(", ")}.`,
         );
       }
-      const result = await handOff(project.id, paneId, agent.id, undefined, args.ask_for_notes === true);
+      const notes = args.ask_for_notes === true;
+      // Waiting for the notes takes minutes, longer than the agent's CLI may
+      // wait for a tool to answer, and it would hear "failed" while the
+      // handoff carried on. So Keel answers at once, and how it came out
+      // reaches the agent later the way a pane it started does.
+      if (notes && canAskForNotes(paneId)) {
+        const problem = handoffCheck(project.id, paneId, agent.id);
+        if (problem) throw new Error(problem);
+        const from = {
+          paneId,
+          title: pane.title,
+          agent: keel.agents.find((item) => item.id === pane.agentId)?.name ?? pane.agentId ?? "shell",
+          project: project.name,
+          cwd: paneFolder(pane, project),
+        };
+        const report = (result: HandoffResult | null) => {
+          // The new pane carries on the work for the user: its outcome is owed.
+          if (result?.ok) mark("delegated", result.paneId, true);
+          void assistantIpc.paneEvent(handoffEvent(from, agent.name, result, keelFocused())).catch(() => {});
+        };
+        void handOff(project.id, paneId, agent.id, undefined, true).then(report, (error: unknown) =>
+          report({ ok: false, reason: error instanceof Error ? error.message : String(error) }),
+        );
+        return `Handing "${paneTitle(pane.title)}" to ${agent.name}: Keel is asking the agent in ${paneId} for handoff notes first, which can take minutes. You'll get a [Keel] message with the new pane, or with why it didn't work.`;
+      }
+      const result = await handOff(project.id, paneId, agent.id, undefined, notes);
       if (!result) throw new Error("Keel's main window didn't take the handoff.");
       if (!result.ok) throw new Error(result.reason);
       // The new pane carries on the work for the user: its outcome is owed.

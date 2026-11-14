@@ -167,6 +167,28 @@ export type HandoffResult =
   | { ok: false; reason: string };
 
 /**
+ * Why `paneId` can't hand off to `targetId` now, or `null` when it can: the
+ * checks `handOff` makes before it starts anything, for a caller that answers
+ * before the handoff is done (the main agent's `hand_off` with notes).
+ */
+export function handoffCheck(projectId: string, paneId: string, targetId: string): string | null {
+  const keel = useKeel.getState();
+  const project = keel.projects.find((item) => item.id === projectId);
+  const deck = project ? deckOfPane(project, paneId) : null;
+  const pane = deck?.panes[paneId];
+  // A parked pane has no agent to ask for notes and no deck to open beside.
+  if (project && isParked(project)) return `${project.name} is parked. Wake it first.`;
+  return handoffProblem(
+    paneId,
+    project && deck ? pane : undefined,
+    keel.agents.find((item) => item.id === pane?.agentId),
+    targetId,
+    keel.agents.find((item) => item.id === targetId),
+    Boolean(useHandoff.getState().running[paneId]),
+  );
+}
+
+/**
  * Hand the conversation in `paneId` to `targetId`, in a new pane beside it.
  * `accountId` left out starts the target on the profile new terminals use;
  * `askNotes` left out follows the remembered preference. Resolves with how it
@@ -190,19 +212,8 @@ export async function handOff(
   const pane = deck?.panes[paneId];
   const source = keel.agents.find((item) => item.id === pane?.agentId);
   const target = keel.agents.find((item) => item.id === targetId);
-  // A parked pane has no agent to ask for notes and no deck to open beside.
-  if (project && isParked(project)) {
-    return { ok: false, reason: `${project.name} is parked. Wake it first.` };
-  }
   // No toast for these: the menu never offers a handoff that would hit them.
-  const problem = handoffProblem(
-    paneId,
-    project && deck ? pane : undefined,
-    source,
-    targetId,
-    target,
-    Boolean(useHandoff.getState().running[paneId]),
-  );
+  const problem = handoffCheck(projectId, paneId, targetId);
   if (problem !== null || !project || !deck || !pane || !source || !target) {
     return { ok: false, reason: problem ?? `There is no pane ${paneId}.` };
   }

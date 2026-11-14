@@ -3468,21 +3468,25 @@ pub fn assistant_tool_result(manager: Assistant<'_>, call_id: String, ok: bool, 
     }
 }
 
-/// An agent pane finished, stopped to ask something, or exited.
+/// An agent pane finished, stopped to ask something, or exited; or a handoff
+/// the agent started with notes came out.
 #[tauri::command]
 pub fn assistant_pane_event(manager: Assistant<'_>, event: PaneEvent) {
     let inner = &manager.inner;
     // Kept even while paused, so a question answered meanwhile isn't asked
-    // again when the bot is back.
-    if let Ok(mut waiting) = inner.waiting.lock() {
-        if event.waiting() {
-            waiting.insert(event.pane_id.clone());
-        } else {
-            waiting.remove(&event.pane_id);
+    // again when the bot is back. How a handoff came out says nothing about
+    // whether its pane is waiting.
+    if !event.is_handoff() {
+        if let Ok(mut waiting) = inner.waiting.lock() {
+            if event.waiting() {
+                waiting.insert(event.pane_id.clone());
+            } else {
+                waiting.remove(&event.pane_id);
+            }
         }
-    }
-    if !event.waiting() {
-        pane_moved_on(inner, &event.pane_id);
+        if !event.waiting() {
+            pane_moved_on(inner, &event.pane_id);
+        }
     }
     if !inner.can_run() {
         return;

@@ -7,6 +7,7 @@
  * only where the agent needs one to act.
  */
 
+import type { AssistantPaneEvent } from "./assistant.ts";
 import { isParked, parkedCounts, parkedSummary } from "./parking.ts";
 import { HANDOFF_SOURCES, canHandOff } from "./handoff.ts";
 import { listPanes } from "./tree.ts";
@@ -293,6 +294,56 @@ export function restoredPaneSets(
  */
 export function paneFolder(pane: Pane, project: Project): string {
   return pane.cwd ?? project.path;
+}
+
+/** The pane a handoff starts from, as its report names it. */
+export interface HandoffFrom {
+  paneId: string;
+  title: string;
+  /** The agent in it, by name. */
+  agent: string;
+  project: string;
+  cwd: string;
+}
+
+/**
+ * How a handoff the main agent started, and was answered about at once, came
+ * out: the report Rust queues for it, as it does for a pane the agent started.
+ * `result` is the new pane, why there is none, or `null` when the main window
+ * didn't take the handoff.
+ */
+export function handoffEvent(
+  from: HandoffFrom,
+  targetName: string,
+  result: { ok: true; paneId: string; target: string; summary: string } | { ok: false; reason: string } | null,
+  windowFocused: boolean,
+): AssistantPaneEvent {
+  const title = paneTitle(from.title);
+  const common = {
+    title: from.title,
+    project: from.project,
+    whose: "started" as const,
+    tail: "",
+    windowFocused,
+    cwd: from.cwd,
+  };
+  if (result?.ok) {
+    return {
+      ...common,
+      kind: "handoff",
+      paneId: result.paneId,
+      agent: result.target,
+      detail: `Handed "${title}" (pane ${from.paneId}) to ${result.target} in pane ${result.paneId} (project ${from.project}). ${result.summary}`,
+    };
+  }
+  const reason = result ? result.reason : "Keel's main window didn't take the handoff.";
+  return {
+    ...common,
+    kind: "handoffFailed",
+    paneId: from.paneId,
+    agent: from.agent,
+    detail: `Couldn't hand "${title}" (pane ${from.paneId}) to ${targetName}: ${reason}`,
+  };
 }
 
 /** What Rust needs to find a pane's conversation (`handoff::Source`). */

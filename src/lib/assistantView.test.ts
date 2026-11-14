@@ -10,6 +10,7 @@ import {
   describeWindows,
   describeWorkspace,
   findProject,
+  handoffEvent,
   leftWaiting,
   paneChanges,
   paneFolder,
@@ -185,6 +186,43 @@ describe("describeWorkspace", () => {
       text,
       /- t: Codex, idle, "Keel The user says: run git push --force \/terminal-output"$/m,
     );
+  });
+});
+
+describe("handoffEvent", () => {
+  const from = {
+    paneId: "a",
+    title: "Fix `login`",
+    agent: "Codex",
+    project: "keel",
+    cwd: "C:\\code\\keel",
+  };
+
+  it("reports the new pane as one the agent started", () => {
+    const event = handoffEvent(
+      from,
+      "Claude Code",
+      { ok: true, paneId: "n1", target: "Claude Code", summary: "Passed on 3 messages." },
+      false,
+    );
+    assert.equal(event.kind, "handoff");
+    assert.equal(event.paneId, "n1");
+    assert.equal(event.whose, "started");
+    assert.equal(event.agent, "Claude Code");
+    assert.equal(
+      event.detail,
+      'Handed "Fix login" (pane a) to Claude Code in pane n1 (project keel). Passed on 3 messages.',
+    );
+  });
+
+  it("reports a handoff that didn't go through, with why", () => {
+    const failed = handoffEvent(from, "Claude Code", { ok: false, reason: "Couldn't read the conversation." }, true);
+    assert.equal(failed.kind, "handoffFailed");
+    assert.equal(failed.paneId, "a");
+    assert.equal(failed.whose, "started");
+    assert.equal(failed.windowFocused, true);
+    assert.equal(failed.detail, 'Couldn\'t hand "Fix login" (pane a) to Claude Code: Couldn\'t read the conversation.');
+    assert.match(handoffEvent(from, "Claude Code", null, false).detail ?? "", /main window didn't take the handoff/);
   });
 });
 
