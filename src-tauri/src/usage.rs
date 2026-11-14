@@ -4,15 +4,26 @@
 //! file; we read it and call the same quota endpoint that CLI uses for `/usage`
 //! or `/status`. Agents with no reachable quota API are omitted from the snapshot.
 //!
-//! Those auth files belong to the CLIs, and Keel only ever reads them. Claude,
-//! Codex and Grok hand out a new refresh token with every refresh; Keel used to
-//! refresh when a token had expired and write the new pair back, leaving the
-//! file's expiry stale and racing any CLI that was running with the old pair in
-//! memory — the next refresh that CLI made would spend a token that was already
-//! spent. Now an expired sign-in is reported as expired, and the CLI renews it
-//! the next time it runs. Gemini's Google sign-in does not rotate its refresh
-//! token, so Keel still gets itself a short-lived access token from it, in
-//! memory only; the file is never touched.
+//! Those auth files belong to the CLIs. Claude, Codex and Grok hand out a new
+//! refresh token with every refresh, and a CLI that is running holds its pair
+//! in memory and renews it itself. So Keel uses a token while it is good, and
+//! when it has expired:
+//!
+//! - if that login's CLI is running in Keel (`running` on the query, which the
+//!   main window works out from its panes and the Telegram assistant), Keel
+//!   waits: the CLI renews it on its next request, and spending the same
+//!   refresh token first would leave that CLI holding a dead one;
+//! - if nothing is running it — the login you switch to in the morning — Keel
+//!   renews it the careful way described in `renew`: re-reading the file before
+//!   refreshing and before writing, letting a CLI that got there first win,
+//!   writing the expiry with the tokens, and replacing the file atomically;
+//! - if the vendor refuses the refresh, the sign-in really has expired.
+//!
+//! Gemini's Google sign-in does not rotate its refresh token, so Keel gets
+//! itself a short-lived access token from it, in memory only; that file is
+//! never touched.
+
+mod renew;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -64,6 +75,10 @@ pub struct UsageAgentQuery {
     pub accent: String,
     #[serde(default)]
     pub account_id: Option<String>,
+    /// This login's CLI is running in Keel right now, so it renews its own
+    /// sign-in and Keel must not.
+    #[serde(default)]
+    pub running: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -99,6 +114,8 @@ pub struct UsageSnapshot {
 
 struct Creds {
     access: String,
+    /// Present when the token came from a file Keel may renew it in.
+    refresh: Option<String>,
     /// When the access token stops working, as the CLI recorded it.
     expires_at: Option<u64>,
     extra: HeaderMap,
@@ -106,8 +123,65 @@ struct Creds {
 
 impl Creds {
     fn expired(&self, now: u64) -> bool {
-        self.expires_at
-            .is_some_and(|at| at.saturating_add(EXPIRY_GRACE_MS) <= now)
+        renew::expired_at(self.expires_at, now)
+    }
+
+    fn from_file(cli: renew::Cli, home: &Path) -> Option<Self> {
+        let stored = renew::stored(cli, &read_json(&cli.file(home))?)?;
+        Some(Self {
+            access: stored.access,
+            refresh: stored.refresh,
+            expires_at: stored.expires_at,
+            extra: HeaderMap::new(),
+        })
+    }
+}
+
+/// What a usage request made of the token it was given.
+enum Call<T> {
+    Done(T),
+    /// The token was turned down.
+    Unauthorized,
+    Failed(String),
+}
+
+/// Run a usage request with a working token: the CLI's own while it is good;
+/// for an idle login whose token has expired, one Keel renewed; and never a
+/// renewal while that login's CLI is running (see the module comment).
+fn with_sign_in<T>(
+    cli: renew::Cli,
+    client: &Client,
+    home: &Path,
+    creds: &Creds,
+    query: &UsageAgentQuery,
+    mut call: impl FnMut(&str) -> Call<T>,
+) -> Result<T, String> {
+    use renew::SignIn;
+    let name = query.name.as_str();
+    let path = cli.file(home);
+    let can_renew = creds.refresh.is_some();
+    let mut token = match renew::sign_in(creds.expired(now_ms()), query.running, can_renew) {
+        SignIn::Use => creds.access.clone(),
+        SignIn::Wait => return Err(renew::waiting_message(name)),
+        SignIn::Expired => return Err(expired_message(name)),
+        SignIn::Renew => renew::renew(cli, client, &path, name, None)?,
+    };
+    let mut renewed = token != creds.access;
+    loop {
+        match call(&token) {
+            Call::Done(value) => return Ok(value),
+            Call::Failed(reason) => return Err(reason),
+            Call::Unauthorized if renewed => return Err(expired_message(name)),
+            // Turned down before its recorded expiry: treat it as expired.
+            Call::Unauthorized => match renew::sign_in(true, query.running, can_renew) {
+                SignIn::Wait => return Err(renew::waiting_message(name)),
+                SignIn::Renew => {
+                    token = renew::renew(cli, client, &path, name, Some(&token))?;
+                    renewed = true;
+                }
+                SignIn::Use | SignIn::Expired => return Err(expired_message(name)),
+            },
+        }
     }
 }
 
@@ -642,32 +716,14 @@ fn parse_opencode_go(data: &Value) -> Vec<UsageWindow> {
 }
 
 fn claude_creds(home: &Path) -> Option<Creds> {
-    let file = read_json(&home.join(".credentials.json"));
-    let oauth = file.as_ref().and_then(|value| {
-        value
-            .get("claudeAiOauth")
-            .or_else(|| value.get("claude_ai_oauth"))
-    });
-    let from_file = oauth
-        .and_then(|value| {
-            value
-                .get("accessToken")
-                .or_else(|| value.get("access_token"))
+    // A token from the keychain has no file to renew it in, and no recorded expiry.
+    Creds::from_file(renew::Cli::Claude, home).or_else(|| {
+        Some(Creds {
+            access: claude_keychain_token()?,
+            refresh: None,
+            expires_at: None,
+            extra: HeaderMap::new(),
         })
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .map(str::to_string);
-    // The recorded expiry only describes the token that came from the file.
-    let expires_at = from_file
-        .as_ref()
-        .and(oauth)
-        .and_then(|value| json_time_ms(value.get("expiresAt").or_else(|| value.get("expires_at"))));
-    let access = from_file.or_else(claude_keychain_token)?;
-    Some(Creds {
-        access,
-        expires_at,
-        extra: HeaderMap::new(),
     })
 }
 
@@ -716,16 +772,9 @@ fn claude_saved(home: &Path) -> Option<Saved> {
     (!windows.is_empty()).then_some(Saved { windows, at })
 }
 
-fn claude_live(
-    client: &Client,
-    creds: &Creds,
-    query: &UsageAgentQuery,
-) -> Result<AgentUsage, String> {
-    if creds.expired(now_ms()) {
-        return Err(expired_message(&query.name));
-    }
+fn claude_call(client: &Client, token: &str, query: &UsageAgentQuery) -> Call<AgentUsage> {
     let headers = header_map(&[
-        ("Authorization", &format!("Bearer {}", creds.access)),
+        ("Authorization", &format!("Bearer {token}")),
         ("anthropic-beta", "oauth-2025-04-20"),
         ("User-Agent", "claude-code/2.1.0"),
         ("Accept", "application/json"),
@@ -737,20 +786,26 @@ fn claude_live(
         &headers,
         None,
     ) {
-        Ok((200, value)) => ok(query, None, parse_claude_usage(&value))
-            .ok_or_else(|| "Claude's answer had no usage windows in it.".to_string()),
-        Ok((401, _)) => Err(expired_message(&query.name)),
-        Ok((status, _)) => Err(http_message(status)),
-        Err(_) => Err(UNREACHABLE.into()),
+        Ok((200, value)) => match ok(query, None, parse_claude_usage(&value)) {
+            Some(usage) => Call::Done(usage),
+            None => Call::Failed("Claude's answer had no usage windows in it.".into()),
+        },
+        Ok((401, _)) => Call::Unauthorized,
+        Ok((status, _)) => Call::Failed(http_message(status)),
+        Err(_) => Call::Failed(UNREACHABLE.into()),
     }
 }
 
 fn fetch_claude(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
     let failure = match claude_creds(home) {
-        Some(creds) => match claude_live(client, &creds, query) {
-            Ok(usage) => return Some(usage),
-            Err(reason) => Some(reason),
-        },
+        Some(creds) => {
+            match with_sign_in(renew::Cli::Claude, client, home, &creds, query, |token| {
+                claude_call(client, token, query)
+            }) {
+                Ok(usage) => return Some(usage),
+                Err(reason) => Some(reason),
+            }
+        }
         None => None,
     };
     match claude_saved(home) {
@@ -773,40 +828,31 @@ fn fetch_claude(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option
 }
 
 fn codex_creds(home: &Path) -> Option<Creds> {
-    let auth = read_json(&home.join("auth.json"))?;
+    let mut creds = Creds::from_file(renew::Cli::Codex, home)?;
+    let auth = read_json(&renew::Cli::Codex.file(home))?;
     let tokens = auth.get("tokens").unwrap_or(&auth);
-    let access = tokens
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())?
-        .to_string();
-    let mut extra = HeaderMap::new();
     if let Some(account) = tokens.get("account_id").and_then(Value::as_str) {
         if let Ok(value) = HeaderValue::from_str(account) {
-            extra.insert("ChatGPT-Account-Id", value);
+            creds.extra.insert("ChatGPT-Account-Id", value);
         }
     }
-    Some(Creds {
-        expires_at: jwt_expiry(&access),
-        access,
-        extra,
-    })
+    Some(creds)
 }
 
-fn fetch_codex(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
-    let creds = codex_creds(home)?;
-    if creds.expired(now_ms()) {
-        return Some(failed(query, expired_message(&query.name)));
-    }
+fn codex_call(
+    client: &Client,
+    token: &str,
+    extra: &HeaderMap,
+    query: &UsageAgentQuery,
+) -> Call<Option<AgentUsage>> {
     let mut headers = header_map(&[
-        ("Authorization", &format!("Bearer {}", creds.access)),
+        ("Authorization", &format!("Bearer {token}")),
         ("User-Agent", "codex-cli"),
         ("OpenAI-Beta", "codex-1"),
         ("originator", "Codex Desktop"),
         ("Accept", "application/json"),
     ]);
-    headers.extend(creds.extra.clone());
+    headers.extend(extra.clone());
     match send_json(
         client,
         reqwest::Method::GET,
@@ -817,11 +863,21 @@ fn fetch_codex(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<
         // An answer with no windows is a plan with nothing to meter.
         Ok((200, value)) => {
             let (plan, windows) = parse_codex_usage(&value);
-            ok(query, plan, windows)
+            Call::Done(ok(query, plan, windows))
         }
-        Ok((401, _)) => Some(failed(query, expired_message(&query.name))),
-        Ok((status, _)) => Some(failed(query, http_message(status))),
-        Err(_) => Some(failed(query, UNREACHABLE)),
+        Ok((401, _)) => Call::Unauthorized,
+        Ok((status, _)) => Call::Failed(http_message(status)),
+        Err(_) => Call::Failed(UNREACHABLE.into()),
+    }
+}
+
+fn fetch_codex(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
+    let creds = codex_creds(home)?;
+    match with_sign_in(renew::Cli::Codex, client, home, &creds, query, |token| {
+        codex_call(client, token, &creds.extra, query)
+    }) {
+        Ok(usage) => usage,
+        Err(reason) => Some(failed(query, reason)),
     }
 }
 
@@ -985,30 +1041,7 @@ fn fetch_gemini(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option
 }
 
 fn grok_creds(home: &Path) -> Option<Creds> {
-    let auth = read_json(&home.join("auth.json"))?;
-    let token = |value: &Value, key: &str| {
-        value
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-            .map(str::to_string)
-    };
-    if let Some(access) = token(&auth, "access_token") {
-        return Some(Creds {
-            expires_at: json_time_ms(auth.get("expires_at")).or_else(|| jwt_expiry(&access)),
-            access,
-            extra: HeaderMap::new(),
-        });
-    }
-    auth.as_object()?.values().find_map(|value| {
-        let access = token(value, "key")?;
-        Some(Creds {
-            expires_at: json_time_ms(value.get("expires_at")),
-            access,
-            extra: HeaderMap::new(),
-        })
-    })
+    Creds::from_file(renew::Cli::Grok, home)
 }
 
 fn grok_headers(token: &str) -> HeaderMap {
@@ -1022,12 +1055,8 @@ fn grok_headers(token: &str) -> HeaderMap {
     ])
 }
 
-fn fetch_grok(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
-    let creds = grok_creds(home)?;
-    if creds.expired(now_ms()) {
-        return Some(failed(query, expired_message(&query.name)));
-    }
-    let headers = grok_headers(&creds.access);
+fn grok_call(client: &Client, token: &str, query: &UsageAgentQuery) -> Call<Option<AgentUsage>> {
+    let headers = grok_headers(token);
     match send_json(
         client,
         reqwest::Method::GET,
@@ -1056,11 +1085,21 @@ fn fetch_grok(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<A
                 .and_then(Value::as_str)
                 .map(str::to_string);
             // No billing windows is nothing to meter.
-            ok(query, plan, windows)
+            Call::Done(ok(query, plan, windows))
         }
-        Ok((401 | 403, _)) => Some(failed(query, expired_message(&query.name))),
-        Ok((status, _)) => Some(failed(query, http_message(status))),
-        Err(_) => Some(failed(query, UNREACHABLE)),
+        Ok((401 | 403, _)) => Call::Unauthorized,
+        Ok((status, _)) => Call::Failed(http_message(status)),
+        Err(_) => Call::Failed(UNREACHABLE.into()),
+    }
+}
+
+fn fetch_grok(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
+    let creds = grok_creds(home)?;
+    match with_sign_in(renew::Cli::Grok, client, home, &creds, query, |token| {
+        grok_call(client, token, query)
+    }) {
+        Ok(usage) => usage,
+        Err(reason) => Some(failed(query, reason)),
     }
 }
 
@@ -1317,6 +1356,7 @@ pub(crate) mod tests {
             name: id.into(),
             accent: String::new(),
             account_id: None,
+            running: false,
         }
     }
 
@@ -1347,7 +1387,7 @@ pub(crate) mod tests {
 
     /// Every request goes through a local proxy that hangs up at once, so a
     /// test that reaches for the network fails fast instead of calling a vendor.
-    fn offline_client() -> Client {
+    pub(crate) fn offline_client() -> Client {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -1412,63 +1452,133 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn an_expired_sign_in_is_reported_and_its_file_left_alone() {
-        let client = offline_client();
-        let claude = scratch_dir("expired-claude");
+    /// Expired sign-ins for Claude, Grok and Codex, with or without a refresh token.
+    fn expired_logins(label: &str, with_refresh: bool) -> Vec<(PathBuf, PathBuf, &'static str)> {
+        let refresh = |value: Value| {
+            let mut value = value;
+            if !with_refresh {
+                strip_refresh(&mut value);
+            }
+            value
+        };
+        let claude = scratch_dir(&format!("{label}-claude"));
         let claude_file = claude.join(".credentials.json");
         write_json(
             &claude_file,
-            &json!({ "claudeAiOauth": {
+            &refresh(json!({ "claudeAiOauth": {
                 "accessToken": "old",
                 "refreshToken": "r",
                 "expiresAt": LONG_AGO_MS,
                 "scopes": ["user:inference"]
-            } }),
+            } })),
         );
-        let grok = scratch_dir("expired-grok");
+        let grok = scratch_dir(&format!("{label}-grok"));
         let grok_file = grok.join("auth.json");
         write_json(
             &grok_file,
-            &json!({ "default": { "key": "k", "refresh_token": "r", "expires_at": "2023-01-01T00:00:00Z" } }),
+            &refresh(
+                json!({ "default": { "key": "k", "refresh_token": "r", "expires_at": "2023-01-01T00:00:00Z" } }),
+            ),
         );
-        let codex = scratch_dir("expired-codex");
+        let codex = scratch_dir(&format!("{label}-codex"));
         let codex_file = codex.join("auth.json");
         write_json(
             &codex_file,
-            &json!({ "tokens": {
+            &refresh(json!({ "tokens": {
                 "access_token": jwt(&json!({ "exp": 1_700_000_000u64 })),
                 "refresh_token": "r"
-            } }),
+            } })),
         );
-        let gemini = scratch_dir("expired-gemini");
-        let gemini_file = gemini.join("oauth_creds.json");
-        write_json(
-            &gemini_file,
-            &json!({ "access_token": "a", "expiry_date": LONG_AGO_MS }),
-        );
-        let files = [&claude_file, &grok_file, &codex_file, &gemini_file];
-        let before: Vec<_> = files.iter().map(|file| fingerprint(file)).collect();
+        vec![
+            (claude, claude_file, "Claude"),
+            (grok, grok_file, "Grok"),
+            (codex, codex_file, "Codex"),
+        ]
+    }
 
-        let results = [
-            fetch_claude(&client, &claude, &sample_query("Claude")),
-            fetch_grok(&client, &grok, &sample_query("Grok")),
-            fetch_codex(&client, &codex, &sample_query("Codex")),
-            fetch_gemini(&client, &gemini, &sample_query("Gemini")),
-        ];
-        for (result, name) in results.iter().zip(["Claude", "Grok", "Codex", "Gemini"]) {
-            let usage = result.as_ref().expect("a failing login is reported");
+    fn strip_refresh(value: &mut Value) {
+        if let Some(map) = value.as_object_mut() {
+            map.remove("refreshToken");
+            map.remove("refresh_token");
+            for child in map.values_mut() {
+                strip_refresh(child);
+            }
+        }
+    }
+
+    fn fetch_named(client: &Client, home: &Path, name: &str, running: bool) -> AgentUsage {
+        let mut query = sample_query(name);
+        query.running = running;
+        match name {
+            "Claude" => fetch_claude(client, home, &query),
+            "Grok" => fetch_grok(client, home, &query),
+            _ => fetch_codex(client, home, &query),
+        }
+        .expect("a failing login is reported")
+    }
+
+    #[test]
+    fn an_expired_sign_in_waits_for_its_running_cli_and_is_left_alone() {
+        let client = offline_client();
+        for (dir, file, name) in expired_logins("waiting", true) {
+            let before = fingerprint(&file);
+            let usage = fetch_named(&client, &dir, name, true);
             assert_eq!(usage.status, "error");
+            assert_eq!(
+                usage.error.as_deref(),
+                Some(format!("Waiting for {name} to renew its sign-in.").as_str())
+            );
+            assert_eq!(fingerprint(&file), before, "{name}");
+            fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[test]
+    fn an_expired_sign_in_with_nothing_to_renew_it_is_expired() {
+        let client = offline_client();
+        for (dir, file, name) in expired_logins("no-refresh", false) {
+            let before = fingerprint(&file);
+            let usage = fetch_named(&client, &dir, name, false);
             assert_eq!(
                 usage.error.as_deref(),
                 Some(format!("Sign-in expired. Run {name} to renew it.").as_str())
             );
-        }
-        let after: Vec<_> = files.iter().map(|file| fingerprint(file)).collect();
-        assert_eq!(before, after);
-        for dir in [claude, grok, codex, gemini] {
+            assert_eq!(fingerprint(&file), before, "{name}");
             fs::remove_dir_all(&dir).ok();
         }
+    }
+
+    #[test]
+    fn an_idle_expired_sign_in_is_renewed_and_a_failed_renewal_writes_nothing() {
+        // The renewal is attempted; the offline client turns the token request
+        // away, so no vendor is reached and nothing may change on disk.
+        let client = offline_client();
+        for (dir, file, name) in expired_logins("idle", true) {
+            let before = fingerprint(&file);
+            let usage = fetch_named(&client, &dir, name, false);
+            assert_eq!(usage.error.as_deref(), Some(UNREACHABLE), "{name}");
+            assert_eq!(fingerprint(&file), before, "{name}");
+            fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[test]
+    fn gemini_never_touches_its_file() {
+        let client = offline_client();
+        let dir = scratch_dir("expired-gemini");
+        let file = dir.join("oauth_creds.json");
+        write_json(
+            &file,
+            &json!({ "access_token": "a", "expiry_date": LONG_AGO_MS }),
+        );
+        let before = fingerprint(&file);
+        let usage = fetch_gemini(&client, &dir, &sample_query("Gemini")).unwrap();
+        assert_eq!(
+            usage.error.as_deref(),
+            Some("Sign-in expired. Run Gemini to renew it.")
+        );
+        assert_eq!(fingerprint(&file), before);
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

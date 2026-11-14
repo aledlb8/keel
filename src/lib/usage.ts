@@ -6,7 +6,7 @@
  * Named profiles are extra queries against that agent's isolated config dir.
  */
 
-import type { Agent, AgentAccount, VpnPhase } from "./types";
+import type { Agent, AgentAccount, Project, VpnPhase } from "./types";
 
 export interface UsageWindow {
   usedPercent: number;
@@ -39,6 +39,46 @@ export interface UsageAgentQuery {
   name: string;
   accent: string;
   accountId?: string | null;
+  /**
+   * This login's CLI is running in Keel, so it renews its own sign-in and the
+   * backend must not (see `liveLogins` and src-tauri/src/usage.rs).
+   */
+  running?: boolean;
+}
+
+/** An agent CLI running somewhere other than a pane — the Telegram assistant's turn. */
+export interface LiveAgent {
+  agentId: string | null;
+  accountId: string | null;
+}
+
+/**
+ * `usageKey`s of the logins whose CLI is running in Keel right now.
+ *
+ * A pane runs its agent while it has one and `resumeAgent` is set — that flag
+ * is armed while the CLI runs and cleared when it exits — unless its shell has
+ * exited. A pane that is about to start its agent counts too: it will renew
+ * its own sign-in in a moment, and erring towards "running" only ever means
+ * Keel waits instead of renewing. The default login is `accountId` null.
+ */
+export function liveLogins(
+  projects: Project[],
+  exited: Record<string, true>,
+  others: LiveAgent[] = [],
+): Set<string> {
+  const live = new Set<string>();
+  for (const project of projects) {
+    for (const deck of project.decks) {
+      for (const pane of Object.values(deck.panes)) {
+        if (pane.editor || !pane.agentId || !pane.resumeAgent || pane.id in exited) continue;
+        live.add(usageKey(pane.agentId, pane.accountId));
+      }
+    }
+  }
+  for (const other of others) {
+    if (other.agentId) live.add(usageKey(other.agentId, other.accountId));
+  }
+  return live;
 }
 
 export function formatReset(resetsAt: number | null, now = Date.now()): string {

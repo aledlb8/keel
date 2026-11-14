@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { Agent, AgentAccount } from "./types.ts";
+import type { Agent, AgentAccount, Pane, Project } from "./types.ts";
 import {
   USAGE_STALE_MS,
   aheadOfPace,
@@ -11,6 +11,7 @@ import {
   formatReset,
   isReady,
   isStale,
+  liveLogins,
   profileLabel,
   tightestWindow,
   usageKey,
@@ -128,6 +129,77 @@ describe("foldUsage", () => {
     const after = foldUsage(kept, null, live);
     assert.deepEqual([...after.keys()], ["claude:"]);
     assert.equal(after.get("claude:"), kept.get("claude:"));
+  });
+});
+
+describe("liveLogins", () => {
+  function pane(id: string, extra: Partial<Pane>): Pane {
+    return {
+      id,
+      agentId: null,
+      accountId: null,
+      resumeAgent: false,
+      sessionId: null,
+      sessionReady: false,
+      title: id,
+      cwd: null,
+      ...extra,
+    };
+  }
+
+  function project(panes: Pane[]): Project {
+    return {
+      id: "web",
+      name: "web",
+      path: "/code/web",
+      collapsed: false,
+      activeDeckId: "deck",
+      decks: [
+        {
+          id: "deck",
+          name: "Deck 1",
+          tree: null,
+          focused: null,
+          zoomed: null,
+          panes: Object.fromEntries(panes.map((item) => [item.id, item])),
+        },
+      ],
+    };
+  }
+
+  it("names each login whose CLI a pane is running, the default login as accountId null", () => {
+    const projects = [
+      project([
+        pane("a", { agentId: "claude", resumeAgent: true }),
+        pane("b", { agentId: "claude", accountId: "work", resumeAgent: true }),
+        pane("c", { agentId: "codex", accountId: "cx", resumeAgent: true }),
+      ]),
+    ];
+    assert.deepEqual([...liveLogins(projects, {})].sort(), ["claude:", "claude:work", "codex:cx"]);
+  });
+
+  it("leaves out panes whose agent has quit, whose shell has exited, plain shells and editors", () => {
+    const projects = [
+      project([
+        pane("quit", { agentId: "claude", resumeAgent: false }),
+        pane("dead", { agentId: "codex", resumeAgent: true }),
+        pane("shell", {}),
+        pane("editor", {
+          agentId: "grok",
+          resumeAgent: true,
+          editor: { tabs: [], active: null },
+        }),
+      ]),
+    ];
+    assert.deepEqual([...liveLogins(projects, { dead: true })], []);
+  });
+
+  it("counts the Telegram assistant's turn when it is running one", () => {
+    const live = liveLogins([], {}, [
+      { agentId: "claude", accountId: "work" },
+      { agentId: null, accountId: null },
+    ]);
+    assert.deepEqual([...live], ["claude:work"]);
   });
 });
 

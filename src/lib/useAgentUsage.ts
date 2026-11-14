@@ -12,6 +12,12 @@
  * one toast per window per login. The memory of what was warned about lives
  * at module level, so it lasts the whole launch whatever remounts.
  *
+ * Each poll tells the backend which logins have their CLI running right now
+ * (`liveLogins`): a running CLI renews its own expired sign-in, so the backend
+ * waits for it, and only renews a login nothing is running. Only the main
+ * window polls — the meter lives in its status bar — so the set always comes
+ * from the store that owns the panes, never a mirror of it.
+ *
  * Bringing the private tunnel up or down changes which logins can answer at
  * all, so a poll that ran mid-transition gives only half the picture. A phase
  * that settles onto a new route asks the whole set again right away, instead
@@ -23,12 +29,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { invoke } from "@/lib/invoke";
+import { useAssistant } from "@/state/assistant";
 import { activeDeck, useKeel } from "@/state/store";
 import type { AgentAccount, Pane, Project } from "@/lib/types";
 import {
   USAGE_POLL_MS,
   buildUsageQueries,
   foldUsage,
+  liveLogins,
   profileLabel,
   usageKey,
   usageQueryKey,
@@ -55,6 +63,17 @@ function warn(logins: Iterable<LoginUsage>, accounts: AgentAccount[]): void {
     );
     toast.warning(title, { description, duration: WARNING_MS });
   }
+}
+
+/** Logins with a CLI running right now: panes, and a Telegram assistant turn. */
+function runningLogins(): Set<string> {
+  const { projects, exited } = useKeel.getState();
+  const assistant = useAssistant.getState().snapshot;
+  return liveLogins(
+    projects,
+    exited,
+    assistant?.busy ? [{ agentId: assistant.agentId, accountId: assistant.accountId }] : [],
+  );
 }
 
 function focusedPaneOf(
@@ -130,8 +149,14 @@ export function useAgentUsage(): {
       inFlight = true;
       setFetching(true);
       try {
+        // Asked at the moment of the poll: a CLI started or quit since the
+        // last one changes whether its login may be renewed.
+        const running = runningLogins();
         const next = await invoke<UsageSnapshot | null>("usage_fetch", {
-          agents: queryRef.current,
+          agents: queryRef.current.map((item) => ({
+            ...item,
+            running: running.has(usageKey(item.id, item.accountId)),
+          })),
         });
         if (cancelled) return;
         const logins = update(next?.agents ?? []);
