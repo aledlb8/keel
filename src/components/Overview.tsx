@@ -39,6 +39,9 @@ export function Overview({ project, agents, onClose }: OverviewProps) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // A dialog over the overview (closing a deck asks first) takes its own
+      // Escape; the overview stays.
+      if (event.defaultPrevented) return;
       if (event.key === "Escape" && !renaming) {
         event.preventDefault();
         onClose();
