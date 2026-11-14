@@ -50,6 +50,8 @@ export const WINDOW_MANAGEMENT_ACTIONS = new Set<string>([
   "overview",
   // Arms a pane behind the dialog, whose next key is the dialog's anyway.
   "passKey",
+  // A dialog over a dialog; the one already open is closed first.
+  "openPreferences",
 ]);
 
 export function isWindowManagementAction(action: string): boolean {
@@ -57,23 +59,50 @@ export function isWindowManagementAction(action: string): boolean {
 }
 
 /**
- * F5 / Ctrl+F5 / Ctrl+R / Ctrl+Shift+R reload, and Ctrl+plus/minus/0 zoom,
- * whether or not they match an app shortcut. Cmd is treated like Ctrl so the
- * same intercept covers macOS WebKit.
+ * F5 / Ctrl+F5 / Ctrl+R / Ctrl+Shift+R reload, and Ctrl+plus/minus/0 zoom
+ * (the numpad's too), whether or not they match an app shortcut. Cmd is
+ * treated like Ctrl so the same intercept covers macOS WebKit.
  */
 export function isBrowserChromeKey(event: {
   code: string;
   ctrlKey: boolean;
   metaKey?: boolean;
+  altKey?: boolean;
 }): boolean {
   if (event.code === "F5") return true;
   if (!(event.ctrlKey || event.metaKey)) return false;
-  return (
-    event.code === "KeyR" ||
-    event.code === "Equal" ||
-    event.code === "Minus" ||
-    event.code === "Digit0"
-  );
+  return event.code === "KeyR" || zoomStep(event) !== null;
+}
+
+const ZOOM_STEPS = new Map<string, -1 | 0 | 1>([
+  ["Equal", 1],
+  ["NumpadAdd", 1],
+  ["Minus", -1],
+  ["NumpadSubtract", -1],
+  ["Digit0", 0],
+  ["Numpad0", 0],
+]);
+
+/**
+ * What a zoom chord means in Keel: the terminal text a step bigger (1) or
+ * smaller (-1), or back to its default size (0). `null` for anything else.
+ *
+ * In a browser these chords zoom the whole page, which here would scale every
+ * piece of chrome along with the terminals. They are caught as browser keys
+ * above whatever happens, and given this meaning instead — which is why they
+ * are not in the keymap and cannot be rebound: rebinding would hand them back
+ * to the browser. Ctrl+= is also Ctrl++ (the same key, with or without Shift).
+ * Not with Alt: Windows reports AltGr as Ctrl+Alt, and AltGr with these keys
+ * types a character on some layouts (German "}" and "\").
+ */
+export function zoomStep(event: {
+  code: string;
+  ctrlKey: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+}): -1 | 0 | 1 | null {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return null;
+  return ZOOM_STEPS.get(event.code) ?? null;
 }
 
 /** The keydown landed in a terminal: xterm's helper textarea has the caret. */

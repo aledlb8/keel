@@ -34,11 +34,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Toaster } from "@/components/ui/sonner";
+import { ZoomHint } from "@/components/ZoomHint";
 import {
   chromeKeyGoesToTerminal,
   isBrowserChromeKey,
   isTerminalTarget,
   nativeReloadGuard,
+  zoomStep,
 } from "@/lib/appShortcuts";
 import { armPassKey, takePassKey } from "@/lib/passKey";
 import { waitingPanes, workingPanes } from "@/lib/island";
@@ -64,6 +66,7 @@ import {
   reopenClosed,
   startRecencyTracking,
 } from "@/state/navigation";
+import { stepTerminalFont } from "@/state/settings";
 import { useKeel } from "@/state/store";
 import { useWorkspace } from "@/state/workspace";
 
@@ -163,6 +166,7 @@ export default function ScreenApp({ screenId }: { screenId: string }) {
         project={project}
         deckId={deck?.id}
       />
+      <ZoomHint />
       <Toaster />
     </div>
   );
@@ -413,6 +417,9 @@ function useScreenShortcuts(label: string, screenId: string) {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
+        // The terminal text size, as in the main window (see `zoomStep`).
+        const zoom = zoomStep(event);
+        if (zoom !== null) stepTerminalFont(zoom);
         return;
       }
       if (passing === "pass" || event.repeat) return;

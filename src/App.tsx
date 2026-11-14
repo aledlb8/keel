@@ -50,6 +50,7 @@ import { StatusBar } from "@/components/StatusBar";
 import { TitleTips } from "@/components/TitleTips";
 import { Titlebar, type TitlebarActions } from "@/components/Titlebar";
 import { VpnDialog } from "@/components/VpnDialog";
+import { ZoomHint } from "@/components/ZoomHint";
 import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { AskHost } from "@/components/AskHost";
@@ -61,6 +62,7 @@ import {
   nativeReloadGuard,
   radixDialogOpen,
   shouldIgnoreAppShortcut,
+  zoomStep,
 } from "@/lib/appShortcuts";
 import { pickProjectFolder, statePath } from "@/lib/backend";
 import { startCloseGuard } from "@/lib/closeGuard";
@@ -90,6 +92,7 @@ import {
   reconcileWorkspaceWatches,
 } from "@/lib/workspaceWatch";
 import { startAssistant, useAssistant } from "@/state/assistant";
+import { stepTerminalFont } from "@/state/settings";
 import {
   goBack,
   goForward,
@@ -326,6 +329,10 @@ export default function App() {
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();
+        // The zoom chords size the terminal text instead (see `zoomStep`),
+        // repeating while held; terminals follow once the key is let go.
+        const zoom = zoomStep(event);
+        if (zoom !== null) stepTerminalFont(zoom);
         return;
       }
 
@@ -867,6 +874,7 @@ export default function App() {
         project={project}
       />
       <ShortcutsDialog open={shortcuts} onOpenChange={setShortcuts} />
+      <ZoomHint />
       <AgentSettingsDialog />
       <VpnDialog />
       <AssistantDialog />

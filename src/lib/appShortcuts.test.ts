@@ -10,6 +10,7 @@ import {
   nativeReloadGuard,
   radixDialogOpen,
   shouldIgnoreAppShortcut,
+  zoomStep,
   type ShortcutEvent,
 } from "./appShortcuts.ts";
 
@@ -59,6 +60,20 @@ describe("isBrowserChromeKey", () => {
     assert.equal(isBrowserChromeKey(key("Digit0")), false);
   });
 
+  it("treats the numpad's plus, minus and 0 as zoom too", () => {
+    assert.equal(isBrowserChromeKey(key("NumpadAdd", { ctrlKey: true })), true);
+    assert.equal(isBrowserChromeKey(key("NumpadSubtract", { ctrlKey: true })), true);
+    assert.equal(isBrowserChromeKey(key("Numpad0", { ctrlKey: true })), true);
+    assert.equal(isBrowserChromeKey(key("NumpadAdd")), false);
+  });
+
+  it("leaves AltGr chords on the zoom keys to type their character", () => {
+    assert.equal(isBrowserChromeKey(key("Digit0", { ctrlKey: true, altKey: true })), false);
+    assert.equal(isBrowserChromeKey(key("Minus", { ctrlKey: true, altKey: true })), false);
+    // A reload is a reload whatever else is held.
+    assert.equal(isBrowserChromeKey(key("KeyR", { ctrlKey: true, altKey: true })), true);
+  });
+
   it("treats Cmd as the accelerator so macOS WebKit is covered too", () => {
     assert.equal(isBrowserChromeKey(key("KeyR", { metaKey: true })), true);
     assert.equal(isBrowserChromeKey(key("Equal", { metaKey: true })), true);
@@ -74,6 +89,25 @@ describe("isBrowserChromeKey", () => {
     );
     assert.equal(isBrowserChromeKey(key("KeyN", { ctrlKey: true })), false);
     assert.equal(isBrowserChromeKey(key("Tab", { ctrlKey: true })), false);
+  });
+});
+
+describe("zoomStep", () => {
+  it("sizes the terminal text up, down and back with the browser's zoom chords", () => {
+    assert.equal(zoomStep(key("Equal", { ctrlKey: true })), 1);
+    assert.equal(zoomStep(key("Equal", { ctrlKey: true, shiftKey: true })), 1);
+    assert.equal(zoomStep(key("NumpadAdd", { ctrlKey: true })), 1);
+    assert.equal(zoomStep(key("Minus", { ctrlKey: true })), -1);
+    assert.equal(zoomStep(key("NumpadSubtract", { ctrlKey: true })), -1);
+    assert.equal(zoomStep(key("Digit0", { ctrlKey: true })), 0);
+    assert.equal(zoomStep(key("Numpad0", { ctrlKey: true })), 0);
+  });
+
+  it("is nothing without Ctrl, with AltGr, or on another key", () => {
+    assert.equal(zoomStep(key("Equal")), null);
+    assert.equal(zoomStep(key("Digit0", { ctrlKey: true, altKey: true })), null);
+    assert.equal(zoomStep(key("KeyR", { ctrlKey: true })), null);
+    assert.equal(zoomStep(key("Digit1", { ctrlKey: true })), null);
   });
 });
 
