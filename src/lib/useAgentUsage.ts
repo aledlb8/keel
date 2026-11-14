@@ -8,6 +8,10 @@
  * kept with its reason. Only a login the backend no longer reports at all (no
  * sign-in, nothing to meter) goes.
  *
+ * Each poll also checks for windows worth a warning (`usageAlerts`) and raises
+ * one toast per window per login. The memory of what was warned about lives
+ * at module level, so it lasts the whole launch whatever remounts.
+ *
  * Bringing the private tunnel up or down changes which logins can answer at
  * all, so a poll that ran mid-transition gives only half the picture. A phase
  * that settles onto a new route asks the whole set again right away, instead
@@ -16,6 +20,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 
 import { invoke } from "@/lib/invoke";
 import { activeDeck, useKeel } from "@/state/store";
@@ -24,12 +29,33 @@ import {
   USAGE_POLL_MS,
   buildUsageQueries,
   foldUsage,
+  profileLabel,
   usageKey,
   usageQueryKey,
   usageRouteChanged,
   type LoginUsage,
   type UsageSnapshot,
 } from "@/lib/usage";
+import { alertMessage, usageAlerts, type AlertMemory } from "@/lib/usageAlerts";
+
+let alertMemory: AlertMemory = new Map();
+
+/** Rare and worth reading: each window warns once, so it can stay a while. */
+const WARNING_MS = 10_000;
+
+function warn(logins: Iterable<LoginUsage>, accounts: AgentAccount[]): void {
+  const now = Date.now();
+  const { alerts, memory } = usageAlerts(alertMemory, logins, now);
+  alertMemory = memory;
+  for (const alert of alerts) {
+    const { title, description } = alertMessage(
+      alert,
+      profileLabel(alert.accountId, accounts),
+      now,
+    );
+    toast.warning(title, { description, duration: WARNING_MS });
+  }
+}
 
 function focusedPaneOf(
   projects: Project[],
@@ -57,6 +83,8 @@ export function useAgentUsage(): {
   const keptRef = useRef(kept);
   const [fetching, setFetching] = useState(false);
   const pullNow = useRef<() => void>(() => {});
+  const accountsRef = useRef(accounts);
+  accountsRef.current = accounts;
 
   const focused = useMemo(
     () => focusedPaneOf(projects, activeProjectId),
@@ -106,7 +134,8 @@ export function useAgentUsage(): {
           agents: queryRef.current,
         });
         if (cancelled) return;
-        update(next?.agents ?? []);
+        const logins = update(next?.agents ?? []);
+        warn(logins.values(), accountsRef.current);
       } catch {
         // Keep what is on screen; it reads as stale by itself if this persists.
       } finally {
