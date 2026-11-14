@@ -27,6 +27,8 @@ mod sqlite;
 mod store;
 mod telegram;
 mod terminal_files;
+mod trail;
+mod trail_read;
 mod trash;
 mod usage;
 mod vpn;
@@ -67,6 +69,7 @@ pub fn run() {
         })
         .manage(PtyManager::default())
         .manage(VpnManager::default())
+        .manage(trail::TrailManager::default())
         .invoke_handler(tauri::generate_handler![
             pty::pty_spawn,
             pty::pty_write,
@@ -98,6 +101,7 @@ pub fn run() {
             agents::agent_catalogue_save,
             store::state_load,
             sessions::grok_pane_session,
+            trail::trail_follow,
             store::state_save,
             store::state_path,
             store::state_backups,

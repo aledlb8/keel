@@ -506,7 +506,7 @@ fn read_text(file: &Path) -> Result<String, String> {
 /// Claude names each project's folder after its path, every character that
 /// isn't a letter or digit turned into `-`. Look there first, then anywhere:
 /// a session may have moved folders with `/cd`.
-fn claude_transcript(home: &Path, cwd: &Path, id: &str) -> Option<PathBuf> {
+pub(crate) fn claude_transcript(home: &Path, cwd: &Path, id: &str) -> Option<PathBuf> {
     let projects = home.join("projects");
     let file = format!("{id}.jsonl");
     let encoded: String = cwd
@@ -527,7 +527,7 @@ fn claude_transcript(home: &Path, cwd: &Path, id: &str) -> Option<PathBuf> {
 
 /// Codex files rollouts by day: `sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`,
 /// and moves archived ones to `archived_sessions/`.
-fn codex_rollout(home: &Path, id: &str) -> Option<PathBuf> {
+pub(crate) fn codex_rollout(home: &Path, id: &str) -> Option<PathBuf> {
     // `rollout-` and a 19-character time, then the id: the id compared whole,
     // so one session's id ending another's can't match.
     let wanted = format!("{id}.jsonl");
@@ -564,7 +564,7 @@ fn codex_rollout(home: &Path, id: &str) -> Option<PathBuf> {
 
 /// `sessions/<cwd, percent-encoded>/<id>/updates.jsonl`, or the same id under
 /// any folder if the session started somewhere else.
-fn grok_updates(home: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
+pub(crate) fn grok_updates(home: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
     let sessions = home.join("sessions");
     let first = sessions
         .join(crate::sessions::percent_encode(cwd))

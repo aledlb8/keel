@@ -18,6 +18,9 @@
 //! Formats were captured from Claude Code 2.1.289, Codex 0.160.0, Grok Build
 //! 1.0.46 and opencode 1.18.34. Anything unrecognised is skipped, never fatal:
 //! a newer CLI that adds a record type loses that record, not the handoff.
+//!
+//! `Feed` reads the same records a few at a time as a file grows, which is
+//! how the activity trail (`trail`) follows a live agent.
 
 use std::collections::{HashMap, HashSet};
 
@@ -502,37 +505,46 @@ pub fn codex(text: &str) -> Conversation {
     let mut conversation = Conversation::default();
     let mut tools = HashMap::new();
     for record in lines(text) {
-        let payload = record.get("payload").cloned().unwrap_or(Value::Null);
-        match record.get("type").and_then(Value::as_str).unwrap_or("") {
-            "turn_context" => {
-                if let Some(model) = payload.get("model").and_then(Value::as_str) {
-                    conversation.model = Some(model.to_string());
-                }
-            }
-            "compacted" => {
-                let summary = payload
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                conversation.items.push(if summary.is_empty() {
-                    Item::Note("Codex compacted its context here.".into())
-                } else {
-                    Item::Summary(summary.to_string())
-                });
-            }
-            "event_msg" => {
-                if payload.get("type").and_then(Value::as_str) == Some("turn_aborted") {
-                    conversation
-                        .items
-                        .push(Item::Note("The user interrupted this turn.".into()));
-                }
-            }
-            "response_item" => codex_item(&mut conversation, &mut tools, &payload),
-            _ => {}
-        }
+        codex_record(&mut conversation, &mut tools, &record);
     }
     conversation
+}
+
+/// What an interrupted turn reads as, from every CLI that records one.
+pub const INTERRUPTED: &str = "The user interrupted this turn.";
+
+fn codex_record(
+    conversation: &mut Conversation,
+    tools: &mut HashMap<String, usize>,
+    record: &Value,
+) {
+    let payload = record.get("payload").unwrap_or(&Value::Null);
+    match record.get("type").and_then(Value::as_str).unwrap_or("") {
+        "turn_context" => {
+            if let Some(model) = payload.get("model").and_then(Value::as_str) {
+                conversation.model = Some(model.to_string());
+            }
+        }
+        "compacted" => {
+            let summary = payload
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            conversation.items.push(if summary.is_empty() {
+                Item::Note("Codex compacted its context here.".into())
+            } else {
+                Item::Summary(summary.to_string())
+            });
+        }
+        "event_msg" => {
+            if payload.get("type").and_then(Value::as_str) == Some("turn_aborted") {
+                conversation.items.push(Item::Note(INTERRUPTED.into()));
+            }
+        }
+        "response_item" => codex_item(conversation, tools, payload),
+        _ => {}
+    }
 }
 
 fn codex_item(conversation: &mut Conversation, tools: &mut HashMap<String, usize>, item: &Value) {
@@ -675,140 +687,154 @@ fn codex_item(conversation: &mut Conversation, tools: &mut HashMap<String, usize
 pub fn grok(text: &str) -> Conversation {
     let mut conversation = Conversation::default();
     let mut tools = HashMap::new();
-    let mut lookups = HashSet::new();
-    let mut last_plan = String::new();
+    let mut state = GrokState::default();
     for record in lines(text) {
-        let Some(update) = record.pointer("/params/update") else {
-            continue;
-        };
-        let chunk = || -> Option<String> {
-            let content = update.get("content")?;
-            match content.get("type").and_then(Value::as_str) {
-                Some("image") => Some("[image]".into()),
-                _ => content
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            }
-        };
-        match update
-            .get("sessionUpdate")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-        {
-            "user_message_chunk" => {
-                if let Some(model) = str_at(update, "/_meta/modelId") {
-                    conversation.model = Some(model.to_string());
-                }
-                if let Some(text) = chunk() {
-                    conversation.append(Item::User(text));
-                }
-            }
-            "agent_message_chunk" => {
-                if let Some(text) = chunk() {
-                    conversation.append(Item::Agent(text));
-                }
-            }
-            "agent_thought_chunk" => {
-                if let Some(text) = chunk() {
-                    conversation.append(Item::Thinking(text));
-                }
-            }
-            "tool_call" => {
-                let id = update
-                    .get("toolCallId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let name = str_at(update, "/_meta/x.ai~1tool/name")
-                    .or_else(|| update.get("title").and_then(Value::as_str))
-                    .unwrap_or("tool");
-                let input = update.get("rawInput");
-                let tool = match name {
-                    // Looking a tool up says nothing the call itself doesn't.
-                    "search_tool" => {
-                        lookups.insert(id.to_string());
-                        continue;
-                    }
-                    "use_tool" => Tool {
-                        name: input
-                            .and_then(|input| input.get("tool_name"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("an MCP tool")
-                            .to_string(),
-                        input: show_input(input.and_then(|input| input.get("tool_input"))),
-                        ..Tool::default()
-                    },
-                    _ => Tool {
-                        name: name.to_string(),
-                        input: show_input(input),
-                        ..Tool::default()
-                    },
-                };
-                conversation.push_tool(&mut tools, Some(id), tool);
-            }
-            "tool_call_update" => {
-                let status = update.get("status").and_then(Value::as_str);
-                let id = update
-                    .get("toolCallId")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if !matches!(status, Some("completed" | "failed")) || lookups.contains(id) {
-                    continue;
-                }
-                let output = grok_output(update);
-                conversation.finish_tool(&tools, id, output, status == Some("failed"));
-            }
-            "plan" => {
-                let plan = update
-                    .get("entries")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|entry| {
-                        format!(
-                            "- [{}] {}",
-                            entry
-                                .get("status")
-                                .and_then(Value::as_str)
-                                .unwrap_or("pending"),
-                            entry.get("content").and_then(Value::as_str).unwrap_or("")
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if !plan.is_empty() && plan != last_plan {
-                    conversation
-                        .items
-                        .push(Item::Note(format!("Plan:\n{plan}")));
-                    last_plan = plan;
-                }
-            }
-            "subagent_finished" => {
-                let output = update
-                    .get("output")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                if !output.is_empty() {
-                    conversation.items.push(Item::Note(format!(
-                        "A subagent finished and reported:\n{output}"
-                    )));
-                }
-            }
-            "auto_compact_completed" => conversation
-                .items
-                .push(Item::Note("Grok compacted its context here.".into())),
-            "turn_completed"
-                if update.get("stop_reason").and_then(Value::as_str) == Some("cancelled") =>
-            {
-                conversation
-                    .items
-                    .push(Item::Note("The user interrupted this turn.".into()));
-            }
-            _ => {}
-        }
+        grok_record(&mut conversation, &mut tools, &mut state, &record);
     }
     conversation
+}
+
+/// What reading Grok's stream needs to remember between records.
+#[derive(Debug, Default)]
+struct GrokState {
+    /// Tool lookups, whose results are skipped along with them.
+    lookups: HashSet<String>,
+    last_plan: String,
+}
+
+fn grok_record(
+    conversation: &mut Conversation,
+    tools: &mut HashMap<String, usize>,
+    state: &mut GrokState,
+    record: &Value,
+) {
+    let Some(update) = record.pointer("/params/update") else {
+        return;
+    };
+    let chunk = || -> Option<String> {
+        let content = update.get("content")?;
+        match content.get("type").and_then(Value::as_str) {
+            Some("image") => Some("[image]".into()),
+            _ => content
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        }
+    };
+    match update
+        .get("sessionUpdate")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+    {
+        "user_message_chunk" => {
+            if let Some(model) = str_at(update, "/_meta/modelId") {
+                conversation.model = Some(model.to_string());
+            }
+            if let Some(text) = chunk() {
+                conversation.append(Item::User(text));
+            }
+        }
+        "agent_message_chunk" => {
+            if let Some(text) = chunk() {
+                conversation.append(Item::Agent(text));
+            }
+        }
+        "agent_thought_chunk" => {
+            if let Some(text) = chunk() {
+                conversation.append(Item::Thinking(text));
+            }
+        }
+        "tool_call" => {
+            let id = update
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let name = str_at(update, "/_meta/x.ai~1tool/name")
+                .or_else(|| update.get("title").and_then(Value::as_str))
+                .unwrap_or("tool");
+            let input = update.get("rawInput");
+            let tool = match name {
+                // Looking a tool up says nothing the call itself doesn't.
+                "search_tool" => {
+                    state.lookups.insert(id.to_string());
+                    return;
+                }
+                "use_tool" => Tool {
+                    name: input
+                        .and_then(|input| input.get("tool_name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("an MCP tool")
+                        .to_string(),
+                    input: show_input(input.and_then(|input| input.get("tool_input"))),
+                    ..Tool::default()
+                },
+                _ => Tool {
+                    name: name.to_string(),
+                    input: show_input(input),
+                    ..Tool::default()
+                },
+            };
+            conversation.push_tool(tools, Some(id), tool);
+        }
+        "tool_call_update" => {
+            let status = update.get("status").and_then(Value::as_str);
+            let id = update
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !matches!(status, Some("completed" | "failed")) || state.lookups.contains(id) {
+                return;
+            }
+            let output = grok_output(update);
+            conversation.finish_tool(tools, id, output, status == Some("failed"));
+        }
+        "plan" => {
+            let plan = update
+                .get("entries")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|entry| {
+                    format!(
+                        "- [{}] {}",
+                        entry
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("pending"),
+                        entry.get("content").and_then(Value::as_str).unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !plan.is_empty() && plan != state.last_plan {
+                conversation
+                    .items
+                    .push(Item::Note(format!("Plan:\n{plan}")));
+                state.last_plan = plan;
+            }
+        }
+        "subagent_finished" => {
+            let output = update
+                .get("output")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !output.is_empty() {
+                conversation.items.push(Item::Note(format!(
+                    "A subagent finished and reported:\n{output}"
+                )));
+            }
+        }
+        "auto_compact_completed" => conversation
+            .items
+            .push(Item::Note("Grok compacted its context here.".into())),
+        "turn_completed"
+            if update.get("stop_reason").and_then(Value::as_str) == Some("cancelled") =>
+        {
+            conversation.items.push(Item::Note(INTERRUPTED.into()));
+        }
+        _ => {}
+    }
 }
 
 /// A finished Grok tool call's result: its display text when there is one,
@@ -858,6 +884,141 @@ fn grok_output(update: &Value) -> String {
         return streams.join("\n");
     }
     serde_json::to_string_pretty(raw).unwrap_or_default()
+}
+
+// --------------------------------------------------------------- following
+
+/// Which CLI wrote a conversation file that can be followed as it grows.
+/// opencode's lives in a database only its own export can read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Claude,
+    Codex,
+    Grok,
+}
+
+impl Format {
+    pub fn of(agent_id: &str) -> Option<Self> {
+        match agent_id {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "grok" => Some(Self::Grok),
+            _ => None,
+        }
+    }
+}
+
+/// Calls kept waiting for a result. Past this many, the oldest are given up
+/// on: something that never answers must not grow without bound.
+const MAX_WAITING: usize = 32;
+
+/// A conversation read record by record as its file grows, with the same
+/// parsing the whole-file readers above use. It holds on only to what a
+/// later record can still change — tool calls waiting for their results — so
+/// it stays small however long the conversation runs.
+///
+/// Claude's records are taken in write order rather than along the chain to
+/// the last one: as a file grows, the newest record is the live branch.
+#[derive(Debug)]
+pub struct Feed {
+    format: Format,
+    conversation: Conversation,
+    tools: HashMap<String, usize>,
+    grok: GrokState,
+    /// The first this many items are calls already handed out by `take`
+    /// while they waited.
+    handed: usize,
+}
+
+impl Feed {
+    pub fn new(format: Format) -> Self {
+        Self {
+            format,
+            conversation: Conversation::default(),
+            tools: HashMap::new(),
+            grok: GrokState::default(),
+            handed: 0,
+        }
+    }
+
+    pub fn record(&mut self, record: &Value) {
+        match self.format {
+            Format::Claude => {
+                // A subagent's records are its conversation, not this one.
+                if record.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+                    return;
+                }
+                claude_record(&mut self.conversation, &mut self.tools, record);
+            }
+            Format::Codex => codex_record(&mut self.conversation, &mut self.tools, record),
+            Format::Grok => grok_record(
+                &mut self.conversation,
+                &mut self.tools,
+                &mut self.grok,
+                record,
+            ),
+        }
+    }
+
+    /// What happened since the last call, oldest first. A tool call comes out
+    /// when it is first seen, still waiting (`output` is `None`), and again
+    /// once it has its result — or only once, finished, if both happened
+    /// since the last call. Waiting calls stay behind (see `waiting`) until
+    /// they finish or `ends_turn` passes an item after them, after which no
+    /// result is coming.
+    pub fn take(&mut self, ends_turn: impl Fn(&Item) -> bool) -> Vec<Item> {
+        let items = std::mem::take(&mut self.conversation.items);
+        let ids: HashMap<usize, String> =
+            self.tools.drain().map(|(id, index)| (index, id)).collect();
+        // Instruction files are the whole-file readers' business.
+        self.conversation.memories.clear();
+        let handed = std::mem::take(&mut self.handed);
+        let mut out = Vec::new();
+        let mut waiting: Vec<(String, Item)> = Vec::new();
+        for (index, item) in items.into_iter().enumerate() {
+            let pending = matches!(&item, Item::Tool(tool) if tool.output.is_none());
+            match ids.get(&index) {
+                // A call with no id can never be matched to a result: it is
+                // as finished as it will get.
+                Some(id) if pending => {
+                    if index >= handed {
+                        out.push(item.clone());
+                    }
+                    waiting.push((id.clone(), item));
+                }
+                _ => {
+                    if ends_turn(&item) {
+                        waiting.clear();
+                    }
+                    out.push(item);
+                }
+            }
+        }
+        if waiting.len() > MAX_WAITING {
+            waiting.drain(..waiting.len() - MAX_WAITING);
+        }
+        for (id, item) in waiting {
+            self.tools.insert(id, self.conversation.items.len());
+            self.conversation.items.push(item);
+        }
+        self.handed = self.conversation.items.len();
+        out
+    }
+
+    /// Tool calls that have no result yet, oldest first.
+    pub fn waiting(&self) -> impl Iterator<Item = &Tool> {
+        self.conversation
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Tool(tool) if tool.output.is_none() => Some(tool),
+                _ => None,
+            })
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        self.conversation.model.as_deref()
+    }
 }
 
 // ---------------------------------------------------------------- opencode
@@ -1178,6 +1339,98 @@ mod tests {
             ]
         );
         assert!(opencode("no session").is_err());
+    }
+
+    fn feed_lines(feed: &mut Feed, lines: &[&str]) {
+        for line in lines {
+            feed.record(&serde_json::from_str(line).unwrap());
+        }
+    }
+
+    fn user_ends_turn(item: &Item) -> bool {
+        matches!(item, Item::User(_))
+    }
+
+    #[test]
+    fn a_feed_hands_out_calls_waiting_and_again_finished() {
+        let mut feed = Feed::new(Format::Claude);
+        feed_lines(
+            &mut feed,
+            &[
+                r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"Fix it"}}"#,
+                r#"{"type":"assistant","uuid":"a1","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.rs"}}]}}"#,
+                // A subagent's record never reaches the conversation.
+                r#"{"type":"assistant","uuid":"s1","isSidechain":true,"message":{"content":[{"type":"text","text":"subagent"}]}}"#,
+            ],
+        );
+        let first = feed.take(user_ends_turn);
+        assert_eq!(first.len(), 2);
+        assert!(matches!(&first[1], Item::Tool(tool) if tool.output.is_none()));
+        assert_eq!(feed.waiting().count(), 1);
+
+        // Nothing new: a waiting call is not handed out twice.
+        assert!(feed.take(user_ends_turn).is_empty());
+
+        feed_lines(
+            &mut feed,
+            &[
+                r#"{"type":"user","uuid":"r1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"fn main"}]}}"#,
+            ],
+        );
+        let second = feed.take(user_ends_turn);
+        assert!(
+            matches!(&second[..], [Item::Tool(tool)] if tool.output.as_deref() == Some("fn main"))
+        );
+        assert_eq!(feed.waiting().count(), 0);
+    }
+
+    #[test]
+    fn a_new_turn_gives_up_on_calls_that_never_finished() {
+        let mut feed = Feed::new(Format::Codex);
+        feed_lines(
+            &mut feed,
+            &[
+                r#"{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"sleep 99"}}"#,
+                r#"{"type":"event_msg","payload":{"type":"turn_aborted"}}"#,
+                r#"{"type":"response_item","payload":{"type":"function_call","call_id":"c2","name":"shell","arguments":"{\"command\":[\"ls\"]}"}}"#,
+            ],
+        );
+        let items = feed.take(|item| matches!(item, Item::Note(note) if note == INTERRUPTED));
+        assert_eq!(items.len(), 3);
+        let waiting: Vec<&str> = feed.waiting().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(
+            waiting,
+            ["shell"],
+            "the call before the interruption is dropped"
+        );
+        // A result for the dropped call finds nothing to finish.
+        feed_lines(
+            &mut feed,
+            &[
+                r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c1","output":"late"}}"#,
+            ],
+        );
+        assert!(feed.take(user_ends_turn).is_empty());
+    }
+
+    #[test]
+    fn a_feed_keeps_grok_lookups_out_and_marks_cancellation() {
+        let update =
+            |body: &str| format!(r#"{{"method":"session/update","params":{{"update":{body}}}}}"#);
+        let mut feed = Feed::new(Format::Grok);
+        for line in [
+            update(
+                r#"{"sessionUpdate":"tool_call","toolCallId":"s","title":"search_tool","rawInput":{},"_meta":{"x.ai/tool":{"name":"search_tool"}}}"#,
+            ),
+            update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"s","status":"completed"}"#),
+            update(r#"{"sessionUpdate":"turn_completed","stop_reason":"cancelled"}"#),
+        ] {
+            feed.record(&serde_json::from_str(&line).unwrap());
+        }
+        assert_eq!(
+            feed.take(user_ends_turn),
+            vec![Item::Note(INTERRUPTED.into())]
+        );
     }
 
     #[test]
