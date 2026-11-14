@@ -93,6 +93,12 @@ export interface EditorRef {
   staged: boolean;
   /** For a diff: the commit it shows, against its first parent. */
   rev?: string | undefined;
+  /**
+   * For a diff: the commit it starts from instead of `rev`'s parent — a
+   * turn's start checkpoint. Without `rev` it runs to the work tree as it is
+   * now. Either way it is read-only.
+   */
+  base?: string | undefined;
 }
 
 /** What an editor pane shows. Only this is saved; the text is read from disk. */

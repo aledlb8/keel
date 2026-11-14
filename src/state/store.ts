@@ -724,6 +724,7 @@ function normalizeEditor(editor: PaneEditor): PaneEditor {
       rel: tab.rel,
       staged: tab.staged === true,
       ...(tab.kind === "diff" && isRev(tab.rev) ? { rev: tab.rev } : {}),
+      ...(tab.kind === "diff" && isRev(tab.base) ? { base: tab.base } : {}),
     }));
   const ids = tabs.map(editorRefId);
   return {

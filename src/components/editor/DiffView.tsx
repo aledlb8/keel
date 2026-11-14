@@ -48,6 +48,7 @@ import {
   type Range,
   type StyledSpan,
 } from "@/lib/diffView";
+import { isWorkingDiff } from "@/lib/editorRefs";
 import { splitHunkHeader } from "@/lib/git";
 import type { ChangeHunk, ChangeSource } from "@/lib/agentMessage";
 import { ask } from "@/lib/ask";
@@ -82,19 +83,21 @@ export function DiffView({ id }: { id: string }) {
   // Follow the file. Coming back on screen, the cached diff may be stale —
   // skipping this first read left a re-shown tab showing whatever it showed
   // last, until something else changed — and after that, any status change
-  // may mean it is. A commit's diff never changes.
+  // may mean it is. A commit's diff never changes, nor a finished turn's; a
+  // running turn's runs to the files as they are, so it follows them too.
   useEffect(() => {
     if (tab && !tab.rev) void workspace().refreshDiff(id);
   }, [git, id, tab]);
 
   if (!diff || !tab) return null;
 
+  const working = isWorkingDiff(tab);
   const file = git?.files.find((item) => item.path === tab.rel);
 
   // A conflicted file diffs in git's combined form, which has no hunks to
   // show here, so it read as "No changes". Say what it is, and offer the ways
   // to settle it the Changes panel has.
-  if (!tab.rev && (diff.conflict || file?.conflict)) {
+  if (working && (diff.conflict || file?.conflict)) {
     return <ConflictNotice rel={tab.rel} />;
   }
 
@@ -115,19 +118,23 @@ export function DiffView({ id }: { id: string }) {
         icon={FileDiff}
         title="No changes"
         detail={
-          tab.staged
-            ? "Nothing of this file is staged any more."
-            : file?.staged
-              ? "All of this file's changes are staged."
-              : "Nothing here differs any more."
+          tab.base
+            ? "This file is as it was when the turn started."
+            : tab.staged
+              ? "Nothing of this file is staged any more."
+              : file?.staged
+                ? "All of this file's changes are staged."
+                : "Nothing here differs any more."
         }
         className="h-full justify-center"
       />
     );
   }
 
-  // Lines can be moved only within a tracked text file git can patch.
-  const editable = !tab.rev && Boolean(file) && !file?.untracked && !file?.conflict;
+  // Lines can be moved only within a tracked text file git can patch — and
+  // only in the working tree or the index: a commit's or a turn's diff is a
+  // record, with nothing to stage or discard.
+  const editable = working && Boolean(file) && !file?.untracked && !file?.conflict;
   return <DiffBody id={id} diff={diff} tab={tab} editable={editable} />;
 }
 

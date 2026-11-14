@@ -7,7 +7,7 @@ import path from "node:path";
 import { applySession } from "./launch.ts";
 
 import { fileTabId } from "./editorRefs.ts";
-import type { AgentAccount, Pane, PersistedState, Project } from "./types.ts";
+import type { AgentAccount, EditorRef, Pane, PersistedState, Project } from "./types.ts";
 import { useKeel } from "../state/store.ts";
 import { useWorkspace } from "../state/workspace.ts";
 
@@ -354,6 +354,42 @@ describe("removeProject unsaved confirm", () => {
     assert.equal(confirmCalls, 1);
     assert.equal(state().projects[0]?.decks[0]?.id, "deck");
     assert.ok(state().projects[0]?.decks[0]?.panes.ed);
+  });
+});
+
+describe("saved editor tabs", () => {
+  it("keep a turn's diff, and a layout saved before turns loads as it did", async () => {
+    const start = "a".repeat(40);
+    const end = "b".repeat(40);
+    const tabs = [
+      { kind: "diff", rel: "a.ts", staged: false },
+      { kind: "diff", rel: "a.ts", staged: false, rev: end },
+      { kind: "diff", rel: "a.ts", staged: false, base: start, rev: end },
+      { kind: "diff", rel: "b.ts", staged: false, base: start },
+      // Not a checkpoint: dropped, leaving a plain working-tree diff.
+      { kind: "diff", rel: "c.ts", staged: false, base: "--output=x" },
+    ] as EditorRef[];
+    const document: PersistedState = {
+      version: 5,
+      projects: [folder("web", { ed: shell("ed", { title: "a.ts", editor: { tabs, active: null } }) })],
+      workspaces: [],
+      sidebar: [{ kind: "project", id: "web" }],
+      activeProjectId: "web",
+      accounts: [],
+    };
+    mockIPC((cmd) => {
+      if (cmd === "detect_agents") return [];
+      if (cmd === "state_load") return document;
+      return null;
+    });
+    await state().init();
+    assert.deepEqual(state().projects[0]?.decks[0]?.panes.ed?.editor?.tabs, [
+      { kind: "diff", rel: "a.ts", staged: false },
+      { kind: "diff", rel: "a.ts", staged: false, rev: end },
+      { kind: "diff", rel: "a.ts", staged: false, rev: end, base: start },
+      { kind: "diff", rel: "b.ts", staged: false, base: start },
+      { kind: "diff", rel: "c.ts", staged: false },
+    ]);
   });
 });
 

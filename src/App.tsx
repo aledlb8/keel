@@ -115,6 +115,7 @@ import {
   startAttentionTracking,
   useKeel,
 } from "@/state/store";
+import { startTurnCheckpoints } from "@/state/turns";
 import { useWorkspace } from "@/state/workspace";
 
 const SIDEBAR_KEY = "keel.sidebar";
@@ -259,6 +260,7 @@ export default function App() {
     const stopMirror = startMirrorHost();
     const stopTracking = startAttentionTracking();
     const stopLog = startAgentLog();
+    const stopTurns = startTurnCheckpoints(() => setInspector(true));
     const stopAudio = startChimeAudio();
     const stopFocus = startWindowFocusTracking();
     const stopAssistant = startAssistant();
@@ -283,6 +285,7 @@ export default function App() {
       stopMirror();
       stopTracking();
       stopLog();
+      stopTurns();
       stopAudio();
       stopFocus();
       stopAssistant();

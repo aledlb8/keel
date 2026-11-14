@@ -54,6 +54,7 @@ import { CompareView } from "@/components/editor/CompareView";
 import { DiffView } from "@/components/editor/DiffView";
 import { FilePreview } from "@/components/editor/FilePreview";
 import { languageName } from "@/components/editor/language";
+import { TurnTag } from "@/components/editor/TurnTag";
 import { FileIcon } from "@/components/inspector/FileIcon";
 import { LoadingRows } from "@/components/inspector/LoadingRows";
 import { editorRefId, editorRefName } from "@/lib/editorRefs";
@@ -359,7 +360,9 @@ function TabChip({
           data-active={active}
           title={
             tab.kind === "diff"
-              ? `Changes in ${tab.rel}${tab.rev ? ` at ${tab.rev.slice(0, 7)}` : ""}`
+              ? tab.base
+                ? `Changes in ${tab.rel} during a turn`
+                : `Changes in ${tab.rel}${tab.rev ? ` at ${tab.rev.slice(0, 7)}` : ""}`
               : tab.rel
           }
           className="k-tab group/tab"
@@ -492,12 +495,17 @@ export function EditorBody({
   const rel = active?.rel;
   const staged = active?.staged;
   const rev = active?.rev;
+  const base = active?.base;
   useEffect(() => {
     if (!here || !visible || !kind || rel === undefined || known) return;
-    void useWorkspace
-      .getState()
-      .ensureDocument({ kind, rel, staged: Boolean(staged), ...(rev ? { rev } : {}) });
-  }, [here, visible, kind, rel, staged, rev, known]);
+    void useWorkspace.getState().ensureDocument({
+      kind,
+      rel,
+      staged: Boolean(staged),
+      ...(rev ? { rev } : {}),
+      ...(base ? { base } : {}),
+    });
+  }, [here, visible, kind, rel, staged, rev, base, known]);
 
   return (
     <div
@@ -727,9 +735,13 @@ function PathBar({
                 <span className="text-[color:var(--keel-dead)]">−{stats.removed}</span>
               </span>
             ) : null}
-            <span className={cn("k-tag", tab.rev && "font-mono")}>
-              {tab.rev ? tab.rev.slice(0, 7) : tab.staged ? "Staged" : "Working tree"}
-            </span>
+            {tab.base ? (
+              <TurnTag base={tab.base} rev={tab.rev} />
+            ) : (
+              <span className={cn("k-tag", tab.rev && "font-mono")}>
+                {tab.rev ? tab.rev.slice(0, 7) : tab.staged ? "Staged" : "Working tree"}
+              </span>
+            )}
           </>
         ) : lossy ? null : dirty && !truncated ? (
           <>

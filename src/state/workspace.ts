@@ -11,8 +11,9 @@
 import { create } from "zustand";
 import { toast } from "sonner";
 
+import { checkpointDiff } from "../lib/checkpoints.ts";
 import { closeDeckWarning, closePaneWarning } from "../lib/closedPanes.ts";
-import { diffTabId, editorRefId, fileTabId } from "../lib/editorRefs.ts";
+import { diffTabId, editorRefId, fileTabId, isWorkingDiff } from "../lib/editorRefs.ts";
 import { shortcutKeys } from "../lib/keymap.ts";
 import { clearEditorReveals, revealInEditor } from "../lib/editorViews.ts";
 import { changesTruncated, fileName, joinRel, parentRel } from "../lib/git.ts";
@@ -59,7 +60,7 @@ export type GitMetaSection =
   | "tags"
   | "remotes";
 /** The git panel's pages. */
-export type GitView = "changes" | "history" | "branches" | "stashes" | "prs";
+export type GitView = "changes" | "turns" | "history" | "branches" | "stashes" | "prs";
 export type ChangeLayout = "list" | "tree";
 
 /** Commits fetched at a time; scrolling to the end asks for the next lot. */
@@ -176,6 +177,10 @@ export interface EditorTab {
   staged: boolean;
   /** A diff of this commit rather than of the working tree or index. */
   rev?: string | undefined;
+  /** A turn's diff: from this checkpoint to `rev`, or to now (see `EditorRef`). */
+  base?: string | undefined;
+  /** Where a file a turn renamed came from, so its diff follows the rename. */
+  origPath?: string | null | undefined;
   name: string;
 }
 
@@ -280,6 +285,12 @@ interface WorkspaceState {
   refreshTags: (afterPending?: boolean) => Promise<void>;
   refreshRemotes: (afterPending?: boolean) => Promise<void>;
   openCommitDiff: (rev: string, file: Pick<CommitFile, "path">) => Promise<void>;
+  /** One file as a turn changed it: from `base` to `rev`, or to now without one. */
+  openTurnDiff: (
+    base: string,
+    rev: string | null,
+    file: Pick<CommitFile, "path" | "origPath">,
+  ) => Promise<void>;
   /** Switch to the files tab with this path unfolded and selected. */
   revealInTree: (rel: string) => void;
   setDiffLayout: (layout: DiffLayout) => void;
@@ -564,6 +575,7 @@ function revealInLayout(root: string, tab: EditorTab) {
     rel: tab.rel,
     staged: tab.staged,
     ...(tab.rev ? { rev: tab.rev } : {}),
+    ...(tab.base ? { base: tab.base } : {}),
   });
 }
 
@@ -632,6 +644,16 @@ function commitOrigPath(state: WorkspaceState, rev: string, rel: string): string
   return state.commitDetails[rev]?.files.find((file) => file.path === rel)?.origPath ?? null;
 }
 
+/** A diff tab's contents, whichever kind it is. */
+function loadDiff(state: WorkspaceState, root: string, tab: EditorTab, context: number): Promise<GitDiff> {
+  if (tab.base) {
+    return checkpointDiff(root, tab.base, tab.rev ?? null, tab.rel, tab.origPath ?? null, context);
+  }
+  return tab.rev
+    ? api.gitDiffRev(root, tab.rev, tab.rel, commitOrigPath(state, tab.rev, tab.rel), context)
+    : api.gitDiff(root, tab.rel, tab.staged, context);
+}
+
 /**
  * Load a tab's contents. `reveal` is a click on a file or a change: it also puts
  * the tab on screen in the layout and makes it the one you are looking at.
@@ -678,10 +700,7 @@ function openEditor(
     const isOpen = () => isCurrent() && get().editors.includes(tab);
     try {
       if (tab.kind === "diff") {
-        const context = get().diffContext;
-        const diff = tab.rev
-          ? await api.gitDiffRev(root, tab.rev, rel, commitOrigPath(get(), tab.rev, rel), context)
-          : await api.gitDiff(root, rel, tab.staged, context);
+        const diff = await loadDiff(get(), root, tab, get().diffContext);
         if (isOpen()) set({ diffs: { ...get().diffs, [id]: diff } });
       } else {
         const contents = await api.workspaceRead(root, rel);
@@ -1432,9 +1451,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const version = projectVersion;
     const context = get().diffContext;
     try {
-      const diff = tab.rev
-        ? await api.gitDiffRev(root, tab.rev, tab.rel, commitOrigPath(get(), tab.rev, tab.rel), context)
-        : await api.gitDiff(root, tab.rel, tab.staged, context);
+      const diff = await loadDiff(get(), root, tab, context);
       if (version !== projectVersion || !get().editors.includes(tab)) return;
       // An unchanged diff keeps its identity, so what was picked in it survives.
       const shown = get().diffs[id];
@@ -1447,14 +1464,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   applyLines: async (id, action, selection) => {
     const tab = get().editors.find((item) => item.id === id);
     const diff = get().diffs[id];
-    if (!tab || !diff || tab.kind !== "diff" || tab.rev) return;
+    if (!tab || !diff || tab.kind !== "diff" || !isWorkingDiff(tab)) return;
     const context = get().diffContext;
     await runGit(set, get, (root) =>
       api.gitApplyLines(root, tab.rel, action, selection, diff.hunks, context),
     );
     // Both sides of this file move: what left one diff arrives in the other.
     for (const other of get().editors) {
-      if (other.kind === "diff" && !other.rev && other.rel === tab.rel) {
+      if (other.kind === "diff" && isWorkingDiff(other) && other.rel === tab.rel) {
         void get().refreshDiff(other.id);
       }
     }
@@ -1472,6 +1489,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       await api.gitInit(root);
       return "Initialized a git repository";
     }),
+  openTurnDiff: (base, rev, file) => openEditor({
+    id: diffTabId(file.path, false, rev, base),
+    kind: "diff",
+    rel: file.path,
+    staged: false,
+    ...(rev ? { rev } : {}),
+    base,
+    origPath: file.origPath,
+    name: fileName(file.path),
+  }, set, get),
   openCommitDiff: (rev, file) => openEditor({
     id: diffTabId(file.path, false, rev),
     kind: "diff",
@@ -1790,6 +1817,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         rel: ref.rel,
         staged: ref.staged,
         ...(ref.rev ? { rev: ref.rev } : {}),
+        ...(ref.base ? { base: ref.base } : {}),
         name: fileName(ref.rel),
       },
       set,

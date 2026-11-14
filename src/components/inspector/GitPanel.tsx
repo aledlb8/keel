@@ -6,7 +6,8 @@
  * before any other question. A merge or rebase that stopped halfway shows
  * under that until it is finished or abandoned.
  *
- * Below are the pages. Changes is the commit you are about to make; History
+ * Below are the pages. Changes is the commit you are about to make; Agent
+ * turns is what each agent's turn changed, to review or take back; History
  * is the graph of the ones already made; Branches, Stashes and Pull requests
  * hold the rest. The dock is narrow, so the pages are icons with only the
  * current one named, until it is wide enough to name them all.
@@ -15,6 +16,7 @@
 import { useEffect, type ReactNode } from "react";
 import {
   Archive,
+  Bot,
   FileDiff,
   GitBranch,
   GitPullRequest,
@@ -36,6 +38,7 @@ import { PullRequestsView } from "./git/PullRequests";
 import { OperationBanner, RepoBar } from "./git/RepoBar";
 import { PromptHost } from "./git/shared";
 import { StashesView } from "./git/Stashes";
+import { TurnsView } from "./git/Turns";
 
 export function GitPanel() {
   const root = useWorkspace((state) => state.root);
@@ -108,6 +111,8 @@ export function GitPanel() {
         <div key={view} className="k-fade-in flex min-h-0 flex-1 flex-col">
           {view === "changes" ? (
             <ChangesView git={git} busy={busy} />
+          ) : view === "turns" ? (
+            <TurnsView />
           ) : view === "history" ? (
             <HistoryView git={git} />
           ) : view === "branches" ? (
@@ -133,6 +138,7 @@ function GitNav({ git, view }: { git: GitStatus; view: GitView }) {
   return (
     <nav aria-label="Git pages" className="k-gitnav shrink-0 px-[var(--keel-inset)] pb-2">
       <NavButton id="changes" view={view} icon={FileDiff} label="Changes" count={changes} onSelect={setView} />
+      <NavButton id="turns" view={view} icon={Bot} label="Agent turns" onSelect={setView} />
       <NavButton id="history" view={view} icon={HistoryIcon} label="History" onSelect={setView} />
       <NavButton id="branches" view={view} icon={GitBranch} label="Branches" onSelect={setView} />
       <NavButton id="stashes" view={view} icon={Archive} label="Stashes" count={stashes} onSelect={setView} />
