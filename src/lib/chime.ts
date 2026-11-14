@@ -52,7 +52,8 @@ export class ChimePlayer {
     }
   }
 
-  async play(tone: ChimeTone = "done"): Promise<void> {
+  /** `volume` scales the tone's loudness; 1 is the level it was tuned at. */
+  async play(tone: ChimeTone = "done", volume = 1): Promise<void> {
     try {
       const ctx = await this.ready();
       if (ctx.state !== "running") return;
@@ -62,8 +63,11 @@ export class ChimePlayer {
       const { notes, envelope } = TONES[tone];
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.001, t);
+      // The floor stays where it is, so every tone still fades out to silence;
+      // only the peaks move. Exponential ramps need a target above zero.
       for (const [value, at] of envelope) {
-        gain.gain.exponentialRampToValueAtTime(value, t + at);
+        const scaled = value <= 0.003 ? value : value * Math.max(0.05, volume);
+        gain.gain.exponentialRampToValueAtTime(scaled, t + at);
       }
       gain.connect(ctx.destination);
 
@@ -100,6 +104,6 @@ export function startChimeAudio(): () => void {
   };
 }
 
-export function playChime(tone: ChimeTone = "done"): void {
-  void player.play(tone);
+export function playChime(tone: ChimeTone = "done", volume = 1): void {
+  void player.play(tone, volume);
 }

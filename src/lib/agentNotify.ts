@@ -7,6 +7,12 @@
  * editor or dialog does not silence them. OS toasts remain background-only.
  * The policy lives in `shouldAlert`, `WaitAlerts` and `SoundGate` so it can be
  * tested without IPC.
+ *
+ * The preferences add three things on top (`setAlertPreferences`): quiet mode
+ * silences every sound and toast here — the status marks, the island and F8
+ * are not alerts and keep working — each tone can be switched off, and the
+ * volume scales them all. A pane's own mute is unchanged: no toast, sounds
+ * still play.
  */
 
 import {
@@ -17,6 +23,13 @@ import {
 
 import { playChime, type ChimeTone } from "./chime.ts";
 import { sanitizeTitle, TITLE_MAX } from "./paneTitle.ts";
+import {
+  DEFAULT_SETTINGS,
+  quietActive,
+  soundOn,
+  volumeGain,
+  type AlertSettings,
+} from "./settings.ts";
 
 export type AgentAlertKind = "done" | "exited" | "waiting" | "failed";
 
@@ -65,11 +78,22 @@ export function pruneAlertMap(
   for (const [key] of oldest.slice(0, extra)) map.delete(key);
 }
 
-export function shouldAlert(alert: AgentAlert): { notify: boolean; chime: boolean } {
-  const ok = !alert.silentPane && !alert.restoring;
+let preferences: AlertSettings = DEFAULT_SETTINGS.alerts;
+
+/** The alert preferences every later alert follows. */
+export function setAlertPreferences(alerts: AlertSettings): void {
+  preferences = alerts;
+}
+
+export function shouldAlert(
+  alert: AgentAlert,
+  alerts: AlertSettings = preferences,
+  now: number = Date.now(),
+): { notify: boolean; chime: boolean } {
+  const ok = !alert.silentPane && !alert.restoring && !quietActive(alerts, now);
   return {
     notify: ok && !alert.muted && !alert.windowFocused,
-    chime: ok && !alert.paneFocused,
+    chime: ok && !alert.paneFocused && soundOn(alerts, TONE[alert.kind]),
   };
 }
 
@@ -200,7 +224,9 @@ export function notifyAgent(alert: AgentAlert): void {
     if (last !== undefined && now >= last && now - last < DEBOUNCE_MS) return;
     recent.set(key, now);
     pruneAlertMap(recent, now);
-    if (chime && sounds.allow(alert.kind, now)) playChime(TONE[alert.kind]);
+    if (chime && sounds.allow(alert.kind, now)) {
+      playChime(TONE[alert.kind], volumeGain(preferences.volume));
+    }
     if (notify) void sendSilent(alert);
   } catch {
     /* Never throw into the tracker. */

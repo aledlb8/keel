@@ -14,6 +14,7 @@ import {
   WaitAlerts,
   type AgentAlert,
 } from "./agentNotify.ts";
+import { DEFAULT_SETTINGS } from "./settings.ts";
 
 const ready: AgentAlert = {
   kind: "done",
@@ -65,6 +66,33 @@ describe("shouldAlert", () => {
   it("is silent for an editor or a pane with no agent", () => {
     assert.deepEqual(shouldAlert({ ...ready, silentPane: true }), no);
     assert.deepEqual(shouldAlert({ ...ready, kind: "exited", silentPane: true }), no);
+  });
+
+  it("says nothing at all in quiet mode, until it ends", () => {
+    const quiet = { ...DEFAULT_SETTINGS.alerts, quiet: true };
+    for (const kind of ["done", "waiting", "failed", "exited"] as const) {
+      assert.deepEqual(shouldAlert({ ...ready, kind }, quiet, 0), no);
+    }
+    const hour = { ...quiet, quietUntil: 1_000 };
+    assert.deepEqual(shouldAlert(ready, hour, 999), no);
+    assert.deepEqual(shouldAlert(ready, hour, 1_000), yes);
+  });
+
+  it("skips a tone that is switched off, and still raises its toast", () => {
+    const noQuestions = { ...DEFAULT_SETTINGS.alerts, waitingSound: false };
+    assert.deepEqual(shouldAlert({ ...ready, kind: "waiting" }, noQuestions), { notify: true, chime: false });
+    assert.deepEqual(shouldAlert(ready, noQuestions), yes);
+    // A process exiting sounds like a finish, so it follows that switch.
+    const noDone = { ...DEFAULT_SETTINGS.alerts, doneSound: false };
+    assert.deepEqual(shouldAlert({ ...ready, kind: "exited" }, noDone), { notify: true, chime: false });
+    assert.deepEqual(shouldAlert({ ...ready, kind: "failed" }, noDone), yes);
+  });
+
+  it("keeps a muted pane's meaning whatever the preferences: no toast, sound as set", () => {
+    assert.deepEqual(shouldAlert({ ...ready, muted: true }, DEFAULT_SETTINGS.alerts), {
+      notify: false,
+      chime: true,
+    });
   });
 
   it("any suppressor wins", () => {

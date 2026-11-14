@@ -45,6 +45,7 @@ import {
   type UsageSnapshot,
 } from "@/lib/usage";
 import { alertMessage, usageAlerts, type AlertMemory } from "@/lib/usageAlerts";
+import { quietActive } from "@/lib/settings";
 
 let alertMemory: AlertMemory = new Map();
 
@@ -55,6 +56,10 @@ function warn(logins: Iterable<LoginUsage>, accounts: AgentAccount[]): void {
   const now = Date.now();
   const { alerts, memory } = usageAlerts(alertMemory, logins, now);
   alertMemory = memory;
+  // Quiet mode holds these back too. They still count as said, so ending
+  // quiet mode does not bring a pile of old warnings with it; the meter in
+  // the status bar shows the numbers either way.
+  if (quietActive(useKeel.getState().settings.alerts, now)) return;
   for (const alert of alerts) {
     const { title, description } = alertMessage(
       alert,

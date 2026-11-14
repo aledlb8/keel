@@ -113,6 +113,34 @@ it("plays a different, short shape for a question and for a failure", async () =
   for (const shape of shapes.values()) assert.ok(shape.ends <= 0.5);
 });
 
+it("scales the peaks with the volume and leaves the fade to silence alone", async () => {
+  const peaks = async (volume: number) => {
+    const targets: number[] = [];
+    const context = {
+      state: "running", currentTime: 0, destination: {},
+      resume: async () => {},
+      createGain() {
+        return {
+          gain: { setValueAtTime() {}, exponentialRampToValueAtTime(value: number) { targets.push(value); } },
+          connect() {}, disconnect() {},
+        };
+      },
+      createOscillator() {
+        return {
+          type: "sine", onended: null, connect() {}, disconnect() {},
+          frequency: { setValueAtTime() {} }, start() {}, stop() {},
+        };
+      },
+    };
+    await new ChimePlayer(() => context as unknown as AudioContext).play("done", volume);
+    return targets;
+  };
+  const normal = await peaks(1);
+  const loud = await peaks(2);
+  assert.equal(loud[0], normal[0]! * 2);
+  assert.equal(loud[loud.length - 1], normal[normal.length - 1]);
+});
+
 it("tolerates missing audio and retries creating the context", async () => {
   let attempts = 0;
   const player = new ChimePlayer(() => { attempts++; throw new Error("No audio device"); });
