@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { diffTabId, editorRefId, fileTabId } from "../lib/editorRefs.ts";
 import { clearEditorReveals, revealInEditor } from "../lib/editorViews.ts";
 import { changesTruncated, fileName, joinRel, parentRel } from "../lib/git.ts";
+import { restoreLineEndings, toEditorText } from "../lib/lineEndings.ts";
 import { noteRecent, pruneRecent } from "../lib/recentFiles.ts";
 import type { EditorRef } from "../lib/types.ts";
 import * as api from "../lib/workspace.ts";
@@ -232,8 +233,11 @@ interface WorkspaceState {
 
   editors: EditorTab[];
   activeEditor: string | null;
+  /** What each file tab holds, with every line ending a "\n" (see lineEndings.ts). */
   buffers: Record<string, string>;
+  /** The file as last read or saved, in the same "\n" form, so dirty compares like with like. */
   originals: Record<string, string>;
+  /** The file as read, its own line endings included: what a save writes them back from. */
   snapshots: Record<string, FileContents>;
   diffs: Record<string, GitDiff>;
   editorLoading: Record<string, boolean>;
@@ -640,9 +644,10 @@ function openEditor(
       } else {
         const contents = await api.workspaceRead(root, rel);
         if (isOpen()) {
+          const text = toEditorText(contents.text);
           set({
-            buffers: { ...get().buffers, [id]: contents.text },
-            originals: { ...get().originals, [id]: contents.text },
+            buffers: { ...get().buffers, [id]: text },
+            originals: { ...get().originals, [id]: text },
             snapshots: { ...get().snapshots, [id]: contents },
           });
         }
@@ -700,9 +705,10 @@ function reloadTab(
         return;
       }
       const { [id]: _cleared, ...externalChange } = get().externalChange;
+      const text = toEditorText(contents.text);
       set({
-        buffers: { ...get().buffers, [id]: contents.text },
-        originals: { ...get().originals, [id]: contents.text },
+        buffers: { ...get().buffers, [id]: text },
+        originals: { ...get().originals, [id]: text },
         snapshots: { ...get().snapshots, [id]: contents },
         editorErrors: { ...get().editorErrors, [id]: null },
         externalChange,
@@ -1770,7 +1776,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const snapshot = state.snapshots[id];
     if (!snapshot || state.editorLoading[id] || state.editorErrors[id]) return;
     if (snapshot.binary || snapshot.truncated) return;
-    const written = state.buffers[id] ?? "";
+    const edited = state.buffers[id] ?? "";
+    // The file's own line endings go back on: the buffer only ever has "\n".
+    const written = restoreLineEndings(edited, snapshot.text);
     try {
       const mtimeMs = await api.workspaceWrite(root, tab.rel, written, snapshot.mtimeMs);
       const { [id]: _cleared, ...externalChange } = get().externalChange;
@@ -1781,7 +1789,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         size: new TextEncoder().encode(written).length,
       };
       set({
-        originals: { ...get().originals, [id]: written },
+        originals: { ...get().originals, [id]: edited },
         snapshots: { ...get().snapshots, [id]: nextSnapshot },
         externalChange,
       });

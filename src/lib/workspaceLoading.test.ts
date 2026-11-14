@@ -258,6 +258,36 @@ it("passes the snapshot mtime when saving and stores the new one", async () => {
   assert.equal(state().originals[fileTabId("a.ts")], "hello");
 });
 
+it("holds a CRLF file as LF, stays clean, and saves it back as CRLF", async () => {
+  const writes: Record<string, unknown>[] = [];
+  let disk = "one\r\ntwo\r\n";
+  ipc({
+    workspace_read: () => ({ ...contents, text: disk, mtimeMs: disk.length }),
+    workspace_write: (args) => {
+      writes.push(args);
+      return 7;
+    },
+  });
+  await state().openFile("a.ts");
+  const id = fileTabId("a.ts");
+  assert.equal(state().buffers[id], "one\ntwo\n");
+  assert.deepEqual(unsavedFiles(), []);
+
+  // An agent rewrites it, still CRLF: the clean tab follows without going dirty.
+  disk = "one\r\ntwo\r\nthree\r\n";
+  state().applyFsChange("project-a", ["a.ts"], false);
+  await tick();
+  await tick();
+  assert.equal(state().buffers[id], "one\ntwo\nthree\n");
+  assert.deepEqual(unsavedFiles(), []);
+
+  state().setBuffer(id, "one\nTWO\nthree\n");
+  await state().saveTab(id);
+  assert.equal(writes[0]?.contents, "one\r\nTWO\r\nthree\r\n");
+  assert.equal(state().originals[id], "one\nTWO\nthree\n");
+  assert.deepEqual(unsavedFiles(), []);
+});
+
 it("reloads a clean tab when the file changes on disk", async () => {
   let text = "hello";
   ipc({
