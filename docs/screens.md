@@ -10,9 +10,9 @@ agents in it keep running wherever it goes.
 | | |
 | --- | --- |
 | A deck in its own window | **Open in its own window** in the deck's right-click menu, **View › Open the deck in its own window**, or `Ctrl+Shift+N` for the deck in front. It opens filling the primary monitor. |
-| Send a deck to the next monitor | `Ctrl+Alt+Shift+←/→/↑/↓`. If a screen is already on that monitor it shows the deck; if the main window is there the deck goes back to it; otherwise a new window fills that monitor. |
+| Send a deck to the next monitor | `Ctrl+Alt+Shift+←/→/↑/↓`. If a screen is already on that monitor it shows the deck, and what it showed goes back to the main window; if the main window is there the deck goes back to it; otherwise a new window fills that monitor. |
 | Go to the window on the next monitor | `Ctrl+Alt+←/→/↑/↓`. Works between two Keel windows side by side on one monitor too. |
-| Pop a pane out | **Pop out** in a pane's menu. The pane gets a small window of its own in the far corner of the window it came from, kept above other windows (the pin in its bar turns that off). Closing it puts the pane back on the deck it came from. |
+| Pop a pane out | **Pop out** in a pane's menu. The pane gets a small window of its own in the far corner of the window it came from, kept above other windows (the pin in its bar turns that off). Closing it puts the pane back on the deck it came from, still running; so does **Close deck** on the deck made for it, which asks nothing and lists nothing under **Recently closed**. |
 | The agent board | **Go › Agent board**. A small window listing every agent in every project and window, with a **History** tab of what they did. It can float too, and comes back where you left it. See [below](#the-agent-board). |
 
 The main window never shows a deck a screen has. When its own deck leaves it
@@ -39,8 +39,10 @@ handed to the main window. `F8`, `Shift+F8`, `Ctrl+Shift+T`, `Alt+←/→/↑/�
 
 A parked project has nothing running to show: parking it brings its decks home
 from their screens and its popped-out panes back to their decks, and while it is
-parked none of its decks can open in a window of its own or pop out. See
-[projects](projects.md).
+parked none of its decks can open in a window of its own or pop out. Sending a
+parked deck toward another monitor does nothing, except toward the main
+window's, where it only brings the project to the front, still asleep; the
+switcher doesn't offer it. See [projects](projects.md).
 
 ## The agent board
 
