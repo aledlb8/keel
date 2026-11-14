@@ -30,6 +30,7 @@ import { fileName, parentRel, relativeTime } from "@/lib/git";
 import { agentAccent } from "@/lib/tokens";
 import {
   headMoved,
+  NO_END,
   overlapping,
   repoTurns,
   restoreBlock,
@@ -272,9 +273,9 @@ function TurnCard({
   const others = overlapping(turns, turn, now);
   const blocked = rewindBlock(turn, turns, now);
   // A disabled button shows no tooltip, so the reason sits beside it; the
-  // shared-turn one is half said by the note above already.
+  // shared-turn and no-end ones are half said by the notes above already.
   const why =
-    blocked === SHARED_TURN
+    blocked === SHARED_TURN || blocked === NO_END
       ? "Restore files one at a time from their menus."
       : running
         ? "Rewind it once it finishes."
@@ -285,7 +286,9 @@ function TurnCard({
   }
   if (running && turn.start) notes.push(`${agentName ?? "The agent"} is still working: this is what it has changed so far.`);
   if (!running && turn.start && !turn.end && !turn.pendingEnd) {
-    notes.push(`Its end has no checkpoint (${turn.endMissing ?? "none was taken"}), so this runs to the files as they are now.`);
+    notes.push(
+      `Its end has no checkpoint (${turn.endMissing ?? "none was taken"}), so this runs to the files as they are now and holds any changes made since. It can't be rewound as a whole.`,
+    );
   }
   if (others.length === 1) {
     const other = others[0]!;

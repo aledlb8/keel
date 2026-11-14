@@ -141,6 +141,14 @@ export function overlapping(turns: readonly Turn[], turn: Turn, now: number): Tu
 export const SHARED_TURN =
   "Another agent worked here during this turn, so rewinding it would undo that agent's edits too. Restore files one at a time instead.";
 
+/**
+ * Why a turn whose end has no checkpoint can't be rewound whole. Its change
+ * set runs to the files as they are now, so a rewind would take back every
+ * edit made since it ended too — another agent's, or your own saves.
+ */
+export const NO_END =
+  "This turn's end has no checkpoint, so its changes can't be told apart from later ones. Restore files one at a time instead.";
+
 /** Why a whole turn can't be rewound right now, or null when it can. */
 export function rewindBlock(turn: Turn, turns: readonly Turn[], now: number): string | null {
   if (!turn.start) return "This turn has no checkpoint to go back to.";
@@ -150,6 +158,7 @@ export function rewindBlock(turn: Turn, turns: readonly Turn[], now: number): st
       : "The agent is working again in this pane. Wait until it finishes.";
   }
   if (turn.pendingEnd) return "The end of this turn is still being recorded.";
+  if (!turn.end) return NO_END;
   if (overlapping(turns, turn, now).length > 0) return SHARED_TURN;
   return null;
 }

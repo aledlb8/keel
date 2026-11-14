@@ -6,6 +6,7 @@ import {
   changedSince,
   headMoved,
   latestTurn,
+  NO_END,
   overlapping,
   patchTurn,
   repoKey,
@@ -211,6 +212,18 @@ describe("rewindBlock", () => {
     assert.match(restoreBlock(none, [none]) ?? "", /no checkpoint/);
     const recording = turn("one", 0, { pendingEnd: true });
     assert.match(rewindBlock(recording, [recording], now) ?? "", /still being recorded/);
+  });
+
+  it("refuses a whole turn whose end has no checkpoint, even with nobody else around", () => {
+    // Measured to now, its change set holds everything since it ended.
+    const ended = turn("one", 0, { end: null, endMissing: "git took too long" });
+    assert.equal(rewindBlock(ended, [ended], now), NO_END);
+    // Later turns of other agents, after it ended, don't overlap it — and
+    // still must not be swept into its rewind.
+    const later = turn("two", 20 * minute, { endedAt: 30 * minute });
+    assert.equal(rewindBlock(ended, [ended, later], now), NO_END);
+    // Its files can still go back one at a time.
+    assert.equal(restoreBlock(ended, [ended, later]), null);
   });
 });
 

@@ -304,8 +304,9 @@ function findTurn(id: string): Turn | undefined {
 
 /**
  * Put every file a turn changed back to how it was when the turn began, after
- * asking. Refused while the agent works, or when another agent's turn ran
- * alongside it (rewinding would undo that agent's edits too).
+ * asking. Refused while the agent works, when another agent's turn ran
+ * alongside it (rewinding would undo that agent's edits too), and when its
+ * end has no checkpoint (it would undo everything since, too).
  */
 export async function rewindTurn(id: string) {
   const root = useWorkspace.getState().root;

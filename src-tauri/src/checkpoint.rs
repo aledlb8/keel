@@ -62,6 +62,17 @@ fn git_run(
     index: Option<&Path>,
     deadline: Instant,
 ) -> Result<Output, String> {
+    git_run_input(cwd, args, index, deadline, None)
+}
+
+/// `git_run` with `input` on git's stdin.
+fn git_run_input(
+    cwd: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    deadline: Instant,
+    input: Option<Vec<u8>>,
+) -> Result<Output, String> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err("git timed out".into());
@@ -69,7 +80,11 @@ fn git_run(
     let mut cmd = Command::new("git");
     cmd.args(args)
         .current_dir(cwd)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     apply_git_env(&mut cmd);
@@ -87,9 +102,16 @@ fn git_run(
         cmd.env("GIT_INDEX_FILE", index);
     }
     hide_window(&mut cmd);
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|err| format!("Could not run git: {err}"))?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // Its own thread, so a full pipe can't stall the wait below.
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&input);
+        });
+    }
     wait_output_timeout(child, left, "git")
 }
 
@@ -213,7 +235,8 @@ struct TempIndex {
 }
 
 impl TempIndex {
-    fn copy_of(real: &Path) -> Result<Self, String> {
+    /// A place for an index that does not exist yet.
+    fn fresh() -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "keel-checkpoint-{}-{}",
@@ -222,10 +245,14 @@ impl TempIndex {
         ));
         std::fs::create_dir_all(&dir)
             .map_err(|err| format!("Could not make a temporary index: {err}"))?;
-        let temp = Self {
+        Ok(Self {
             file: dir.join("index"),
             dir,
-        };
+        })
+    }
+
+    fn copy_of(real: &Path) -> Result<Self, String> {
+        let temp = Self::fresh()?;
         // The time first: if the index is replaced between the two reads, the
         // copy is newer than its date says, and git only checks more files.
         let modified = std::fs::metadata(real).and_then(|meta| meta.modified());
@@ -297,18 +324,28 @@ fn snapshot(repo: &Repo, deadline: Instant) -> Result<Snapshot, String> {
         .success()
         .then(|| full_oid(&String::from_utf8_lossy(&head.stdout)).ok())
         .flatten();
-    let mut args = vec!["-c", "commit.gpgSign=false", "commit-tree", tree.as_str()];
-    if let Some(head) = head.as_deref() {
+    let commit = commit_tree(top, &tree, head.as_deref(), deadline)?;
+    Ok(Snapshot { commit, tree, head })
+}
+
+/// A checkpoint commit of `tree`, its parent `head`.
+fn commit_tree(
+    top: &Path,
+    tree: &str,
+    head: Option<&str>,
+    deadline: Instant,
+) -> Result<String, String> {
+    let mut args = vec!["-c", "commit.gpgSign=false", "commit-tree", tree];
+    if let Some(head) = head {
         args.extend(["-p", head]);
     }
     // Never signed: a signing prompt per turn would be absurd, and these
     // commits go nowhere.
     args.extend(["--no-gpg-sign", "-m", "Keel turn checkpoint"]);
-    let commit = full_oid(&stdout_ok(
+    full_oid(&stdout_ok(
         git_run(top, &args, None, deadline)?,
         "commit-tree",
-    )?)?;
-    Ok(Snapshot { commit, tree, head })
+    )?)
 }
 
 // ---- One snapshot per repository at a time ----------------------------------------
@@ -832,6 +869,9 @@ fn ready_to_write(root: &Path) -> Result<(Repo, Instant), String> {
     Ok((repo, deadline))
 }
 
+/// Why a whole turn without an end checkpoint is not taken back.
+const NO_END: &str = "This turn's end has no checkpoint, so its changes can't be told apart from later ones. Restore its files one at a time instead.";
+
 fn rewind(
     root: String,
     base: String,
@@ -840,6 +880,11 @@ fn rewind(
 ) -> Result<Rewound, String> {
     let base = checked_oid(&base)?;
     let rev = rev.as_deref().map(checked_oid).transpose()?;
+    // A whole turn is what changed from its start to its end. Without an end
+    // that would be start to now: everyone's work since, taken back with it.
+    if paths.is_none() && rev.is_none() {
+        return Err(NO_END.into());
+    }
     let root = crate::roots::require(&root)?;
     let only = paths.map(|paths| rels(&root, &paths)).transpose()?;
     let (repo, deadline) = ready_to_write(&root)?;
@@ -851,13 +896,13 @@ fn rewind(
             plain(err)
         )
     })?;
-    // What the turn changed: start to end, or to now when its end has none.
-    let scope: HashSet<String> = match only {
-        Some(paths) => paths.into_iter().collect(),
-        None => changes(&root, base, rev.unwrap_or(&safety.commit), false)?
+    let scope: HashSet<String> = match (only, rev) {
+        (Some(paths), _) => paths.into_iter().collect(),
+        (None, Some(rev)) => changes(&root, base, rev, false)?
             .into_iter()
             .map(|file| file.path)
             .collect(),
+        (None, None) => return Err(NO_END.into()),
     };
     let matched = make_match(&root, base, &safety.tree, &scope)?;
     Ok(Rewound {
@@ -1369,8 +1414,30 @@ mod tests {
             Some("a merge was in progress")
         );
         assert!(checkpoint.repo.is_some());
-        let err = rewind(repo.root(), start, None, None).unwrap_err();
+        let err = rewind(repo.root(), start, None, Some(vec!["a.txt".into()])).unwrap_err();
         assert!(err.contains("merge is in progress"), "{err}");
+    }
+
+    #[test]
+    fn a_whole_turn_without_an_end_is_not_rewound() {
+        let repo = Scratch::repo("no-end");
+        repo.write("a.txt", "one\n");
+        repo.commit_all("first");
+        let start = repo.checkpoint().commit.unwrap();
+        repo.write("a.txt", "the turn's edit\n");
+        // After the turn ended — its end never recorded — someone else's work.
+        repo.write("b.txt", "another agent's file\n");
+
+        let err = rewind(repo.root(), start.clone(), None, None).unwrap_err();
+        assert!(err.contains("end has no checkpoint"), "{err}");
+        assert_eq!(repo.read("a.txt").unwrap(), "the turn's edit\n");
+        assert_eq!(repo.read("b.txt").unwrap(), "another agent's file\n");
+        // One file at a time is still a choice you can make.
+        forget(&repo.0);
+        let one = rewind(repo.root(), start, None, Some(vec!["a.txt".into()])).unwrap();
+        assert_eq!(one.paths, vec!["a.txt".to_string()]);
+        assert_eq!(repo.read("a.txt").unwrap(), "one\n");
+        assert_eq!(repo.read("b.txt").unwrap(), "another agent's file\n");
     }
 
     #[test]
