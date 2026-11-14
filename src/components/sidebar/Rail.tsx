@@ -36,6 +36,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { monogram } from "@/lib/monogram";
+import { isParked } from "@/lib/parking";
 import {
   sameScope,
   scopeName,
@@ -167,15 +168,15 @@ export function Rail({
               0,
             );
             const attention = projectAttention(project, status);
+            const parked = isParked(project);
+            const terminals = total
+              ? `${total} ${total === 1 ? "terminal" : "terminals"}`
+              : undefined;
             return (
               <ContextMenu key={project.id}>
                 <RailTip
                   label={project.name}
-                  detail={
-                    total
-                      ? `${total} ${total === 1 ? "terminal" : "terminals"}`
-                      : undefined
-                  }
+                  detail={parked ? `Parked${terminals ? ` · ${terminals}` : ""}` : terminals}
                 >
                   <ContextMenuTrigger asChild>
                     <button
@@ -186,7 +187,11 @@ export function Rail({
                       }
                       data-selected={project.id === activeProjectId}
                       style={tileDelay(index)}
-                      className="k-rail-tile shrink-0"
+                      // Asleep reads fainter, the way its row does.
+                      className={cn(
+                        "k-rail-tile shrink-0",
+                        parked && project.id !== activeProjectId && "text-faint",
+                      )}
                       onClick={() => {
                         goToProject(project.id);
                         onNavigate();

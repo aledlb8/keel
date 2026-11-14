@@ -18,7 +18,7 @@
  * looking for a name, the arrangement it happens to sit in is noise.
  */
 
-import { AppWindow, Plus, X } from "lucide-react";
+import { AppWindow, Moon, Plus, X } from "lucide-react";
 import { ChevronRight } from "lucide-react";
 
 import { AgentMark } from "@/components/AgentMark";
@@ -44,6 +44,7 @@ import {
 } from "@/components/ui/context-menu";
 import { louder } from "@/lib/paneStatus";
 import { projectShortcutKeys } from "@/lib/keymap";
+import { isParked } from "@/lib/parking";
 import { agentAccent } from "@/lib/tokens";
 import { listPanes } from "@/lib/tree";
 import { turnTitle } from "@/lib/turnClock";
@@ -256,6 +257,7 @@ function ProjectSection({
   keys: string;
 }) {
   const selected = project.id === activeProjectId;
+  const parked = isParked(project);
   const total = terminalsIn(project);
   const showDecks = project.decks.length > 1 && !filtering;
   const soloDeck = showDecks ? null : (project.decks[0] ?? null);
@@ -320,7 +322,16 @@ function ProjectSection({
           />
         ) : (
           <>
-            <span className="k-row-name">{project.name}</span>
+            {/* Asleep: a fainter name and a moon. Nothing runs, so there is
+                no dot to show. */}
+            <span className={cn("k-row-name", parked && !selected && "text-faint")}>
+              {project.name}
+            </span>
+            {parked ? (
+              <span title="Parked" className="flex shrink-0 text-faint">
+                <Moon aria-label="Parked" className="size-3" />
+              </span>
+            ) : null}
             {/* Closed, the project speaks for what is inside it. Open, every
                 terminal is already showing its own dot and a second one here
                 would only be the same news twice. */}
@@ -550,6 +561,7 @@ function PaneRow({
   const account =
     accounts.find((entry) => entry.id === pane.accountId) ?? null;
   const renaming = useRenaming("pane", pane.id);
+  const parked = isParked(project);
   const spot = {
     kind: "pane",
     projectId: project.id,
@@ -575,7 +587,12 @@ function PaneRow({
       }}
       onRename={() => startRename("pane", pane.id)}
     >
-      <StatusDot status={status[pane.id] ?? "idle"} describe={() => describeTurn(pane.id)} />
+      {parked ? (
+        // Nothing runs while the project is parked; the gap keeps the column.
+        <span aria-hidden className="size-1.5 shrink-0" />
+      ) : (
+        <StatusDot status={status[pane.id] ?? "idle"} describe={() => describeTurn(pane.id)} />
+      )}
       {pane.editor ? (
         <FileIcon name={pane.title} />
       ) : (
@@ -597,7 +614,13 @@ function PaneRow({
         />
       ) : (
         <>
-          <span className={cn("k-row-name", focused && "font-medium")}>
+          <span
+            className={cn(
+              "k-row-name",
+              focused && "font-medium",
+              parked && !selected && "text-faint",
+            )}
+          >
             {pane.title}
           </span>
           {account ? (

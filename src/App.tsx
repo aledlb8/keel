@@ -22,7 +22,7 @@
  * a dialog; the space next to a terminal belongs to the terminal.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { startChimeAudio } from "@/lib/chime";
 
@@ -41,6 +41,7 @@ import {
   paneOfTarget,
   startPaneMenuKey,
 } from "@/components/paneMenuKey";
+import { ProjectParked } from "@/components/ProjectParked";
 import { RestoreChrome } from "@/components/RestoreChrome";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { Inspector } from "@/components/inspector/Inspector";
@@ -74,9 +75,11 @@ import {
 } from "@/lib/keymap";
 import { startMirrorHost } from "@/lib/mirror";
 import { startPaneEvents } from "@/lib/paneEvents";
+import { asleepView, isParked } from "@/lib/parking";
 import { armPassKey, takePassKey } from "@/lib/passKey";
 import { startScreenHost } from "@/lib/screenHost";
 import { startSupervisor } from "@/lib/supervisor";
+import { listPanes } from "@/lib/tree";
 import { onFocusPaneRequest } from "@/lib/windows";
 import { mainDeckOf, MAIN_WINDOW } from "@/lib/screens";
 import { pruneRecent } from "@/lib/recentFiles";
@@ -366,7 +369,8 @@ export default function App() {
           (item) => item.id === state.activeProjectId,
         );
         const focused = mainDeckOf(project, state.screens)?.focused;
-        if (fromTerminal && focused) {
+        // A parked project's terminals are not on screen to rename in place.
+        if (fromTerminal && focused && !isParked(project)) {
           event.preventDefault();
           event.stopPropagation();
           state.startRename({ kind: "pane", id: focused, where: "pane" });
@@ -558,6 +562,9 @@ export default function App() {
 
       const focused = shown?.focused;
       if (!focused) return;
+      // A parked project's terminals are not on screen: keys aimed at the
+      // focused pane must not close, split or move one you cannot see.
+      if (isParked(project) && !shown?.panes[focused]?.editor) return;
 
       switch (matched.action) {
         case "movePane":
@@ -610,6 +617,17 @@ export default function App() {
   const project = projects.find((item) => item.id === activeProjectId) ?? null;
   // Never a deck that is in a window of its own; `null` when they all are.
   const deck = mainDeckOf(project, screens);
+  // A parked project's terminals have no process to draw; only its editors
+  // stay on the canvas, and with none the canvas is the parked card alone.
+  const drawnProjects = useMemo(() => asleepView(projects), [projects]);
+  const parked = isParked(project);
+  const parkedEditors =
+    parked &&
+    listPanes(
+      drawnProjects
+        .find((item) => item.id === project?.id)
+        ?.decks.find((item) => item.id === deck?.id)?.tree ?? null,
+    ).length > 0;
   const ownsDeck = useCallback(
     (deckId: string) => !screens.some((screen) => screen.deckId === deckId),
     [screens],
@@ -754,13 +772,21 @@ export default function App() {
         <main className="relative flex min-h-0 min-w-0 flex-1">
           <div className="relative min-h-0 min-w-0 flex-1">
             <Canvas
-              projects={projects}
-              shown={project && deck ? { projectId: project.id, deckId: deck.id } : null}
+              projects={drawnProjects}
+              shown={
+                project && deck && (!parked || parkedEditors)
+                  ? { projectId: project.id, deckId: deck.id }
+                  : null
+              }
               owns={ownsDeck}
               onAddTerminals={() => setLaunching(true)}
             />
 
-            {project && !deck ? <DecksAway project={project} /> : null}
+            {project && !deck && !parked ? <DecksAway project={project} /> : null}
+
+            {project && parked ? (
+              <ProjectParked project={project} compact={parkedEditors} />
+            ) : null}
 
             <RestoreChrome />
 

@@ -22,6 +22,7 @@ import {
   type Place,
 } from "../lib/history.ts";
 import { askMain, inScreen, runsInMain } from "../lib/mirror.ts";
+import { isParked } from "../lib/parking.ts";
 import { Recency } from "../lib/recency.ts";
 import {
   MAIN_WINDOW,
@@ -300,7 +301,20 @@ export function reopenClosed(entryId?: string): string | null {
   }
   const first = reopened.paneIds[0];
   if (first) record(from, placeOfPane(first));
-  if (reopened.fresh === 1 && reopened.paneIds.length === 1) {
+  const project = useKeel.getState().projects.find((item) => item.id === reopened.projectId);
+  if (isParked(project)) {
+    // Reopening into a parked project wakes nothing: it is shown asleep, with
+    // what came back waiting among the rest.
+    const fresh =
+      reopened.fresh === 0
+        ? ""
+        : reopened.fresh === 1
+          ? " One agent starts a new conversation: its old one was never captured."
+          : ` ${reopened.fresh} agents start new conversations: theirs were never captured.`;
+    toast(`Reopened in ${project.name}, which is parked`, {
+      description: `${reopened.paneIds.length === 1 ? "It starts" : "They start"} when you wake the project.${fresh}`,
+    });
+  } else if (reopened.fresh === 1 && reopened.paneIds.length === 1) {
     toast("Reopened in a new conversation", {
       description: "Its old conversation was never captured.",
     });

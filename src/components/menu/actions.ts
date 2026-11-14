@@ -36,6 +36,7 @@ import {
   ListFilter,
   Maximize2,
   Minimize2,
+  Moon,
   Pencil,
   Plus,
   Redo2,
@@ -46,6 +47,7 @@ import {
   ShieldCheck,
   SplitSquareHorizontal,
   SplitSquareVertical,
+  Sun,
   TextSelect,
   Trash2,
   Undo2,
@@ -71,6 +73,7 @@ import { pathsInSelection } from "@/lib/terminalLinks";
 import { agentAccent } from "@/lib/tokens";
 import type { Agent } from "@/lib/types";
 import { lookingAt, waitingPanes } from "@/lib/island";
+import { isParked } from "@/lib/parking";
 import { showBackups } from "@/lib/recovery";
 import { mainDeckOf, screenOfDeck } from "@/lib/screens";
 import { deckShortcutKeys, shortcutKeys } from "@/lib/keymap";
@@ -83,6 +86,7 @@ import {
 } from "@/state/store";
 import { handOff, useHandoff } from "@/state/handoff";
 import { canGoBack, canGoForward } from "@/state/navigation";
+import { askToPark } from "@/state/parking";
 import { useWorkspace } from "@/state/workspace";
 
 const DEFAULT_PROFILE = "__default__";
@@ -99,6 +103,23 @@ function plural(count: number, word: string): string {
 
 function copyText(text: string) {
   void navigator.clipboard.writeText(text).catch(() => {});
+}
+
+/** Park a project (asking first when that stops something), or wake it. */
+function parkEntry(projectId: string, parked: boolean): MenuEntry {
+  return parked
+    ? {
+        kind: "item",
+        label: "Wake this project",
+        icon: Sun,
+        onSelect: () => useKeel.getState().wakeProject(projectId),
+      }
+    : {
+        kind: "item",
+        label: "Park this project",
+        icon: Moon,
+        onSelect: () => void askToPark(projectId),
+      };
 }
 
 export async function pickProjectFolder(workspaceId?: string) {
@@ -121,8 +142,12 @@ function inFront() {
   const project =
     state.projects.find((item) => item.id === state.activeProjectId) ?? null;
   const deck = mainDeckOf(project, state.screens);
+  // A parked project's terminals are not on screen; only an editor can be the
+  // pane these menus act on there.
   const focused =
-    deck?.focused && listPanes(deck.tree).includes(deck.focused)
+    deck?.focused &&
+    listPanes(deck.tree).includes(deck.focused) &&
+    (!isParked(project) || deck.panes[deck.focused]?.editor)
       ? deck.focused
       : null;
   return { state, project, deck, focused };
@@ -152,6 +177,7 @@ export function projectBarMenu(actions: TitlebarActions): MenuEntry[] {
       disabled: !project,
       onSelect: actions.newDeck,
     },
+    ...(project ? [parkEntry(project.id, isParked(project))] : []),
     { kind: "separator" },
     {
       kind: "item",
@@ -539,6 +565,7 @@ export function projectMenu(projectId: string): MenuEntry[] {
         state.addDeck(projectId);
       },
     },
+    parkEntry(projectId, isParked(project)),
     { kind: "separator" },
     {
       kind: "item",
@@ -752,6 +779,8 @@ export function deckMenu(projectId: string, deckId: string): MenuEntry[] {
             label: "Open in its own window",
             icon: AppWindow,
             shortcut: shortcutKeys("deckToWindow"),
+            // Nothing in a parked deck runs to show there.
+            disabled: isParked(project),
             onSelect: () => state.openScreen(projectId, deckId),
           },
         ] satisfies MenuEntry[])),
@@ -810,7 +839,8 @@ export function handoffEntries(projectId: string, paneId: string): MenuEntry[] {
   const state = useKeel.getState();
   const project = state.projects.find((item) => item.id === projectId);
   const pane = project ? deckOfPane(project, paneId)?.panes[paneId] : undefined;
-  if (!pane || !canHandOff(pane)) return [];
+  // A parked pane has no agent running to hand off from.
+  if (!pane || !canHandOff(pane) || isParked(project)) return [];
   const source = state.agents.find((item) => item.id === pane.agentId);
   const handoff = useHandoff.getState();
   const busy = paneId in handoff.running;
@@ -931,6 +961,7 @@ export function paneMenu(
       kind: "item",
       label: "Pop out",
       icon: PictureInPicture2,
+      disabled: isParked(project),
       onSelect: () => state.popOutPane(projectId, paneId),
     },
     ...(handoff.length > 0
