@@ -9,6 +9,7 @@ import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { deliveryFor } from "@/lib/agentTargets";
+import { isAwakePane } from "@/lib/parking";
 import { runsAgent } from "@/lib/terminalKeys";
 import { deckOfPane, useKeel } from "@/state/store";
 import { queueFollowUp } from "@/state/followUps";
@@ -24,7 +25,10 @@ export function FollowUpDialog({ paneId }: { paneId: string }) {
     }
     return null;
   });
-  const running = useKeel((state) => runsAgent(pane ?? undefined, paneId in state.exited));
+  // A parked pane's exit is cleared, so only asking whether it is awake tells.
+  const running = useKeel(
+    (state) => runsAgent(pane ?? undefined, paneId in state.exited) && isAwakePane(state.projects, paneId),
+  );
   const status = useKeel((state) => state.status[paneId] ?? "idle");
   const agentName = useKeel(
     (state) => state.agents.find((item) => item.id === pane?.agentId)?.name ?? "The agent",

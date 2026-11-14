@@ -1010,7 +1010,7 @@ export function paneMenu(
       disabled: isParked(project),
       onSelect: () => state.popOutPane(projectId, paneId),
     },
-    ...(runsAgent(pane, paneId in state.exited)
+    ...(runsAgent(pane, paneId in state.exited) && !isParked(project)
       ? [
           {
             kind: "item",

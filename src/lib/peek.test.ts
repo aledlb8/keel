@@ -10,6 +10,7 @@ import {
   quickKeyBytes,
   quickKeyFor,
   QUICK_KEYS,
+  runsAgentNow,
   sameQuestion,
   type KeyLike,
   type PeekView,
@@ -86,6 +87,14 @@ describe("questions", () => {
     assert.equal(questionOf(view({ status: { ask: "working" } }), "ask"), null);
     assert.equal(questionOf(view({ exited: { ask: true } }), "ask"), null);
     assert.equal(questionOf(view(), "missing"), null);
+  });
+
+  it("a parked project's pane runs nothing and asks nothing, whatever its status says", () => {
+    const awake = view();
+    const asleep = view({ projects: awake.projects.map((item) => ({ ...item, parked: { at: 1 } })) });
+    assert.equal(runsAgentNow(awake, "ask"), true);
+    assert.equal(runsAgentNow(asleep, "ask"), false);
+    assert.equal(questionOf(asleep, "ask"), null);
   });
 
   it("an answer goes only to the question it was written for", () => {

@@ -16,6 +16,7 @@
  */
 
 import { PANE_KEYS } from "./assistantView.ts";
+import { isAwakePane } from "./parking.ts";
 import type { Pane, PaneStatus, Project } from "./types.ts";
 
 /** How many rows of the screen a peek shows. */
@@ -88,11 +89,19 @@ function findPane(projects: readonly Project[], paneId: string): Pane | null {
   return null;
 }
 
-/** The pane runs an agent CLI right now: not a plain shell, an editor, or a dead process. */
+/**
+ * The pane runs an agent CLI right now: not a plain shell, an editor, a dead
+ * process, or a parked project's pane — parking clears its exit, so only
+ * asking whether it is awake tells.
+ */
 export function runsAgentNow(view: Pick<PeekView, "projects" | "exited">, paneId: string): boolean {
   const pane = findPane(view.projects, paneId);
   return Boolean(
-    pane && !pane.editor && pane.agentId !== null && pane.resumeAgent && !(paneId in view.exited),
+    pane &&
+      isAwakePane(view.projects, paneId) &&
+      pane.agentId !== null &&
+      pane.resumeAgent &&
+      !(paneId in view.exited),
   );
 }
 

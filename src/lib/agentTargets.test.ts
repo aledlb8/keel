@@ -70,6 +70,13 @@ describe("agentTargets", () => {
     assert.equal(targets[1]?.deckIndex, 1);
   });
 
+  it("never offers a parked project's agents, which would only fail", () => {
+    // Parking clears their exits and statuses: they look at rest.
+    const asleep = [{ ...projects[0]!, parked: { at: 1 } }, projects[1]!];
+    assert.deepEqual(agentTargets(asleep, {}, {}).map((target) => target.paneId), ["e"]);
+    assert.deepEqual(broadcastPicks(agentTargets(asleep, {}, {}), "d1"), []);
+  });
+
   it("groups by deck for a checklist", () => {
     const groups = groupTargets(agentTargets(projects, {}, {}));
     assert.deepEqual(

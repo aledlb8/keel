@@ -9,6 +9,7 @@
  */
 
 import { agentSignal } from "./agentActivity.ts";
+import { awakeProjects } from "./parking.ts";
 import { runsAgent } from "./terminalKeys.ts";
 import { listPanes } from "./tree.ts";
 import type { PaneStatus, Project } from "./types.ts";
@@ -25,14 +26,18 @@ export interface AgentTarget {
   status: PaneStatus;
 }
 
-/** Every live agent pane, in sidebar order and each deck's reading order. */
+/**
+ * Every live agent pane, in sidebar order and each deck's reading order. A
+ * parked project's are not live: parking clears their exits and statuses, so
+ * they would look at rest, and typing into one would fail.
+ */
 export function agentTargets(
   projects: Project[],
   exited: Record<string, true>,
   status: Record<string, PaneStatus>,
 ): AgentTarget[] {
   const targets: AgentTarget[] = [];
-  for (const project of projects) {
+  for (const project of awakeProjects(projects)) {
     project.decks.forEach((deck, deckIndex) => {
       for (const paneId of listPanes(deck.tree)) {
         const pane = deck.panes[paneId];

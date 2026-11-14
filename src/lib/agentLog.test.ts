@@ -163,6 +163,18 @@ describe("logChanges", () => {
     assert.deepEqual(logChanges(view({}), removed, [], 1), []);
     assert.deepEqual(logChanges(view({}, { exited: { a: true } }), view({}, { exited: { a: true } }), [], 1), []);
   });
+
+  it("logs nothing for a parked project's panes: parking stops them on purpose", () => {
+    const parked = (log: LogView): LogView => ({
+      ...log,
+      projects: log.projects.map((item) => ({ ...item, parked: { at: 1 } })),
+    });
+    const before = view({ a: "working", b: "working" });
+    assert.deepEqual(logChanges(before, parked(view({ a: "done", b: "waiting" })), [], 1), []);
+    assert.deepEqual(logChanges(before, parked(view({}, { exited: { a: true } })), [], 1), []);
+    // Waking it ends nothing either.
+    assert.deepEqual(logChanges(parked(view({}, { exited: { a: true } })), view({}), [], 1), []);
+  });
 });
 
 describe("the log", () => {

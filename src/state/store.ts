@@ -3551,7 +3551,8 @@ export function agentOwner(paneId: string): string | null {
     const pane = deckOfPane(project, paneId)?.panes[paneId];
     if (!pane) continue;
     const runtime = activity.get(paneId);
-    if (!runtime || !runsAgent(pane, paneId in state.exited)) return null;
+    // A parked pane runs nothing, whatever a spawn that landed late set up.
+    if (!runtime || isParked(project) || !runsAgent(pane, paneId in state.exited)) return null;
     let number = runtimeNumbers.get(runtime);
     if (number === undefined) {
       number = ++runtimeCount;

@@ -20,6 +20,7 @@
  */
 
 import { REWAIT_MS } from "./agentNotify.ts";
+import { awakeProjects } from "./parking.ts";
 import type { Deck, Pane, PaneStatus, Project } from "./types.ts";
 
 export type LogKind = "asked" | "failed" | "finished" | "exited";
@@ -70,9 +71,14 @@ interface Placed {
   deck: Deck;
 }
 
+/**
+ * Every pane, by id, of the projects that are awake. A parked project runs
+ * nothing to log: parking stops it on purpose, and waking it starts nothing
+ * that ended.
+ */
 function placed(projects: readonly Project[]): Map<string, Placed> {
   const map = new Map<string, Placed>();
-  for (const project of projects) {
+  for (const project of awakeProjects(projects)) {
     for (const deck of project.decks) {
       for (const pane of Object.values(deck.panes)) map.set(pane.id, { pane, project, deck });
     }
