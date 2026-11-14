@@ -42,6 +42,8 @@ export const isWindows =
 export interface ProbedPath {
   path: string;
   dir: boolean;
+  /** Inside the folders the system opener may open and reveal (the capability's scope). */
+  openable: boolean;
 }
 
 /** Matches the cap in `terminal_files.rs`. */
@@ -79,11 +81,16 @@ export interface FoundFile extends PaneFile {
   match: PathMatch;
 }
 
-/** What a file that exists, by its real name and the spelling that found it, is to a pane. */
-function paneFile(paneId: string, real: string, spelling: string): PaneFile {
+/**
+ * What a file that exists, by the spelling that found it, is to a pane. Null
+ * when Keel can do nothing with it: outside every project, and outside the
+ * folders the system opener may touch (a drive of its own, Program Files).
+ * Such a file is not offered as a link at all.
+ */
+function paneFile(paneId: string, found: ProbedPath, spelling: string): PaneFile | null {
   // The real name first (see `projectHolding`).
   const holder = projectHolding(
-    [real, spelling],
+    [found.path, spelling],
     useKeel.getState().projects,
     paneContext(paneId)?.project.id ?? null,
     isWindows,
@@ -92,20 +99,23 @@ function paneFile(paneId: string, real: string, spelling: string): PaneFile {
     return {
       path: holder.path,
       project: { id: holder.project.id, rel: holder.rel },
-      opening: fileOpening(holder.path, true),
+      opening: "editor",
     };
   }
-  return { path: real, project: null, opening: fileOpening(real, false) };
+  const opening = fileOpening(found.path, { inProject: false, openable: found.openable });
+  return opening ? { path: found.path, project: null, opening } : null;
 }
 
-/**
- * Of the paths found in some of a pane's output, the files that exist —
- * relative ones looked for in the shell's folder, then in the project's.
- */
-export async function resolveFiles(
+/** Said of a file that is there but out of Keel's reach. */
+function outOfReach(path: string): string {
+  return `Couldn't open ${nameOf(path)}: Keel only opens files in your projects and your user folder`;
+}
+
+/** Each match's file, if there is one: Rust's answer, and the spelling that found it. */
+async function locate(
   paneId: string,
   matches: readonly PathMatch[],
-): Promise<FoundFile[]> {
+): Promise<{ match: PathMatch; found: { file: ProbedPath; spelling: string } | null }[]> {
   if (matches.length === 0) return [];
   const where = paneContext(paneId);
   const root = where?.project.path ?? null;
@@ -113,14 +123,37 @@ export async function resolveFiles(
     pathCandidates(match.path, { cwd: where?.cwd ?? null, root, windows: isWindows }),
   );
   const answers = await probe(spellings.flat());
-  const found = matches.map((match, index) => {
+  return matches.map((match, index) => {
     for (const spelling of spellings[index] ?? []) {
-      const answer = answers.get(spelling);
-      if (answer && !answer.dir) return { match, target: paneFile(paneId, answer.path, spelling) };
+      const file = answers.get(spelling);
+      if (file && !file.dir) return { match, found: { file, spelling } };
     }
-    return { match, target: null };
+    return { match, found: null };
   });
+}
+
+/** The links among located files: the ones Keel can open, longest first where two overlap. */
+function linksAmong(
+  paneId: string,
+  located: Awaited<ReturnType<typeof locate>>,
+): FoundFile[] {
+  const found = located.map(({ match, found }) => ({
+    match,
+    target: found ? paneFile(paneId, found.file, found.spelling) : null,
+  }));
   return pickLinks(found).map(({ match, target }) => ({ match, ...target }));
+}
+
+/**
+ * Of the paths found in some of a pane's output, the files that exist and
+ * that Keel can open — relative ones looked for in the shell's folder, then
+ * in the project's.
+ */
+export async function resolveFiles(
+  paneId: string,
+  matches: readonly PathMatch[],
+): Promise<FoundFile[]> {
+  return linksAmong(paneId, await locate(paneId, matches));
 }
 
 const OPEN_IN_EDITOR = "openTerminalFile";
@@ -173,20 +206,24 @@ export async function openPaneFileAt(
     toast.error(`Couldn't find ${nameOf(path)}`);
     return;
   }
-  openPaneFile(paneFile(paneId, found.path, path), line, column);
+  // Drawn by the program rather than by Keel, so it can point out of reach.
+  const file = paneFile(paneId, found, path);
+  if (file) openPaneFile(file, line, column);
+  else toast.error(outOfReach(found.path));
 }
 
 /** The first file a selection names, for "Open in editor". */
 export async function openSelectedPath(paneId: string, matches: readonly PathMatch[]): Promise<void> {
-  const files = await resolveFiles(paneId, matches);
-  const best = [...files].sort(
+  const located = await locate(paneId, matches);
+  const best = [...linksAmong(paneId, located)].sort(
     (a, b) => b.match.end - b.match.start - (a.match.end - a.match.start),
   )[0];
-  if (!best) {
-    toast.error("Couldn't find that file");
+  if (best) {
+    openPaneFile(best, best.match.line, best.match.column);
     return;
   }
-  openPaneFile(best, best.match.line, best.match.column);
+  const there = located.find((item) => item.found)?.found;
+  toast.error(there ? outOfReach(there.file.path) : "Couldn't find that file");
 }
 
 export function openWebLink(url: string) {

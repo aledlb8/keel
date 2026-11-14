@@ -461,9 +461,17 @@ describe("opensWithSystem", () => {
   });
 
   it("opens project files in the editor, and the rest by kind", () => {
-    assert.equal(fileOpening("C:\\code\\keel\\setup.exe", true), "editor");
-    assert.equal(fileOpening("C:\\Users\\dev\\notes.md", false), "open");
-    assert.equal(fileOpening("C:\\Users\\dev\\Downloads\\help.chm", false), "reveal");
+    const outside = { inProject: false, openable: true };
+    assert.equal(fileOpening("C:\\code\\keel\\setup.exe", { inProject: true, openable: false }), "editor");
+    assert.equal(fileOpening("C:\\Users\\dev\\notes.md", outside), "open");
+    assert.equal(fileOpening("C:\\Users\\dev\\Downloads\\help.chm", outside), "reveal");
+  });
+
+  it("offers nothing the opener may not touch", () => {
+    // Another drive, Program Files: underlined, then only "not allowed".
+    const unreachable = { inProject: false, openable: false };
+    assert.equal(fileOpening("D:\\data\\notes.md", unreachable), null);
+    assert.equal(fileOpening("C:\\Program Files\\Tool\\README.txt", unreachable), null);
   });
 });
 

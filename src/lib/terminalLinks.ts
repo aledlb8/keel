@@ -492,10 +492,17 @@ export type FileOpening = "editor" | "open" | "reveal";
 /**
  * Keel's editor for a file in an open project. Anywhere else, the system's
  * default program for a document or a picture (`opensWithSystem`), and its
- * folder for everything else.
+ * folder for everything else — but only inside the folders the system opener
+ * may touch (`openable`, from Rust). Outside them, on another drive or under
+ * Program Files, there is nothing to do: null, and no link is drawn, rather
+ * than one that underlines and then only says "not allowed".
  */
-export function fileOpening(path: string, inProject: boolean): FileOpening {
-  if (inProject) return "editor";
+export function fileOpening(
+  path: string,
+  where: { inProject: boolean; openable: boolean },
+): FileOpening | null {
+  if (where.inProject) return "editor";
+  if (!where.openable) return null;
   return opensWithSystem(path) ? "open" : "reveal";
 }
 

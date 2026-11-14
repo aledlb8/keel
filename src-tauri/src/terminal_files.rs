@@ -2,10 +2,10 @@
 //!
 //! Agents print paths all day, and a pane turns the ones that exist into links.
 //! `terminal_path_probe` is how the webview finds out which do. It answers
-//! "is there a file here, and what is it really called" and nothing more — no
-//! contents — and it refuses to look anywhere that looking would leak
-//! something: a network share (asking Windows about `\\host\share` sends your
-//! credentials to `host`), a device name, a stream.
+//! "is there a file here, what is it really called, and may the system opener
+//! touch it" and nothing more — no contents — and it refuses to look anywhere
+//! that looking would leak something: a network share (asking Windows about
+//! `\\host\share` sends your credentials to `host`), a device name, a stream.
 //!
 //! People hand agents screenshots, and every agent CLI can read an image from a
 //! path. The webview can give Rust a pasted or dropped image's bytes but never a
@@ -17,6 +17,7 @@ use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -24,6 +25,8 @@ use tauri::{AppHandle, Manager};
 
 use crate::paths::strip_verbatim;
 
+/// Where the folders the system opener may touch are written down.
+const CAPABILITY: &str = include_str!("../capabilities/default.json");
 /// Paths per question. A row of output never needs more.
 const MAX_PROBE: usize = 64;
 const MAX_PATH_CHARS: usize = 1024;
@@ -41,25 +44,43 @@ pub struct ProbedPath {
     /// Absolute and canonical: the name the file really has.
     pub path: String,
     pub dir: bool,
+    /// Inside the folders the system opener may open and reveal. Outside them
+    /// and outside every project Keel can do nothing with the file, so the
+    /// pane does not offer it as a link.
+    pub openable: bool,
 }
 
 /// Which of `paths` exist. Each is absolute, or starts with `~`.
 #[tauri::command]
-pub async fn terminal_path_probe(paths: Vec<String>) -> Result<Vec<Option<ProbedPath>>, String> {
-    if paths.len() > MAX_PROBE {
-        return Err("Too many paths at once.".into());
-    }
+pub async fn terminal_path_probe(
+    app: AppHandle,
+    paths: Vec<String>,
+) -> Result<Vec<Option<ProbedPath>>, String> {
+    check_count(&paths)?;
     let home = crate::pty::home_dir();
+    // The folders do not move while Keel runs: built once.
+    static SCOPE: OnceLock<Option<tauri::fs::Scope>> = OnceLock::new();
+    let scope = SCOPE.get_or_init(|| opener_scope(&app));
     crate::blocking::run(move || {
+        let openable = |path: &Path| scope.as_ref().is_some_and(|scope| scope.is_allowed(path));
         Ok(paths
             .iter()
-            .map(|raw| probe(raw, home.as_deref()))
+            .map(|raw| probe(raw, home.as_deref(), &openable))
             .collect())
     })
     .await
 }
 
-fn probe(raw: &str, home: Option<&Path>) -> Option<ProbedPath> {
+fn check_count(paths: &[String]) -> Result<(), String> {
+    if paths.len() > MAX_PROBE {
+        return Err("Too many paths at once.".into());
+    }
+    Ok(())
+}
+
+/// `openable` is asked about the canonical name, the one the webview would
+/// hand the opener.
+fn probe(raw: &str, home: Option<&Path>, openable: &dyn Fn(&Path) -> bool) -> Option<ProbedPath> {
     let path = probe_target(raw, home)?;
     let meta = fs::metadata(&path).ok()?;
     let canon = strip_verbatim(fs::canonicalize(&path).ok()?);
@@ -67,9 +88,41 @@ fn probe(raw: &str, home: Option<&Path>) -> Option<ProbedPath> {
         return None;
     }
     Some(ProbedPath {
+        openable: openable(&canon),
         path: canon.to_string_lossy().into_owned(),
         dir: meta.is_dir(),
     })
+}
+
+/// The scope the opener checks `open_path` against, built the way it builds
+/// it: from the same capability entries, by Tauri's own matcher. Reading the
+/// capability rather than copying it means the two cannot drift apart.
+fn opener_scope(app: &AppHandle) -> Option<tauri::fs::Scope> {
+    let allow = opener_paths().iter().map(PathBuf::from).collect();
+    tauri::fs::Scope::new(app, &tauri::utils::config::FsScope::AllowedPaths(allow)).ok()
+}
+
+/// The folders `opener:allow-open-path` allows, as written ("$HOME/**").
+fn opener_paths() -> &'static [String] {
+    static PATHS: OnceLock<Vec<String>> = OnceLock::new();
+    PATHS.get_or_init(|| scope_paths(CAPABILITY, "opener:allow-open-path"))
+}
+
+/// The `allow` paths of one scoped permission in a capability file. Nothing
+/// when it cannot be read, so nothing outside the projects is offered.
+fn scope_paths(capability: &str, identifier: &str) -> Vec<String> {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(capability) else {
+        return Vec::new();
+    };
+    json["permissions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|permission| permission["identifier"] == identifier)
+        .filter_map(|permission| permission["allow"].as_array())
+        .flatten()
+        .filter_map(|entry| entry["path"].as_str().map(str::to_owned))
+        .collect()
 }
 
 /// `\\host\share`, `//host/share`, and the `\\?\` / `\\.\` device spellings.
@@ -313,6 +366,10 @@ mod tests {
         }
     }
 
+    fn anywhere(_: &Path) -> bool {
+        true
+    }
+
     #[test]
     fn probe_finds_files_and_folders_by_their_real_names() {
         let dir = Scratch::new("probe");
@@ -320,29 +377,62 @@ mod tests {
         fs::write(dir.0.join("src").join("a.ts"), "x").unwrap();
 
         let spelled = dir.0.join("src").join(".").join("a.ts");
-        let file = probe(&spelled.to_string_lossy(), None).expect("file");
+        let file = probe(&spelled.to_string_lossy(), None, &anywhere).expect("file");
         assert!(!file.dir);
         assert_eq!(
             PathBuf::from(&file.path),
             strip_verbatim(fs::canonicalize(dir.0.join("src").join("a.ts")).unwrap())
         );
-        let folder = probe(&dir.0.join("src").to_string_lossy(), None).expect("folder");
+        let folder = probe(&dir.0.join("src").to_string_lossy(), None, &anywhere).expect("folder");
         assert!(folder.dir);
         assert_eq!(
-            probe(&dir.0.join("missing.ts").to_string_lossy(), None),
+            probe(&dir.0.join("missing.ts").to_string_lossy(), None, &anywhere),
             None
         );
+    }
+
+    #[test]
+    fn probe_says_whether_the_opener_may_touch_the_real_name() {
+        let dir = Scratch::new("openable");
+        fs::write(dir.0.join("notes.md"), "x").unwrap();
+        let real = strip_verbatim(fs::canonicalize(dir.0.join("notes.md")).unwrap());
+        let spelled = dir.0.join(".").join("notes.md");
+        let only_real = |path: &Path| path == real;
+        let file = probe(&spelled.to_string_lossy(), None, &only_real).expect("file");
+        assert!(file.openable);
+        let nowhere = |_: &Path| false;
+        let file = probe(&spelled.to_string_lossy(), None, &nowhere).expect("file");
+        assert!(!file.openable);
+    }
+
+    #[test]
+    fn the_opener_scope_is_read_from_the_capability() {
+        let open = scope_paths(CAPABILITY, "opener:allow-open-path");
+        assert!(!open.is_empty());
+        // Base folders and everything under them, in the form the opener parses.
+        for path in &open {
+            assert!(path.starts_with('$') && path.ends_with("/**"), "{path}");
+        }
+        // A link that cannot be opened is revealed instead, so both must
+        // allow the same folders for "openable" to hold for either.
+        assert_eq!(
+            scope_paths(CAPABILITY, "opener:allow-reveal-item-in-dir"),
+            open
+        );
+        assert_eq!(opener_paths(), open.as_slice());
+        assert!(scope_paths("not json", "opener:allow-open-path").is_empty());
+        assert!(scope_paths(CAPABILITY, "opener:missing").is_empty());
     }
 
     #[test]
     fn probe_expands_home() {
         let dir = Scratch::new("home");
         fs::write(dir.0.join("notes.md"), "x").unwrap();
-        assert!(probe("~/notes.md", Some(&dir.0)).is_some());
-        assert!(probe("~\\notes.md", Some(&dir.0)).is_some());
-        assert_eq!(probe("~/notes.md", None), None);
-        assert_eq!(probe("~notes.md", Some(&dir.0)), None);
-        assert_eq!(probe("~", Some(&dir.0)), None);
+        assert!(probe("~/notes.md", Some(&dir.0), &anywhere).is_some());
+        assert!(probe("~\\notes.md", Some(&dir.0), &anywhere).is_some());
+        assert_eq!(probe("~/notes.md", None, &anywhere), None);
+        assert_eq!(probe("~notes.md", Some(&dir.0), &anywhere), None);
+        assert_eq!(probe("~", Some(&dir.0), &anywhere), None);
     }
 
     #[test]
@@ -379,8 +469,8 @@ mod tests {
 
     #[test]
     fn too_many_paths_is_an_error() {
-        let paths = vec!["/a".to_string(); MAX_PROBE + 1];
-        assert!(tauri::async_runtime::block_on(terminal_path_probe(paths)).is_err());
+        assert!(check_count(&vec!["/a".to_string(); MAX_PROBE + 1]).is_err());
+        assert!(check_count(&vec!["/a".to_string(); MAX_PROBE]).is_ok());
     }
 
     #[test]
