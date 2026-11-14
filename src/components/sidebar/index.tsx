@@ -25,6 +25,7 @@ import { useEffect, useRef, useState } from "react";
 import { SearchX } from "lucide-react";
 
 import { DockNotice, DockToggle } from "@/components/Dock";
+import { focusTerminal } from "@/components/Island";
 import { sidebarMenu } from "@/components/menu/actions";
 import {
   ContextMenuEntries,
@@ -47,6 +48,8 @@ import {
   scopeOptions,
   type Scope,
 } from "@/lib/sidebarScope";
+import { lookingAt } from "@/lib/island";
+import { goToPane, goToProject } from "@/state/navigation";
 import { useKeel } from "@/state/store";
 import { EmptyScope, ProjectList } from "./ProjectList";
 import { Rail } from "./Rail";
@@ -170,6 +173,20 @@ export function Sidebar({
   const filtering = query.trim().length > 0;
   const entries = filterProjects(scoped, query);
   const elsewhere = matchesOutsideScope(projects, workspaces, scope, query);
+
+  /** Enter in the filter: the first terminal it found, or the first project. */
+  const goToFirstMatch = () => {
+    const first = entries[0];
+    if (!filtering || !first) return;
+    const paneId = first.panes?.[0] ?? null;
+    if (paneId) goToPane(first.project.id, paneId);
+    else goToProject(first.project.id);
+    setQuery("");
+    onNavigate();
+    const state = useKeel.getState();
+    focusTerminal(paneId ?? lookingAt(state.projects, state.activeProjectId));
+  };
+
   const list = {
     agents,
     accounts,
@@ -203,6 +220,7 @@ export function Sidebar({
           query={query}
           onScope={setScope}
           onQuery={setQuery}
+          onSubmit={goToFirstMatch}
         />
 
         <SortProvider>

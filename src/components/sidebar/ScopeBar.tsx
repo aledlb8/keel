@@ -47,7 +47,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { Workspace } from "@/lib/types";
 import { useKeel } from "@/state/store";
-import { stopRename, useRenaming } from "./rows";
+import { focusFirstRow, stopRename, useRenaming } from "./rows";
 
 /** The mark for a scope: a group's initials, or the generic grouped glyph. */
 function ScopeMark({
@@ -199,9 +199,12 @@ export function ScopeBar({
   query,
   onScope,
   onQuery,
+  onSubmit,
 }: SwitcherProps & {
   query: string;
   onQuery: (next: string) => void;
+  /** Enter in the filter: go to the first match. */
+  onSubmit: () => void;
 }) {
   const field = useRef<HTMLInputElement | null>(null);
   // Renaming the group you are inside happens here, because here is the only
@@ -255,6 +258,12 @@ export function ScopeBar({
             if (event.key === "Escape") {
               if (query) onQuery("");
               else event.currentTarget.blur();
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              onSubmit();
+            } else if (event.key === "ArrowDown") {
+              event.preventDefault();
+              focusFirstRow(event.currentTarget);
             }
           }}
           className="min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-faint"

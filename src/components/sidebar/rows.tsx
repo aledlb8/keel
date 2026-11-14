@@ -3,7 +3,9 @@
  *
  * One kind of row, used at three depths, so there is nothing to learn twice:
  *
- *  - **Click** goes there.
+ *  - **Click** goes there, as do Enter and Space.
+ *  - **Up and down**, Home and End move between rows; up from the top goes
+ *    back to the filter.
  *  - **Double-click** or **F2** renames it in place.
  *  - **Right-click**, the context-menu key, or the ⋯ that appears on hover opens
  *    everything else. The menus are shared with the panes, so a terminal offers
@@ -24,6 +26,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { bindingFor, matchesBinding } from "@/lib/keymap";
+import { moveInList } from "@/lib/listKeys";
 import { cn } from "@/lib/utils";
 import { useKeel, type RenameTarget } from "@/state/store";
 import type { SortableProps } from "./dnd";
@@ -86,6 +89,36 @@ function isControl(target: EventTarget): boolean {
   return target instanceof Element && target.closest("button, input") !== null;
 }
 
+/** Every row the dock is showing, top to bottom. Folded rows are not in the page. */
+function rowsAround(row: HTMLElement): HTMLElement[] {
+  const panel = row.closest(".k-dock-panel");
+  return panel ? [...panel.querySelectorAll<HTMLElement>(".k-row[role='button']")] : [];
+}
+
+/** Put the keyboard on the first row of the dock, from the filter above it. */
+export function focusFirstRow(from: HTMLElement): void {
+  from
+    .closest(".k-dock-panel")
+    ?.querySelector<HTMLElement>(".k-row[role='button']")
+    ?.focus();
+}
+
+/**
+ * Arrows, Home and End move between rows; up from the first goes back to the
+ * filter. True when the key was one of those.
+ */
+function moveFocus(row: HTMLElement, key: string): boolean {
+  const rows = rowsAround(row);
+  const next = moveInList(rows.indexOf(row), rows.length, key);
+  if (next === null) return false;
+  if (next === -1) {
+    row.closest(".k-dock-panel")?.querySelector<HTMLElement>("[data-sidebar-filter]")?.focus();
+  } else {
+    rows[next]?.focus();
+  }
+  return true;
+}
+
 /**
  * A row that behaves like one: focusable, activated by Enter or Space, renamed
  * by F2 or a double-click, draggable, and carrying its own context menu.
@@ -146,9 +179,12 @@ export function Row({
           }}
           onKeyDown={(event) => {
             if (event.target !== event.currentTarget) return;
+            const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
               onActivate();
+            } else if (plain && moveFocus(event.currentTarget, event.key)) {
+              event.preventDefault();
             } else if (matchesBinding(event, bindingFor("rename"))) {
               event.preventDefault();
               onRename();
