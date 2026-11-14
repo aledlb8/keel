@@ -368,6 +368,35 @@ impl Vt {
         out.into_iter().skip(skip).collect::<Vec<_>>().join("\n")
     }
 
+    /// What xterm's `clear()` does to a view, done to this copy too: the history
+    /// is gone and the cursor's row becomes the top of an otherwise blank
+    /// screen. Without it a cleared pane got its scrollback back the next time
+    /// it was drawn (a deck coming back, another window), and the main agent
+    /// still read it. On the alternate screen xterm leaves the main screen's
+    /// history alone, and so does this.
+    pub fn clear(&mut self) {
+        let alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        let archived = if alt { 0 } else { self.archive.len() };
+        let grid = self.term.grid_mut();
+        let line = usize::try_from(grid.cursor.point.line.0).unwrap_or(0);
+        // xterm's own early out: no history and the cursor already on top.
+        if line == 0 && archived + grid.history_size() == 0 {
+            return;
+        }
+        if line > 0 {
+            let rows = grid.screen_lines() as i32;
+            grid.scroll_up(&(Line(0)..Line(rows)), line);
+            grid.cursor.point.line = Line(0);
+        }
+        if grid.screen_lines() > 1 {
+            grid.reset_region(Line(1)..);
+        }
+        grid.clear_history();
+        if !alt {
+            self.archive.clear();
+        }
+    }
+
     /// Bracketed when the program asked for it, with newlines as Enter — what
     /// xterm's `paste` sends, for panes no window is showing.
     pub fn paste_bytes(&self, text: &str) -> String {
@@ -885,6 +914,59 @@ mod tests {
         assert_eq!(vt.paste_bytes("a\nb"), "a\rb");
         feed(&mut vt, "\x1b[?2004h");
         assert_eq!(vt.paste_bytes("a"), "\x1b[200~a\x1b[201~");
+    }
+
+    #[test]
+    fn clearing_drops_the_history_and_keeps_the_cursor_row_on_top() {
+        let mut vt = Vt::new(20, 4);
+        for n in 0..3_000 {
+            feed(&mut vt, &format!("line {n}\r\n"));
+        }
+        feed(&mut vt, "older\r\nprompt> ab");
+        assert!(!vt.archive.is_empty());
+        vt.clear();
+        assert!(vt.archive.is_empty());
+        assert_eq!(vt.term.grid().history_size(), 0);
+        assert_eq!(vt.text(5_000), "prompt> ab");
+        let cursor = vt.term.grid().cursor.point;
+        assert_eq!((cursor.line, cursor.column), (Line(0), Column(10)));
+        // A redraw shows what was cleared, not what was there before.
+        let copy = round_trip(&vt);
+        assert_eq!(copy.text(5_000), "prompt> ab");
+        // Output carries on from the row the cursor is on.
+        feed(&mut vt, "c\r\nnext");
+        assert_eq!(vt.text(10), "prompt> abc\nnext");
+    }
+
+    #[test]
+    fn clearing_with_the_cursor_on_top_still_blanks_the_rest() {
+        let mut vt = Vt::new(10, 3);
+        feed(&mut vt, "a\r\nb\r\nc\r\nd\x1b[H");
+        vt.clear();
+        assert_eq!(vt.term.grid().history_size(), 0);
+        assert_eq!(vt.text(10), "b");
+    }
+
+    #[test]
+    fn clearing_a_screen_with_nothing_above_it_changes_nothing() {
+        let mut vt = Vt::new(10, 3);
+        feed(&mut vt, "a\r\nb\x1b[H");
+        vt.clear();
+        assert_eq!(vt.text(10), "a\nb");
+    }
+
+    #[test]
+    fn clearing_the_alternate_screen_keeps_the_main_history() {
+        let mut vt = Vt::new(10, 3);
+        for n in 0..2_000 {
+            feed(&mut vt, &format!("{n}\r\n"));
+        }
+        feed(&mut vt, "\x1b[?1049h\x1b[Htop\r\nframe");
+        vt.clear();
+        assert!(!vt.archive.is_empty());
+        assert_eq!(vt.text(10), "frame");
+        feed(&mut vt, "\x1b[?1049l");
+        assert!(vt.text(5_000).starts_with("0\n"));
     }
 
     #[test]

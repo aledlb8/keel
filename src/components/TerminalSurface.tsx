@@ -31,6 +31,7 @@ import { onReducedMotionChange, prefersReducedMotion } from "@/lib/motion";
 import { createPromptDraft, type TitleSource } from "@/lib/paneTitle";
 import {
   attachPty,
+  clearPty,
   detachPty,
   onPtySpawned,
   ptyPaste,
@@ -354,6 +355,9 @@ export function terminalCommands(paneId: string) {
     },
     clear: () => {
       term()?.clear();
+      // Rust's copy as well, or the history comes back the next time the
+      // pane is drawn, and the main agent goes on reading it.
+      void clearPty(paneId).catch(() => {});
       term()?.focus();
     },
     find: () => {

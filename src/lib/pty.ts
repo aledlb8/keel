@@ -167,6 +167,11 @@ export function ptyScreenWanted(
   return invoke("pty_screen_wanted", { id, generation, wanted });
 }
 
+/** Clear Rust's copy of a pane the way xterm's `clear()` just cleared the view. */
+export function clearPty(id: string): Promise<void> {
+  return invoke("pty_clear", { id });
+}
+
 /** Milliseconds since the pane last printed; `null` with no terminal. */
 export function ptyQuiet(id: string): Promise<number | null> {
   return invoke("pty_quiet", { id });

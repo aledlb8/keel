@@ -1410,6 +1410,20 @@ pub async fn pty_quiet(app: AppHandle, id: String) -> Result<Option<u64>, String
     .await
 }
 
+/// Clear a pane's history the way its view just cleared its own (xterm's
+/// `clear`), so it stays gone the next time the pane is drawn and the main
+/// agent no longer reads it.
+#[tauri::command(async)]
+pub async fn pty_clear(app: AppHandle, id: String) -> Result<(), String> {
+    crate::blocking::run(move || {
+        if let Some((output, _, _)) = session_output(&app, &id)? {
+            lock_output(&output).vt.clear();
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command(async)]
 pub async fn pty_kill(app: AppHandle, id: String) -> Result<(), String> {
     crate::blocking::run(move || {

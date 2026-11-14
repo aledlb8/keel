@@ -71,6 +71,7 @@ pub fn run() {
             pty::pty_sample,
             pty::pty_screen_wanted,
             pty::pty_quiet,
+            pty::pty_clear,
             screens::displays,
             screens::screen_open,
             screens::screen_close,
