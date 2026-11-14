@@ -410,15 +410,25 @@ it("does not take your own save for a change on disk, even while typing on", asy
 });
 
 it("keeps unsaved edits on screen when their file is deleted", async () => {
-  let gone = false;
-  ipc({ workspace_read: () => (gone ? Promise.reject("not found") : contents) });
+  let unreadable = false;
+  let exists = true;
+  ipc({
+    workspace_read: () => (unreadable ? Promise.reject("cannot read") : contents),
+    workspace_mtimes: () => [exists ? 7 : null],
+  });
   await state().openFile("a.ts");
   const id = fileTabId("a.ts");
   state().setBuffer(id, "mine");
-  gone = true;
+
+  // Held by a writer for a moment: not news.
+  unreadable = true;
   state().applyFsChange("project-a", ["a.ts"], false);
-  await tick();
-  await tick();
+  for (let i = 0; i < 4; i++) await tick();
+  assert.equal(state().externalChange[id], undefined);
+
+  exists = false;
+  state().applyFsChange("project-a", ["a.ts"], false);
+  for (let i = 0; i < 4; i++) await tick();
   assert.equal(state().externalChange[id], "deleted");
   assert.equal(state().editorErrors[id], null);
   assert.equal(state().buffers[id], "mine");

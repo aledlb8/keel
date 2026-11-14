@@ -775,7 +775,14 @@ function reloadTab(
     } catch (error) {
       if (!open()) return;
       if (!force && isDirty(get(), id)) {
-        // Gone, or unreadable, under unsaved edits: they stay on screen.
+        // Under unsaved edits, which stay on screen either way. Only a file
+        // that is gone is news: one a writer holds for a moment (Windows
+        // refuses reads then) is read again on its next change.
+        const gone = await api.workspaceMtimes(root, [tab.rel]).then(
+          ([mtime]) => mtime === null || mtime === undefined,
+          () => false,
+        );
+        if (!gone || !open() || !isDirty(get(), id)) return;
         if (!get().externalChange[id]) toast.error(`${tab.name} was deleted on disk.`);
         flagExternal(id, "deleted", set, get);
         return;
