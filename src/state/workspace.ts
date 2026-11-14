@@ -367,7 +367,12 @@ interface WorkspaceState {
   /** `all` covers every change, including any the status list left out. */
   stage: (paths: string[], all?: boolean) => Promise<void>;
   unstage: (paths: string[], all?: boolean) => Promise<void>;
-  discard: (paths: string[]) => Promise<void>;
+  /**
+   * Throw away changes. `paths` lose only what isn't staged; staged work
+   * stays. `everything` go back to their last commit, staged changes too.
+   * Untracked files go to the Recycle Bin either way.
+   */
+  discard: (paths: string[], everything?: string[]) => Promise<void>;
   commit: (andPush?: boolean) => Promise<void>;
   /** Take the last commit back; its message returns to the box. */
   undoCommit: () => Promise<void>;
@@ -2076,8 +2081,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     runGit(set, get, (root) => api.gitStage(root, paths, all)),
   unstage: (paths, all = false) =>
     runGit(set, get, (root) => api.gitUnstage(root, paths, all)),
-  discard: (paths) =>
-    runGit(set, get, (root) => api.gitDiscard(root, paths)),
+  discard: (paths, everything = []) =>
+    runGit(set, get, async (root) => {
+      const whole = new Set(everything);
+      const unstaged = paths.filter((path) => !whole.has(path));
+      if (unstaged.length) await api.gitDiscard(root, unstaged);
+      if (whole.size) await api.gitDiscard(root, [...whole], true);
+    }),
 
   commit: async (andPush = false) => {
     const root = get().root;

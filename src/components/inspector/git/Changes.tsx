@@ -70,6 +70,7 @@ import {
   buildChangeTree,
   changeCount,
   changesTruncated,
+  discardPlan,
   fileName,
   groupGitFiles,
   parentRel,
@@ -118,29 +119,55 @@ function pathsOf(files: GitFile[]): string[] {
   return files.map((file) => file.path);
 }
 
-function discardWarning(files: GitFile[]): string {
-  if (files.length === 1 && files[0]) {
-    const file = files[0];
-    if (file.untracked && IS_WINDOWS) {
-      return `Discard ${fileName(file.path)}? It will be moved to the Recycle Bin.`;
-    }
-    return `Discard changes to ${fileName(file.path)}? This can't be undone.`;
-  }
+/** A row picked to act on: which group it sits in decides what discarding it means. */
+interface Picked {
+  group: GroupId;
+  file: GitFile;
+}
+
+/** What discarding these rows does (see `discardPlan` in lib/git). */
+function planDiscard(items: Picked[]): { paths: string[]; everything: string[] } {
+  return discardPlan(items.map(({ group, file }) => ({ staged: group === "staged", file })));
+}
+
+function discardWarning(items: Picked[]): string {
+  const files = [...new Map(items.map((item) => [item.file.path, item.file])).values()];
+  const staged = items.some((item) => item.group === "staged");
   const untracked = files.some((file) => file.untracked);
-  return `Discard changes to ${plural(files.length, "file")}? ${
+  const only = items.length === 1 ? items[0] : undefined;
+  if (only) {
+    const { group, file } = only;
+    const name = fileName(file.path);
+    if (file.untracked || (group === "staged" && file.status === "added")) {
+      return IS_WINDOWS
+        ? `Discard ${name}? It will be moved to the Recycle Bin.`
+        : `Discard ${name}? This can't be undone.`;
+    }
+    if (group === "staged") {
+      return `Discard all changes to ${name}, staged and unstaged? It goes back to its last commit. This can't be undone.`;
+    }
+    return `Discard the unstaged changes to ${name}?${file.staged ? " What you staged stays." : ""} This can't be undone.`;
+  }
+  const scope = staged
+    ? " Files picked under Staged go back to their last commit."
+    : files.some((file) => file.staged)
+      ? " What you staged stays."
+      : "";
+  return `Discard changes to ${plural(files.length, "file")}?${scope} ${
     untracked && IS_WINDOWS ? "New files go to the Recycle Bin; the rest can't be undone." : "This can't be undone."
   }`;
 }
 
-async function confirmDiscard(files: GitFile[]) {
-  const safe = files.filter((file) => !file.conflict);
-  if (safe.length === 0) return;
+async function confirmDiscard(items: Picked[]) {
+  const safe = items.filter((item) => !item.file.conflict);
+  const { paths, everything } = planDiscard(safe);
+  if (paths.length + everything.length === 0) return;
   const ok = await ask(discardWarning(safe), {
     title: "Discard changes?",
     confirm: "Discard",
     destructive: true,
   });
-  if (ok) void workspace().discard(pathsOf(safe));
+  if (ok) void workspace().discard(paths, everything);
 }
 
 /** Rows in the order they are on screen, so shift-click selects what you see. */
@@ -317,7 +344,11 @@ export function ChangesView({ git, busy }: { git: GitStatus; busy: boolean }) {
       case "untracked":
         return (
           <>
-            <RowIcon label="Discard all" danger onClick={() => confirmDiscard(files)}>
+            <RowIcon
+              label="Discard all"
+              danger
+              onClick={() => confirmDiscard(files.map((file) => ({ group: id, file })))}
+            >
               <Undo2 className="size-3" />
             </RowIcon>
             <RowIcon label="Stage all" onClick={() => void workspace().stage(pathsOf(files))}>
@@ -449,9 +480,11 @@ export function ChangesView({ git, busy }: { git: GitStatus; busy: boolean }) {
                       destructive: true,
                       // Too destructive to run on a list that isn't all there.
                       disabled: busy || truncated,
-                      confirm: "Discard every change? This can't be undone",
+                      confirm: "Discard every change, staged too? This can't be undone",
+                      // Back to the last commit, index and all.
                       onSelect: () =>
                         void workspace().discard(
+                          [],
                           pathsOf(git.files.filter((file) => !file.conflict)),
                         ),
                     },
@@ -1007,7 +1040,17 @@ function FileActions({ group, files }: { group: GroupId; files: GitFile[] }) {
         </RowIcon>
       ) : (
         <>
-          <RowIcon label={label("Discard")} danger onClick={() => confirmDiscard(files)}>
+          <RowIcon
+            label={
+              group === "staged"
+                ? one
+                  ? "Discard all changes"
+                  : "Discard all changes in folder"
+                : label("Discard")
+            }
+            danger
+            onClick={() => confirmDiscard(files.map((file) => ({ group, file })))}
+          >
             <Undo2 className="size-3" />
           </RowIcon>
           {group === "staged" ? (
@@ -1228,17 +1271,31 @@ function fileMenu(group: GroupId, file: GitFile): MenuEntry[] {
   if (!file.conflict) {
     entries.push(
       { kind: "separator" },
-      {
-        kind: "item",
-        label: "Discard changes",
-        icon: Undo2,
-        destructive: true,
-        confirm:
-          file.untracked && IS_WINDOWS
-            ? "Discard? It will be moved to the Recycle Bin"
-            : "Discard? This can't be undone",
-        onSelect: () => void state.discard([file.path]),
-      },
+      staged
+        ? {
+            // Under Staged: the whole file, index and all.
+            kind: "item",
+            label: "Discard all changes",
+            icon: Undo2,
+            destructive: true,
+            confirm:
+              file.status === "added" && IS_WINDOWS
+                ? "Discard? It will be moved to the Recycle Bin"
+                : "Back to the last commit? This can't be undone",
+            onSelect: () => void state.discard([], [file.path]),
+          }
+        : {
+            // Under Changes: only what isn't staged.
+            kind: "item",
+            label: file.staged ? "Discard unstaged changes" : "Discard changes",
+            icon: Undo2,
+            destructive: true,
+            confirm:
+              file.untracked && IS_WINDOWS
+                ? "Discard? It will be moved to the Recycle Bin"
+                : "Discard? This can't be undone",
+            onSelect: () => void state.discard([file.path]),
+          },
     );
   }
   return entries;
@@ -1250,6 +1307,7 @@ function bulkMenu(items: { group: GroupId; file: GitFile }[]): MenuEntry[] {
   const toUnstage = items.filter((item) => item.group === "staged").map((item) => item.file.path);
   const conflicts = items.filter((item) => item.file.conflict).map((item) => item.file.path);
   const discardable = items.map((item) => item.file).filter((file) => !file.conflict);
+  const plan = planDiscard(items);
   const unique = [...new Set(items.map((item) => item.file.path))];
   return [
     { kind: "label", label: plural(unique.length, "file") },
@@ -1285,8 +1343,11 @@ function bulkMenu(items: { group: GroupId; file: GitFile }[]): MenuEntry[] {
       icon: Undo2,
       destructive: true,
       disabled: discardable.length === 0,
-      confirm: `Discard ${plural(discardable.length, "file")}? This can't be undone`,
-      onSelect: () => void state.discard([...new Set(pathsOf(discardable))]),
+      // Rows under Staged take their staged changes with them; the rest keep theirs.
+      confirm: plan.everything.length
+        ? "Discard, staged changes too? This can't be undone"
+        : `Discard ${plural(plan.paths.length, "file")}? This can't be undone`,
+      onSelect: () => void state.discard(plan.paths, plan.everything),
     },
   ];
 }
@@ -1301,6 +1362,7 @@ function SelectionBar({
   const toStage = items.filter((item) => item.group !== "staged").map((item) => item.file.path);
   const toUnstage = items.filter((item) => item.group === "staged").map((item) => item.file.path);
   const files = items.map((item) => item.file);
+  const stagedToo = toUnstage.length > 0;
   return (
     <div className="k-selbar" role="toolbar" aria-label="Selected changes">
       <span className="min-w-0 flex-1 truncate text-body font-medium text-dim">
@@ -1320,11 +1382,11 @@ function SelectionBar({
       ) : null}
       <button
         type="button"
-        title="Discard"
-        aria-label="Discard"
+        title={stagedToo ? "Discard, staged changes too" : "Discard"}
+        aria-label={stagedToo ? "Discard, staged changes too" : "Discard"}
         data-danger="true"
         className="k-selbar-btn px-1.5"
-        onClick={() => confirmDiscard(files)}
+        onClick={() => confirmDiscard(items)}
       >
         <Undo2 className="size-3.5" />
       </button>

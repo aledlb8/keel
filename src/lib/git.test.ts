@@ -8,6 +8,7 @@ import {
   changesTruncated,
   conventionalType,
   diffStats,
+  discardPlan,
   fileName,
   folderStatuses,
   gitBadgeMap,
@@ -252,5 +253,33 @@ describe("conventionalType", () => {
     assert.equal(conventionalType("feat(ui): draw logos"), "feat");
     assert.equal(conventionalType("fix!: breaking"), "fix");
     assert.equal(conventionalType("Update readme"), null);
+  });
+});
+
+describe("discardPlan", () => {
+  it("keeps what is staged unless the row was picked under Staged", () => {
+    const both = file({ path: "both.ts", staged: true, unstaged: true });
+    const plain = file({ path: "plain.ts", unstaged: true });
+    assert.deepEqual(discardPlan([{ staged: false, file: both }, { staged: false, file: plain }]), {
+      paths: ["both.ts", "plain.ts"],
+      everything: [],
+    });
+    assert.deepEqual(discardPlan([{ staged: true, file: both }, { staged: false, file: plain }]), {
+      paths: ["plain.ts"],
+      everything: ["both.ts"],
+    });
+  });
+
+  it("lets a file picked in both groups go back whole, once, and leaves conflicts alone", () => {
+    const both = file({ path: "both.ts", staged: true, unstaged: true });
+    const conflict = file({ path: "c.ts", status: "conflict", conflict: true });
+    assert.deepEqual(
+      discardPlan([
+        { staged: false, file: both },
+        { staged: true, file: both },
+        { staged: false, file: conflict },
+      ]),
+      { paths: [], everything: ["both.ts"] },
+    );
   });
 });

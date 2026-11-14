@@ -1305,47 +1305,106 @@ fn git_unstage_blocking(root: String, paths: Vec<String>, all: bool) -> Result<(
     git_ok_paths(&root, &["restore", "--staged"], &rels).map(|_| ())
 }
 
+/// Throw away changes to `paths`.
+///
+/// By default only what is not staged goes: the working tree is put back to
+/// the index, and anything you staged stays staged. This is what discarding a
+/// row under Changes means — it used to restore from HEAD, wiping the staged
+/// half of the file too. `include_staged` puts each file back to its last
+/// commit, index and all, for "discard everything" and rows under Staged.
+///
+/// Untracked files, and files new in the index that `include_staged` takes
+/// out of it, go to the Recycle Bin rather than vanishing.
 #[tauri::command]
-pub async fn git_discard(root: String, paths: Vec<String>) -> Result<(), String> {
-    crate::blocking::run(move || git_discard_blocking(root, paths)).await
+pub async fn git_discard(
+    root: String,
+    paths: Vec<String>,
+    include_staged: Option<bool>,
+) -> Result<(), String> {
+    crate::blocking::run(move || git_discard_blocking(root, paths, include_staged.unwrap_or(false)))
+        .await
 }
 
-/// Untracked paths as `--untracked-files=normal` lists them: files, and
-/// folders (with a trailing `/`) that hold nothing tracked.
-fn untracked_entries(root: &Path) -> Result<(HashSet<String>, Vec<String>), String> {
+/// What `git status --untracked-files=normal` says about the paths a discard
+/// may touch.
+struct DiscardFacts {
+    /// Untracked files and wholly untracked folders.
+    untracked: HashSet<String>,
+    /// Those folders again, as `dir/`, to match files inside them.
+    untracked_folders: Vec<String>,
+    /// Staged as new — added, or the new name of a rename or copy — so HEAD
+    /// has nothing to restore them to. Maps to the old name of a rename.
+    new_in_index: HashMap<String, Option<String>>,
+}
+
+fn discard_facts(root: &Path) -> Result<DiscardFacts, String> {
     let status = run_status(root, "normal")?;
-    let mut files = HashSet::new();
-    let mut folders = Vec::new();
-    for file in status.files.into_iter().filter(|file| file.untracked) {
-        if file.folder {
-            folders.push(format!("{}/", file.path));
+    let mut facts = DiscardFacts {
+        untracked: HashSet::new(),
+        untracked_folders: Vec::new(),
+        new_in_index: HashMap::new(),
+    };
+    for file in status.files {
+        if file.untracked {
+            if file.folder {
+                facts.untracked_folders.push(format!("{}/", file.path));
+            }
+            facts.untracked.insert(file.path);
+        } else if file.staged && matches!(file.status.as_str(), "added" | "renamed" | "copied") {
+            let orig = (file.status == "renamed")
+                .then_some(file.orig_path)
+                .flatten();
+            facts.new_in_index.insert(file.path, orig);
         }
-        files.insert(file.path);
     }
-    Ok((files, folders))
+    Ok(facts)
 }
 
-fn git_discard_blocking(root: String, paths: Vec<String>) -> Result<(), String> {
+fn git_discard_blocking(
+    root: String,
+    paths: Vec<String>,
+    include_staged: bool,
+) -> Result<(), String> {
     let root = crate::roots::require(&root)?;
-    let (untracked_files, untracked_folders) = untracked_entries(&root)?;
+    let facts = discard_facts(&root)?;
     let mut tracked = Vec::new();
+    let mut fresh = Vec::new();
     let mut untracked = Vec::new();
     for rel in rels(&root, &paths)? {
-        let inside_untracked = untracked_folders
+        let inside_untracked = facts
+            .untracked_folders
             .iter()
             .any(|folder| rel.starts_with(folder.as_str()));
-        if untracked_files.contains(&rel) || inside_untracked {
+        if facts.untracked.contains(&rel) || inside_untracked {
             untracked.push(rel);
+        } else if let Some(orig) = facts.new_in_index.get(&rel).filter(|_| include_staged) {
+            // Restoring it from HEAD would delete it outright; a rename's old
+            // name comes back from HEAD instead.
+            if let Some(orig) = orig {
+                tracked.push(orig.clone());
+            }
+            fresh.push(rel);
         } else {
             tracked.push(rel);
         }
     }
     if !tracked.is_empty() {
-        git_ok_paths(
-            &root,
-            &["restore", "--source=HEAD", "--staged", "--worktree"],
-            &tracked,
-        )?;
+        let restore: &[&str] = if include_staged {
+            &["restore", "--source=HEAD", "--staged", "--worktree"]
+        } else {
+            // The source defaults to the index: staged work is what it goes back to.
+            &["restore", "--worktree"]
+        };
+        git_ok_paths(&root, restore, &tracked)?;
+    }
+    if !fresh.is_empty() {
+        // Out of the index (HEAD never had them), then off the disk the safe way.
+        git_ok_paths(&root, &["restore", "--staged"], &fresh)?;
+        for rel in &fresh {
+            if std::fs::symlink_metadata(root.join(normalize_rel(rel)?)).is_ok() {
+                crate::trash::remove_rel(&root, rel)?;
+            }
+        }
     }
     // To the Recycle Bin; a link goes as itself, never followed out of the project.
     for rel in untracked {
@@ -2522,9 +2581,47 @@ mod tests {
         git_unstage_blocking(root.clone(), Vec::new(), true).expect("unstage all");
         assert_eq!(staged(&root), 0);
 
-        git_discard_blocking(root.clone(), paths.clone()).expect("discard");
+        git_discard_blocking(root.clone(), paths.clone(), false).expect("discard");
         assert!(git_status_blocking(root).unwrap().files.is_empty());
         let restored = std::fs::read_to_string(scratch.0.join(&paths[0])).unwrap();
         assert_eq!(restored.trim_end(), "one");
+    }
+
+    #[test]
+    fn discarding_unstaged_changes_leaves_staged_work_alone() {
+        let scratch = Scratch::new("discard-staged");
+        crate::roots::register(&scratch.0).expect("register");
+        let root = scratch.0.to_string_lossy().into_owned();
+        git(&scratch.0, &["init", "--quiet"]).expect("git init");
+        git(&scratch.0, &["config", "core.autocrlf", "false"]).expect("config");
+        std::fs::write(scratch.0.join("a.txt"), "one\n").unwrap();
+        commit_all(&scratch.0);
+        let read = |rel: &str| std::fs::read_to_string(scratch.0.join(rel)).unwrap();
+        let index = |rel: &str| git_ok(&scratch.0, &["show", &format!(":{rel}")]).unwrap();
+
+        // Staged "two", then an unstaged "three" on top.
+        std::fs::write(scratch.0.join("a.txt"), "two\n").unwrap();
+        git(&scratch.0, &["add", "a.txt"]).expect("stage");
+        std::fs::write(scratch.0.join("a.txt"), "three\n").unwrap();
+        // A new file, staged, with an unstaged edit too.
+        std::fs::write(scratch.0.join("new.txt"), "new\n").unwrap();
+        git(&scratch.0, &["add", "new.txt"]).expect("stage new");
+        std::fs::write(scratch.0.join("new.txt"), "new, edited\n").unwrap();
+
+        git_discard_blocking(root.clone(), vec!["a.txt".into(), "new.txt".into()], false)
+            .expect("discard unstaged");
+        assert_eq!(read("a.txt"), "two\n");
+        assert_eq!(index("a.txt"), "two\n");
+        assert_eq!(read("new.txt"), "new\n");
+        assert_eq!(index("new.txt"), "new\n");
+
+        // Everything: back to the last commit, and a staged new file is
+        // taken out of the index and off the disk, never just deleted by git.
+        git_discard_blocking(root.clone(), vec!["a.txt".into(), "new.txt".into()], true)
+            .expect("discard everything");
+        assert_eq!(read("a.txt"), "one\n");
+        assert_eq!(index("a.txt"), "one\n");
+        assert!(!scratch.0.join("new.txt").exists());
+        assert!(git_status_blocking(root).unwrap().files.is_empty());
     }
 }

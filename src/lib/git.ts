@@ -30,6 +30,23 @@ export function groupGitFiles(files: GitFile[]): GitGroups {
   return { conflict, staged, unstaged, untracked };
 }
 
+/**
+ * What discarding some rows of the Changes panel does. A row under Changes or
+ * Untracked loses only what isn't staged — anything staged in the same file
+ * stays. A row under Staged (`staged`) goes back to its last commit, staged
+ * and unstaged alike; a file picked in both counts as that. Conflicts are
+ * left alone: they are resolved, not discarded.
+ */
+export function discardPlan(
+  items: { staged: boolean; file: GitFile }[],
+): { paths: string[]; everything: string[] } {
+  const safe = items.filter((item) => !item.file.conflict);
+  const everything = [...new Set(safe.filter((item) => item.staged).map((item) => item.file.path))];
+  const whole = new Set(everything);
+  const paths = [...new Set(safe.map((item) => item.file.path).filter((path) => !whole.has(path)))];
+  return { paths, everything };
+}
+
 /** How many changes there are, counting any the status list left out. */
 export function changeCount(git: GitStatus): number {
   return git.fileCount ?? git.files.length;

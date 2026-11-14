@@ -389,8 +389,13 @@ export function gitUnstage(root: string, paths: string[], all = false): Promise<
   return invoke("git_unstage", { root, paths, all });
 }
 
-export function gitDiscard(root: string, paths: string[]): Promise<void> {
-  return invoke("git_discard", { root, paths });
+/**
+ * Throw away changes. Only what isn't staged goes, unless `includeStaged`,
+ * which puts each file back to its last commit. Untracked files go to the
+ * Recycle Bin.
+ */
+export function gitDiscard(root: string, paths: string[], includeStaged = false): Promise<void> {
+  return invoke("git_discard", { root, paths, includeStaged });
 }
 
 export interface CommitOptions {
