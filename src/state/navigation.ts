@@ -41,7 +41,7 @@ import { deckOfPane, useKeel, type KeelState } from "./store.ts";
 export const recency = new Recency();
 
 /** Where the keyboard is: a screen's focused pane when one has it, else the main window's. */
-function whereYouAre(state: KeelState): {
+export function whereYouAre(state: KeelState): {
   projectId: string | null;
   deckId: string | null;
   paneId: string | null;

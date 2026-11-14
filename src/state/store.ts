@@ -171,6 +171,7 @@ import {
   workspaceOf,
   type Layout,
 } from "../lib/workspaces.ts";
+import { agentLogSlice, type AgentLogSlice } from "./agentLogSlice.ts";
 
 /** UI-only reopen chrome. Never written to PersistedState. */
 export type RestoreStatus = "idle" | "restoring" | "partial" | "failed";
@@ -216,7 +217,7 @@ export interface PaneSpec {
   title?: string;
 }
 
-export interface KeelState {
+export interface KeelState extends AgentLogSlice {
   ready: boolean;
   /** A failed workspace write must be visible while conversations are live. */
   persistError: string | null;
@@ -1379,6 +1380,7 @@ export const useKeel = create<KeelState>((set, get) => {
     board: null,
     closed: [],
     launchParked: [],
+    ...agentLogSlice(set),
 
     async flushPersist() {
       await persist(true);

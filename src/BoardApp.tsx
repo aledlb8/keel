@@ -7,14 +7,16 @@
  * can read an agent's conversation, its row also says what it is doing, or
  * what it last said (`trailLine`). Clicking a row goes to that agent in
  * whichever window it is in; resting on one, or Ctrl+Space, peeks at its
- * screen and answers it there (`PeekItem`). Like a screen it holds no state of
- * its own; it mirrors the main window's.
+ * screen and answers it there (`PeekItem`). A second tab lists what agents
+ * did lately (`AgentHistory`). Like a screen it holds no state of its own; it
+ * mirrors the main window's.
  */
 
 import { useEffect, useMemo } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Minus, Pin, PinOff, X } from "lucide-react";
 
+import { AgentHistory, BoardTabs } from "@/components/AgentHistory";
 import { AgentMark } from "@/components/AgentMark";
 import { PeekHost, PeekItem } from "@/components/peek/PeekPopover";
 import { StatusDot } from "@/components/StatusDot";
@@ -47,6 +49,7 @@ export default function BoardApp() {
   const quietSince = useKeel((state) => state.quietSince);
   const trail = useKeel((state) => state.trail);
   const onTop = useKeel((state) => state.board?.onTop ?? false);
+  const view = useKeel((state) => state.boardView);
   // The board is read while other windows have the keyboard: it keeps time
   // whenever it can be seen, not only while focused.
   const now = useForegroundNow(true, true);
@@ -88,9 +91,7 @@ export default function BoardApp() {
           <span data-tauri-drag-region className="text-dim">
             <KeelMark />
           </span>
-          <span data-tauri-drag-region className="text-row font-medium text-dim">
-            Agents
-          </span>
+          <BoardTabs view={view} />
         </div>
         <WindowButton
           label={onTop ? "Stop keeping on top" : "Keep on top of other windows"}
@@ -107,7 +108,8 @@ export default function BoardApp() {
       </header>
 
       <PeekHost />
-      <main className="min-h-0 flex-1 overflow-y-auto p-2">
+      {view === "history" ? <AgentHistory now={now} /> : null}
+      <main hidden={view === "history"} className="min-h-0 flex-1 overflow-y-auto p-2">
         {groups.length === 0 ? (
           <p className="px-3 py-6 text-center text-body text-faint">
             No agents are open. Start one in any project and it shows up here.

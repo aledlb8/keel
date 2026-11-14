@@ -3,9 +3,9 @@
  *
  * At rest it says where you are. It grows to say the one thing that needs you —
  * an agent finished, terminals are coming back, the tunnel is coming up, the
- * host stopped answering — and it takes you there when you click it. Resting
- * on the waiting agents peeks at the next one's screen and answers it there
- * (`usePeekTrigger`). Click it
+ * host stopped answering, what agents did while you were away — and it takes
+ * you there when you click it. Resting on the waiting agents peeks at the
+ * next one's screen and answers it there (`usePeekTrigger`). Click it
  * at rest and a switcher drops out of it: every waiting and working agent, every
  * terminal, deck, project and workspace, and the app's actions, a few keystrokes
  * away.
@@ -49,6 +49,7 @@ import {
 } from "lucide-react";
 
 import { AgentMark } from "@/components/AgentMark";
+import { AwayNote, useAwayDismiss } from "@/components/AwayNote";
 import { PeekHost, PeekPopover, usePeekTrigger } from "@/components/peek/PeekPopover";
 import { STATUS_COLOR, StatusDot } from "@/components/StatusDot";
 import { FileIcon } from "@/components/inspector/FileIcon";
@@ -62,6 +63,7 @@ import { useFileMatches } from "@/components/switcher/useFileMatches";
 import type { TitlebarActions } from "@/components/Titlebar";
 import { StatusLight } from "@/components/VpnDialog";
 import { WorkspaceMark } from "@/components/WorkspaceMark";
+import { summaryText } from "@/lib/agentLog";
 import * as backend from "@/lib/backend";
 import { freshAgents, paneCount } from "@/lib/closedPanes";
 import { recentPanes } from "@/lib/recency";
@@ -87,6 +89,7 @@ import { useForegroundNow } from "@/lib/useForegroundNow";
 import { cn } from "@/lib/utils";
 import type { Agent } from "@/lib/types";
 import { orderedProjects, workspaceOf } from "@/lib/workspaces";
+import { useAwayNote } from "@/state/agentLog";
 import {
   goToDeck,
   goToProject,
@@ -159,6 +162,8 @@ export function Island({ actions, view, onNavigate }: IslandProps) {
   const switcher = useKeel((state) => state.switcher);
   const setSwitcher = useKeel((state) => state.setSwitcher);
   const nudge = useKeel((state) => state.islandNudge);
+  const away = useAwayNote((state) => state.summary);
+  const island = useRef<HTMLDivElement | null>(null);
 
   const project = projects.find((item) => item.id === activeProjectId) ?? null;
   const group = project ? workspaceOf(workspaces, project.id) : null;
@@ -260,11 +265,16 @@ export function Island({ actions, view, onNavigate }: IslandProps) {
 
   // ---- What the island says ------------------------------------------------
 
+  // Coming back to things that happened outranks any one agent's news, and
+  // gives way only to the window itself being in trouble.
   const moment = system
     ? system.kind
     : switcher
       ? "rest"
-      : (news?.kind ?? "rest");
+      : away
+        ? "away"
+        : (news?.kind ?? "rest");
+  useAwayDismiss(moment === "away", island);
 
   const lead = waiting[0] ?? null;
   const leadAgent = lead?.agentId ? agentById.get(lead.agentId) : undefined;
@@ -350,6 +360,11 @@ export function Island({ actions, view, onNavigate }: IslandProps) {
           ) : null}
         </button>
       );
+      break;
+
+    case "away":
+      label = away ? summaryText(away) : "";
+      content = away ? <AwayNote summary={away} /> : null;
       break;
 
     case "nudge":
@@ -508,6 +523,7 @@ export function Island({ actions, view, onNavigate }: IslandProps) {
     <Popover.Root open={switcher} onOpenChange={setSwitcher}>
       <Popover.Anchor asChild>
         <div
+          ref={island}
           role="status"
           aria-live="polite"
           aria-label={label}

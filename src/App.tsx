@@ -95,6 +95,7 @@ import {
   onWorkspaceChanged,
   reconcileWorkspaceWatches,
 } from "@/lib/workspaceWatch";
+import { startAgentLog } from "@/state/agentLog";
 import { startAssistant, useAssistant } from "@/state/assistant";
 import { OPEN_PREFERENCES, stepTerminalFont, toggleQuiet } from "@/state/settings";
 import {
@@ -257,6 +258,7 @@ export default function App() {
     });
     const stopMirror = startMirrorHost();
     const stopTracking = startAttentionTracking();
+    const stopLog = startAgentLog();
     const stopAudio = startChimeAudio();
     const stopFocus = startWindowFocusTracking();
     const stopAssistant = startAssistant();
@@ -280,6 +282,7 @@ export default function App() {
       stopSupervisor?.();
       stopMirror();
       stopTracking();
+      stopLog();
       stopAudio();
       stopFocus();
       stopAssistant();
