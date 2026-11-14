@@ -67,6 +67,7 @@ import {
 import { AgentMark } from "@/components/AgentMark";
 import type { MenuEntry } from "@/components/menu/MenuEntries";
 import { terminalCommands } from "@/components/TerminalSurface";
+import { turnEntries } from "@/components/menu/turnEntries";
 import type { TitlebarActions } from "@/components/Titlebar";
 import { WorkspaceGlyph } from "@/components/WorkspaceMark";
 import { pickProjectFolder as pickRegisteredFolder } from "@/lib/backend";
@@ -1021,6 +1022,7 @@ export function paneMenu(
     ...(handoff.length > 0
       ? [{ kind: "sub", label: "Hand off to", icon: Forward, entries: handoff } satisfies MenuEntry]
       : []),
+    ...(isEditor ? [] : turnEntries(projectId, paneId)),
     { kind: "separator" },
     ...(profiles && agent && !isEditor
       ? [
