@@ -65,6 +65,7 @@ export interface TitlebarActions {
   openVpn: () => void;
   openTelegram: () => void;
   openConfig: () => void;
+  openPreferences: () => void;
   goTo: () => void;
   filterSidebar: () => void;
   findInFiles: () => void;

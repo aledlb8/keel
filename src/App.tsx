@@ -42,6 +42,7 @@ import {
   startPaneMenuKey,
 } from "@/components/paneMenuKey";
 import { ProjectParked } from "@/components/ProjectParked";
+import { PreferencesDialog } from "@/components/PreferencesDialog";
 import { RestoreChrome } from "@/components/RestoreChrome";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { Inspector } from "@/components/inspector/Inspector";
@@ -75,7 +76,7 @@ import {
   matchesBinding,
   matchShortcut,
 } from "@/lib/keymap";
-import { startMirrorHost } from "@/lib/mirror";
+import { runsInMain, startMirrorHost } from "@/lib/mirror";
 import { startPaneEvents } from "@/lib/paneEvents";
 import { asleepView, isParked } from "@/lib/parking";
 import { armPassKey, takePassKey } from "@/lib/passKey";
@@ -92,7 +93,7 @@ import {
   reconcileWorkspaceWatches,
 } from "@/lib/workspaceWatch";
 import { startAssistant, useAssistant } from "@/state/assistant";
-import { stepTerminalFont } from "@/state/settings";
+import { OPEN_PREFERENCES, stepTerminalFont, toggleQuiet } from "@/state/settings";
 import {
   goBack,
   goForward,
@@ -120,6 +121,9 @@ export default function App() {
   const [shortcuts, setShortcuts] = useState(false);
   const shortcutsOpen = useRef(false);
   shortcutsOpen.current = shortcuts;
+  const [preferences, setPreferences] = useState(false);
+  // A screen's Ctrl+, opens them here, in the window that owns them.
+  useEffect(() => runsInMain(OPEN_PREFERENCES, () => setPreferences(true)), []);
   const [overview, setOverview] = useState(false);
   // Expanded or folded to the rail. A view preference, so it lives with the
   // window rather than in the saved projects.
@@ -416,8 +420,13 @@ export default function App() {
       }
 
       // Find in files is a window action even when the caret is in an editor
-      // or a field. Ctrl+F stays with the editor; this chord is ours.
-      if (isEditableTarget(event.target) && !matchesBinding(event, bindingFor("findInFiles"))) {
+      // or a field. Ctrl+F stays with the editor; this chord is ours. So are
+      // the preferences, as in every editor.
+      if (
+        isEditableTarget(event.target) &&
+        !matchesBinding(event, bindingFor("findInFiles")) &&
+        !matchesBinding(event, bindingFor("openPreferences"))
+      ) {
         return;
       }
 
@@ -492,6 +501,14 @@ export default function App() {
         case "menuBar":
           claim();
           state.setMenubar(state.menubar ? "" : "project");
+          return;
+        case "openPreferences":
+          claim();
+          setPreferences(true);
+          return;
+        case "quietMode":
+          claim();
+          toggleQuiet();
           return;
         case "focusWindow":
           claim();
@@ -680,6 +697,7 @@ export default function App() {
     openTelegram: () => useAssistant.getState().openDialog(),
     // Reveal rather than open: the interesting thing is the folder it sits in.
     openConfig: () => void statePath().then(revealItemInDir),
+    openPreferences: () => setPreferences(true),
     selectDeck: (deckId) => {
       if (!project) return;
       goToDeck(project.id, deckId);
@@ -874,6 +892,7 @@ export default function App() {
         project={project}
       />
       <ShortcutsDialog open={shortcuts} onOpenChange={setShortcuts} />
+      <PreferencesDialog open={preferences} onOpenChange={setPreferences} actions={actions} />
       <ZoomHint />
       <AgentSettingsDialog />
       <VpnDialog />

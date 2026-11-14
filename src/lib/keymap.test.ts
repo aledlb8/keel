@@ -72,6 +72,23 @@ describe("matchShortcut", () => {
     });
   });
 
+  it("opens the preferences on Ctrl+comma, and has no chord for quiet mode until given one", () => {
+    assert.deepEqual(matchShortcut(chord("Comma", { ctrlKey: true })), {
+      action: "openPreferences",
+    });
+    assert.equal(shortcutById("quietMode").defaults, null);
+    assert.equal(resolveBindings({}).quietMode, null);
+    assert.equal(isCustomized("quietMode", {}), false);
+    const given = withOverride({}, "quietMode", binding("KeyM", { ctrl: true, shift: true }));
+    assert.deepEqual(
+      matchShortcut(chord("KeyM", { ctrlKey: true, shiftKey: true }), resolveBindings(given)),
+      { action: "quietMode" },
+    );
+    assert.equal(isCustomized("quietMode", given), true);
+    // Taking it away again is the default, so nothing is saved.
+    assert.deepEqual(withOverride(given, "quietMode", null), {});
+  });
+
   it("uses Shift only for chords that would steal a terminal key", () => {
     assert.deepEqual(
       matchShortcut(chord("KeyD", { ctrlKey: true, shiftKey: true })),
@@ -417,6 +434,7 @@ describe("conflictsWith", () => {
 
   it("finds no clash between any two defaults", () => {
     for (const shortcut of SHORTCUTS) {
+      if (!shortcut.defaults) continue;
       assert.deepEqual(
         conflictsWith(shortcut.id, shortcut.defaults, defaults),
         [],
@@ -427,6 +445,7 @@ describe("conflictsWith", () => {
 
   it("keeps defaults off AltGr: no Ctrl+Alt with a letter or a digit", () => {
     for (const shortcut of SHORTCUTS) {
+      if (!shortcut.defaults) continue;
       const { ctrl, alt, code } = shortcut.defaults;
       const typed = /^(Key[A-Z]|Digit\d)$/.test(code) || shortcut.family === "digits";
       assert.ok(!(ctrl && alt && typed), `${shortcut.id} types a character on AltGr layouts`);

@@ -369,7 +369,9 @@ function ShortcutRow({
   onDismiss: () => void;
 }) {
   const hint = FAMILY_HINT[shortcut.family];
-  const defaultKeys = formatBinding(shortcut.defaults, shortcut.family);
+  const defaultKeys = shortcut.defaults
+    ? formatBinding(shortcut.defaults, shortcut.family)
+    : "no shortcut";
   const heldParts = [
     held.ctrl && "Ctrl",
     held.shift && "Shift",

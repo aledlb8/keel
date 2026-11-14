@@ -30,6 +30,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { SwitchTrack } from "@/components/ui/switch";
 import type { VpnState } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useKeel } from "@/state/store";
@@ -391,22 +392,7 @@ function SwitchRow({
           {hint}
         </span>
       </span>
-      <span
-        aria-hidden
-        className={cn(
-          "relative h-5 w-9 shrink-0 rounded-full transition-colors duration-150",
-          checked ? "bg-foreground" : "bg-veil-3",
-        )}
-      >
-        <span
-          className={cn(
-            "absolute left-0.5 top-0.5 size-4 rounded-full shadow-sm transition-transform duration-150",
-            checked
-              ? "translate-x-4 bg-[color:var(--keel-void)]"
-              : "translate-x-0 bg-foreground/80",
-          )}
-        />
-      </span>
+      <SwitchTrack checked={checked} />
     </button>
   );
 }

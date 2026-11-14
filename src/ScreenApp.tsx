@@ -66,7 +66,7 @@ import {
   reopenClosed,
   startRecencyTracking,
 } from "@/state/navigation";
-import { stepTerminalFont } from "@/state/settings";
+import { openPreferencesInMain, stepTerminalFont, toggleQuiet } from "@/state/settings";
 import { useKeel } from "@/state/store";
 import { useWorkspace } from "@/state/workspace";
 
@@ -515,6 +515,14 @@ function useScreenShortcuts(label: string, screenId: string) {
         case "sendDeck":
           claim();
           state.sendDeckToward(label, deck.id, matched.direction);
+          return;
+        case "openPreferences":
+          claim();
+          openPreferencesInMain();
+          return;
+        case "quietMode":
+          claim();
+          toggleQuiet();
           return;
         default:
           break;

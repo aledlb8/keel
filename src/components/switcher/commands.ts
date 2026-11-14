@@ -87,6 +87,8 @@ const ALSO_KNOWN_AS: Record<string, string[]> = {
   "keyboard shortcuts": ["keys", "keybindings"],
   "private vpn": ["tunnel", "proxy"],
   "files and git": ["inspector"],
+  "preferences": ["settings", "options", "font", "text size", "sounds", "volume"],
+  "quiet mode": ["mute", "silence", "do not disturb", "notifications"],
 };
 
 type Flat = MenuCommand<LucideIcon, ReactNode>;

@@ -43,6 +43,7 @@ import {
   RotateCw,
   Search,
   Send,
+  Settings,
   Settings2,
   ShieldCheck,
   SplitSquareHorizontal,
@@ -77,6 +78,7 @@ import { isParked } from "@/lib/parking";
 import { showBackups } from "@/lib/recovery";
 import { mainDeckOf, screenOfDeck } from "@/lib/screens";
 import { deckShortcutKeys, shortcutKeys } from "@/lib/keymap";
+import { quietActive } from "@/lib/settings";
 import { listPanes } from "@/lib/tree";
 import { repairSidebar, workspaceOf } from "@/lib/workspaces";
 import {
@@ -87,6 +89,7 @@ import {
 import { handOff, useHandoff } from "@/state/handoff";
 import { canGoBack, canGoForward } from "@/state/navigation";
 import { askToPark } from "@/state/parking";
+import { setQuiet } from "@/state/settings";
 import { useWorkspace } from "@/state/workspace";
 
 const DEFAULT_PROFILE = "__default__";
@@ -435,6 +438,21 @@ export function viewBarMenu(
       shortcut: shortcutKeys("reopenClosed"),
       disabled: useKeel.getState().closed.length === 0,
       onSelect: actions.reopenClosed,
+    },
+    { kind: "separator" },
+    {
+      kind: "check",
+      label: "Quiet mode",
+      checked: quietActive(useKeel.getState().settings.alerts, Date.now()),
+      shortcut: shortcutKeys("quietMode"),
+      onChange: (checked) => setQuiet(checked),
+    },
+    {
+      kind: "item",
+      label: "Preferences…",
+      icon: Settings,
+      shortcut: shortcutKeys("openPreferences"),
+      onSelect: actions.openPreferences,
     },
   ];
 }

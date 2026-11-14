@@ -63,7 +63,9 @@ export type ShortcutId =
   | "rename"
   | "deckToWindow"
   | "focusWindow"
-  | "sendDeck";
+  | "sendDeck"
+  | "openPreferences"
+  | "quietMode";
 
 export type ShortcutGroup = "Jump" | "Panes" | "Decks" | "Windows" | "View";
 
@@ -84,7 +86,8 @@ export interface Shortcut {
   label: string;
   group: ShortcutGroup;
   family: ShortcutFamily;
-  defaults: Binding;
+  /** `null`: no chord until you give it one. */
+  defaults: Binding | null;
 }
 
 /** What you changed: a chord in place of the default, or null for none. */
@@ -359,6 +362,24 @@ export const SHORTCUTS: Shortcut[] = [
     family: "single",
     defaults: bind("F2"),
   },
+  {
+    // Every editor's and browser's chord for its settings. No shell or agent
+    // CLI reads Ctrl+comma, and it is no AltGr chord on any layout.
+    id: "openPreferences",
+    label: "Open preferences",
+    group: "View",
+    family: "single",
+    defaults: bind("Comma", { ctrl: true }),
+  },
+  {
+    // No chord to start with: quiet mode is a choice you make on purpose, and
+    // the status bar mark turns it off with a click.
+    id: "quietMode",
+    label: "Turn quiet mode on or off",
+    group: "View",
+    family: "single",
+    defaults: null,
+  },
 ];
 
 const BY_ID = new Map(SHORTCUTS.map((shortcut) => [shortcut.id, shortcut]));
@@ -624,7 +645,9 @@ export type ShortcutMatch =
   | { action: "menuBar" }
   | { action: "deckToWindow" }
   | { action: "focusWindow"; direction: MoveDirection }
-  | { action: "sendDeck"; direction: MoveDirection };
+  | { action: "sendDeck"; direction: MoveDirection }
+  | { action: "openPreferences" }
+  | { action: "quietMode" };
 
 export interface Chord {
   code: string;
