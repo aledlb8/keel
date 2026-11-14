@@ -1033,8 +1033,17 @@ export const TerminalSurface = memo(function TerminalSurface({
     const spawned = onPtySpawned((id, started) => {
       if (id === paneId && started === generation) void attach();
     });
-    // And in case that was missed, look again now and then until attached.
-    const retry = setInterval(() => void attach(), 1_000);
+    // And in case that was missed, look again now and then until attached —
+    // unless it failed to start, which is final for this generation: "Try
+    // again" restarts the pane, a new generation and a new run of this effect.
+    const failed = () => {
+      const record = useKeel.getState().spawned[paneId];
+      return record?.generation === generation && record.error !== undefined;
+    };
+    const retry = setInterval(() => {
+      if (failed()) stopWaiting();
+      else void attach();
+    }, 1_000);
     const stopWaiting = () => {
       clearInterval(retry);
       void spawned.then((stop) => stop());
