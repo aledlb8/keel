@@ -46,6 +46,7 @@ import {
   leftWaiting,
   paneChanges,
   paneFolder,
+  paneTitle,
   restoredPaneSets,
 } from "@/lib/assistantView";
 import { invoke } from "@/lib/invoke";
@@ -280,7 +281,9 @@ async function runTool(call: AssistantToolCall): Promise<string> {
       await terminalQuiet(paneId, READ_SETTLE);
       const screen = await terminalText(paneId, lines);
       if (screen === null) throw new Error(`${paneId} has no terminal yet.`);
-      return screen.trim() ? screen : "(the screen is empty)";
+      // Raw: Rust fences it as untrusted on its way to the agent
+      // (`assistant_report::read_pane_answer`), as it does every screen.
+      return screen;
     }
 
     case "read_conversation": {
@@ -359,7 +362,7 @@ async function runTool(call: AssistantToolCall): Promise<string> {
       if (!result.ok) throw new Error(result.reason);
       // The new pane carries on the work for the user: its outcome is owed.
       mark("delegated", result.paneId, true);
-      return `Handed "${pane.title}" to ${result.target} in pane ${result.paneId} (project ${project.name}). ${result.summary} You'll get a [Keel] message when it finishes.`;
+      return `Handed "${paneTitle(pane.title)}" to ${result.target} in pane ${result.paneId} (project ${project.name}). ${result.summary} You'll get a [Keel] message when it finishes.`;
     }
 
     case "send_to_pane": {

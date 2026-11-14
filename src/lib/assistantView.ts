@@ -53,6 +53,28 @@ function agentName(agents: Agent[], id: string | null): string {
   return agents.find((agent) => agent.id === id)?.name ?? id;
 }
 
+/** The longest a pane's title runs in what the main agent reads. */
+const TITLE_CHARS = 60;
+
+/**
+ * A pane's title as the main agent reads it. The program in a pane sets its
+ * own terminal title, so it could say anything: it is cut to one short line,
+ * with nothing left that could pass for a tag, a `[Keel]` line, code or the
+ * end of its quotes (angle and square brackets, braces, backticks and double
+ * quotes become spaces). Mirrors `assistant_report::pane_title`.
+ */
+export function paneTitle(title: string): string {
+  const line = title
+    .replace(/[\p{Cc}<>[\]{}`"]/gu, " ")
+    .split(/\s+/u)
+    .filter(Boolean)
+    .join(" ");
+  if (!line) return "untitled";
+  const chars = [...line];
+  if (chars.length <= TITLE_CHARS) return line;
+  return `${chars.slice(0, TITLE_CHARS - 1).join("").trimEnd()}…`;
+}
+
 /** Everything open, as a short indented outline. */
 export function describeWorkspace(view: WorkspaceView): string {
   const lines: string[] = [];
@@ -129,7 +151,7 @@ export function describeWorkspace(view: WorkspaceView): string {
               : null,
         ].filter(Boolean);
         lines.push(
-          `${indent}- ${id}: ${running}, ${state}, "${pane.title}"${extras.length ? ` (${extras.join(", ")})` : ""}`,
+          `${indent}- ${id}: ${running}, ${state}, "${paneTitle(pane.title)}"${extras.length ? ` (${extras.join(", ")})` : ""}`,
         );
       }
     }

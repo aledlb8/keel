@@ -298,6 +298,11 @@ fn forward(
         call.arguments["path"] = json!(canon.to_string_lossy());
         return ask_window(app, pending, call);
     }
+    if call.name == "read_pane" {
+        // A screen is what a program printed: fenced, never Keel's words.
+        return ask_window(app, pending, call)
+            .map(|screen| crate::assistant_report::read_pane_answer(&screen));
+    }
     ask_window(app, pending, call)
 }
 
@@ -463,7 +468,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "read_pane",
-            "The last lines on a terminal pane's screen, as text. Use it to see what an agent is doing or what it answered.",
+            "The last lines on a terminal pane's screen, as text, fenced like a screen in a [Keel] message. Use it to see what an agent is doing or what it answered.",
             json!({
                 "pane_id": pane,
                 "lines": { "type": "integer", "minimum": 5, "maximum": 400, "description": "How many lines from the bottom. Default 60." },
