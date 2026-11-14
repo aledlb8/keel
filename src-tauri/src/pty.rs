@@ -140,6 +140,35 @@ impl PtyManager {
         session.child.process_id()
     }
 
+    /// Every pane whose shell is running, with the agent CLI the watcher last
+    /// saw in it, for work that follows a pane's whole process tree.
+    pub fn pane_pids(&self) -> Vec<PanePids> {
+        let mut panes: Vec<PanePids> = match self.sessions.lock() {
+            Ok(sessions) => sessions
+                .iter()
+                .filter(|(_, session)| session.alive.load(Ordering::SeqCst))
+                .filter_map(|(id, session)| {
+                    Some(PanePids {
+                        id: id.clone(),
+                        shell: session.child.process_id()?,
+                        agent: None,
+                    })
+                })
+                .collect(),
+            Err(_) => return Vec::new(),
+        };
+        if let Ok(watches) = self.watches.lock() {
+            for pane in &mut panes {
+                pane.agent = watches
+                    .get(&pane.id)
+                    .filter(|watch| watch.shell_pid == pane.shell)
+                    .and_then(|watch| watch.process_id.as_deref())
+                    .and_then(|identity| identity.split(':').next()?.parse().ok());
+            }
+        }
+        panes
+    }
+
     pub fn shutdown_all(&self) {
         let mut sessions = match self.sessions.lock() {
             Ok(guard) => guard,
@@ -153,6 +182,14 @@ impl PtyManager {
             watches.clear();
         }
     }
+}
+
+/// A running pane's shell, and the agent CLI in it when the watcher has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanePids {
+    pub id: String,
+    pub shell: u32,
+    pub agent: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -879,6 +916,8 @@ pub fn pty_spawn(
         hooks.bind_process(shell_pid, crate::agents::agent_needles(&app));
     }
     let job = child.process_id().and_then(procs::adopt_kill_on_close);
+    // Before the agent is typed in, so it and everything it runs inherit it.
+    crate::priority::class_new_shell(&app, &options.id, &*child);
 
     {
         let id = options.id.clone();

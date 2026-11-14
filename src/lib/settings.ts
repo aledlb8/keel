@@ -14,7 +14,8 @@
  * anything unreadable falls back to its default — never an error.
  *
  * Every default is what Keel did before there were preferences, so an owner
- * who never opens the dialog sees no change at all.
+ * who never opens the dialog sees no change at all — with one exception,
+ * agents running at a lower priority, explained at its default.
  *
  * Pure: nothing here touches the DOM or the store. Applying settings lives in
  * `state/settings.ts`; the dialog is `components/PreferencesDialog.tsx`.
@@ -24,6 +25,12 @@ export type CursorStyle = "bar" | "block" | "underline";
 
 /** What opens a link or a path in a terminal: Ctrl+click, or any click. */
 export type LinkClick = "ctrl" | "click";
+
+/**
+ * When agents run at Below normal priority: in every pane but the one you are
+ * typing into, in every pane, or never. See `src-tauri/src/priority.rs`.
+ */
+export type AgentPriority = "background" | "always" | "never";
 
 /** The three tones agents make (see `chime.ts`). A process exiting sounds as "done". */
 export type SoundEvent = "done" | "waiting" | "failed";
@@ -65,11 +72,16 @@ export interface WindowSettings {
   idleOpacity: number;
 }
 
+export interface PerformanceSettings {
+  agentPriority: AgentPriority;
+}
+
 export interface Settings {
   terminal: TerminalSettings;
   editor: EditorSettings;
   alerts: AlertSettings;
   window: WindowSettings;
+  performance: PerformanceSettings;
 }
 
 export type SettingsSection = keyof Settings;
@@ -80,7 +92,13 @@ export type SettingsSection = keyof Settings;
  */
 export type SettingsPatch = { [S in SettingsSection]?: Partial<Settings[S]> | undefined };
 
-export const SETTINGS_SECTIONS: SettingsSection[] = ["terminal", "editor", "alerts", "window"];
+export const SETTINGS_SECTIONS: SettingsSection[] = [
+  "terminal",
+  "editor",
+  "alerts",
+  "window",
+  "performance",
+];
 
 // ---- Ranges ----------------------------------------------------------------
 
@@ -123,6 +141,7 @@ export const VOLUME_STEPS = [
 
 const CURSOR_STYLES: readonly CursorStyle[] = ["bar", "block", "underline"];
 const LINK_CLICKS: readonly LinkClick[] = ["ctrl", "click"];
+const AGENT_PRIORITIES: readonly AgentPriority[] = ["background", "always", "never"];
 
 // ---- Fonts -----------------------------------------------------------------
 
@@ -218,6 +237,12 @@ export const DEFAULT_SETTINGS: Settings = {
     idleDelay: IDLE_DELAY.default,
     idleOpacity: IDLE_OPACITY.default,
   },
+  performance: {
+    // The one default that is not what Keel did before: many agents slowed
+    // the owner's whole computer, and running them below your own programs
+    // costs nothing while the processor has time to spare.
+    agentPriority: "background",
+  },
 };
 
 // ---- Reading ---------------------------------------------------------------
@@ -309,6 +334,14 @@ function readWindow(raw: unknown): WindowSettings {
   };
 }
 
+function readPerformance(raw: unknown): PerformanceSettings {
+  const saved = objectOf(raw);
+  const defaults = DEFAULT_SETTINGS.performance;
+  return {
+    agentPriority: oneOf(saved.agentPriority, AGENT_PRIORITIES, defaults.agentPriority),
+  };
+}
+
 /**
  * Settings as read from keel.json (or anywhere else): the defaults, with every
  * readable saved value folded over them. Never throws.
@@ -320,6 +353,7 @@ export function resolveSettings(saved: unknown): Settings {
     editor: readEditor(raw.editor),
     alerts: readAlerts(raw.alerts),
     window: readWindow(raw.window),
+    performance: readPerformance(raw.performance),
   };
 }
 

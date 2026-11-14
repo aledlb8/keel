@@ -20,6 +20,62 @@ pub fn process_snapshot() -> Vec<ProcessRow> {
     platform_snapshot()
 }
 
+/// One process and what it costs, from the same read as [`process_snapshot`].
+///
+/// Only what is free in that read: on Windows the kernel's process list
+/// carries every field here, so nothing is opened per process. Elsewhere the
+/// costs are zero and `measured` says so.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcessDetail {
+    pub pid: u32,
+    pub parent: u32,
+    pub image: String,
+    /// When it started, in the OS's own ticks (100 ns since 1601 on Windows).
+    /// A child never starts before its parent, which is what tells a real
+    /// parent from a new process that took a dead parent's pid.
+    pub created: u64,
+    /// User plus kernel time so far, in 100 ns ticks.
+    pub cpu: u64,
+    /// Private bytes: memory committed to this process alone — Task
+    /// Manager's "Commit size", not its working set.
+    pub private_bytes: u64,
+    /// The scheduler's base priority, which follows the priority class: 4
+    /// Idle, 6 Below normal, 8 Normal, 10 Above normal, 13 High. 0 unknown.
+    pub base_priority: i32,
+    /// The costs above were read, not left at zero.
+    pub measured: bool,
+}
+
+pub fn process_details() -> Vec<ProcessDetail> {
+    #[cfg(windows)]
+    {
+        windows_processes(|entry, image| ProcessDetail {
+            pid: entry.unique_process_id as u32,
+            parent: entry.inherited_from_unique_process_id as u32,
+            image,
+            created: u64::try_from(entry.create_time).unwrap_or(0),
+            cpu: u64::try_from(entry.user_time)
+                .unwrap_or(0)
+                .saturating_add(u64::try_from(entry.kernel_time).unwrap_or(0)),
+            private_bytes: entry.pagefile_usage as u64,
+            base_priority: entry.base_priority,
+            measured: true,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        platform_snapshot()
+            .into_iter()
+            .map(|row| ProcessDetail {
+                pid: row.pid,
+                parent: row.parent,
+                image: row.image,
+                ..ProcessDetail::default()
+            })
+            .collect()
+    }
+}
+
 /// Catalogue id plus the process that identified it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningAgent {
@@ -493,31 +549,58 @@ fn platform_snapshot() -> Vec<ProcessRow> {
 /// more for every agent hook.
 #[cfg(windows)]
 fn windows_snapshot() -> Vec<ProcessRow> {
+    windows_processes(|entry, image| ProcessRow {
+        pid: entry.unique_process_id as u32,
+        parent: entry.inherited_from_unique_process_id as u32,
+        image,
+    })
+}
+
+/// The head of `SYSTEM_PROCESS_INFORMATION`, as far as its private bytes.
+/// Every entry in the list is longer than this (its threads follow it).
+#[cfg(windows)]
+#[repr(C)]
+struct ProcessEntry {
+    next_entry_offset: u32,
+    number_of_threads: u32,
+    working_set_private_size: i64,
+    hard_fault_count: u32,
+    number_of_threads_high_watermark: u32,
+    cycle_time: u64,
+    create_time: i64,
+    user_time: i64,
+    kernel_time: i64,
+    image_name: winapi::shared::ntdef::UNICODE_STRING,
+    base_priority: i32,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
+    handle_count: u32,
+    session_id: u32,
+    unique_process_key: usize,
+    peak_virtual_size: usize,
+    virtual_size: usize,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    /// The process's commit charge: its private bytes.
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+    private_page_count: usize,
+}
+
+/// One read of the kernel's process list, each entry handed to `row` with its
+/// image name.
+#[cfg(windows)]
+fn windows_processes<T>(mut row: impl FnMut(&ProcessEntry, String) -> T) -> Vec<T> {
     use std::cell::RefCell;
     use std::mem::size_of;
 
-    use winapi::shared::ntdef::UNICODE_STRING;
-
     const SYSTEM_PROCESS_INFORMATION: u32 = 5;
     const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
-
-    /// The head of `SYSTEM_PROCESS_INFORMATION`, as far as the parent's id.
-    #[repr(C)]
-    struct ProcessEntry {
-        next_entry_offset: u32,
-        number_of_threads: u32,
-        working_set_private_size: i64,
-        hard_fault_count: u32,
-        number_of_threads_high_watermark: u32,
-        cycle_time: u64,
-        create_time: i64,
-        user_time: i64,
-        kernel_time: i64,
-        image_name: UNICODE_STRING,
-        base_priority: i32,
-        unique_process_id: usize,
-        inherited_from_unique_process_id: usize,
-    }
 
     #[link(name = "ntdll")]
     extern "system" {
@@ -586,11 +669,7 @@ fn windows_snapshot() -> Vec<ProcessRow> {
             } else {
                 String::new()
             };
-            rows.push(ProcessRow {
-                pid: entry.unique_process_id as u32,
-                parent: entry.inherited_from_unique_process_id as u32,
-                image,
-            });
+            rows.push(row(&entry, image));
             if entry.next_entry_offset == 0 {
                 break;
             }
@@ -1267,5 +1346,64 @@ mod tests {
     fn quoted_script_path_survives_argv_splitting() {
         let args = split_command_line(r#"node.exe "C:\pnpm\gemini.js" --foo"#).unwrap();
         assert_eq!(args[1], r"C:\pnpm\gemini.js");
+    }
+
+    /// The costs come from fixed offsets in a kernel structure; read this
+    /// process's own back through the documented calls to prove the offsets.
+    #[cfg(windows)]
+    #[test]
+    fn details_read_each_cost_from_its_own_field() {
+        use winapi::um::processthreadsapi::{GetCurrentProcess, GetPriorityClass, GetProcessTimes};
+        use winapi::um::winbase::{
+            ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS,
+            IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, REALTIME_PRIORITY_CLASS,
+        };
+
+        let me = process_details()
+            .into_iter()
+            .find(|row| row.pid == std::process::id())
+            .expect("this process is listed");
+        let ticks = |time: winapi::shared::minwindef::FILETIME| {
+            (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+        };
+        let (created, cpu, class) = unsafe {
+            let mut created = zeroed_filetime();
+            let mut exited = zeroed_filetime();
+            let mut kernel = zeroed_filetime();
+            let mut user = zeroed_filetime();
+            let process = GetCurrentProcess();
+            assert_ne!(
+                GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user),
+                0
+            );
+            (
+                ticks(created),
+                ticks(kernel) + ticks(user),
+                GetPriorityClass(process),
+            )
+        };
+        assert!(me.measured);
+        assert_eq!(me.created, created);
+        assert!(me.cpu <= cpu, "{} > {cpu}", me.cpu);
+        assert!(
+            me.private_bytes > 1 << 20 && me.private_bytes < 1 << 40,
+            "{} private bytes",
+            me.private_bytes
+        );
+        let base = match class {
+            IDLE_PRIORITY_CLASS => 4,
+            BELOW_NORMAL_PRIORITY_CLASS => 6,
+            NORMAL_PRIORITY_CLASS => 8,
+            ABOVE_NORMAL_PRIORITY_CLASS => 10,
+            HIGH_PRIORITY_CLASS => 13,
+            REALTIME_PRIORITY_CLASS => 24,
+            other => panic!("unknown priority class {other:#x}"),
+        };
+        assert_eq!(me.base_priority, base);
+        let row = process_snapshot()
+            .into_iter()
+            .find(|row| row.pid == me.pid)
+            .unwrap();
+        assert_eq!((row.parent, row.image), (me.parent, me.image));
     }
 }

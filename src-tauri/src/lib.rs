@@ -19,8 +19,10 @@ mod handoff;
 mod handoff_read;
 mod handoff_write;
 mod hook_config;
+mod pane_tree;
 mod paths;
 mod preview;
+mod priority;
 mod procs;
 mod pty;
 mod roots;
@@ -74,6 +76,7 @@ pub fn run() {
         .manage(PtyManager::default())
         .manage(VpnManager::default())
         .manage(trail::TrailManager::default())
+        .manage(priority::PriorityManager::default())
         .invoke_handler(tauri::generate_handler![
             pty::pty_spawn,
             pty::pty_write,
@@ -88,6 +91,7 @@ pub fn run() {
             pty::pty_quiet,
             pty::pty_clear,
             pty::pty_busy,
+            priority::priority_set,
             terminal_files::terminal_path_probe,
             terminal_files::terminal_image_save,
             screens::displays,

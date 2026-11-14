@@ -113,6 +113,7 @@ import {
   startRecencyTracking,
 } from "@/state/navigation";
 import { startParking } from "@/state/parking";
+import { startAgentPriority } from "@/state/priority";
 import { startFollowUps } from "@/state/followUps";
 import { openBroadcast, openFollowUp } from "@/state/steer";
 import {
@@ -280,6 +281,7 @@ export default function App() {
     const stopPanes = startPaneEvents();
     const stopRecency = startRecencyTracking();
     const stopParking = startParking();
+    const stopPriority = startAgentPriority();
     const stopPaneMenu = startPaneMenuKey();
     const stopTrail = startTrail();
     // Another window went to one of this window's terminals.
@@ -305,6 +307,7 @@ export default function App() {
       stopPanes();
       stopRecency();
       stopParking();
+      stopPriority();
       stopPaneMenu();
       stopTrail();
       void stopFocusRequests.then((stop) => stop());

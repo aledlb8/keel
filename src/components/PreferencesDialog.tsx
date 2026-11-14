@@ -1,9 +1,10 @@
 /**
  * Preferences: the things about Keel you live with all day, in one sheet.
  *
- * Four sections — how terminals look, how big the editor's text is, how
- * agents get your attention, what the window does while you are away — and,
- * last, the other settings dialogs, so none has to be hunted for in the menus.
+ * Five sections — how terminals look, how big the editor's text is, how
+ * agents get your attention, what the window does while you are away, how
+ * hard agents may lean on the computer — and, last, the other settings
+ * dialogs, so none has to be hunted for in the menus.
  * Every change applies the moment you make it and is saved with the layout;
  * there is no Save button. A section that differs from its defaults offers
  * "Reset" beside its name.
@@ -64,6 +65,7 @@ import {
   resetSection,
   sectionChanged,
   volumeGain,
+  type AgentPriority,
   type AlertSettings,
   type CursorStyle,
   type FontChoice,
@@ -168,6 +170,7 @@ export function PreferencesDialog({
           <EditorSection settings={settings} />
           <AlertsSection settings={settings} />
           <WindowSection settings={settings} />
+          <PerformanceSection settings={settings} />
 
           <section className="pt-4">
             <h3 className="px-1 pb-1.5 text-small font-medium text-faint">More settings</h3>
@@ -523,6 +526,47 @@ function WindowSection({ settings }: { settings: Settings }) {
             step={IDLE_OPACITY.step}
             format={(value) => `${Math.round(value * 100)}%`}
             onChange={(idleOpacity) => change({ window: { idleOpacity } })}
+          />
+        )}
+      />
+    </Section>
+  );
+}
+
+const PRIORITIES: { value: AgentPriority; label: string; hint: string }[] = [
+  {
+    value: "background",
+    label: "In the background",
+    hint: "When the computer is busy, your other programs go first. The agent you're typing into keeps normal priority.",
+  },
+  {
+    value: "always",
+    label: "Always",
+    hint: "When the computer is busy, your other programs go first, even before the agent you're typing into.",
+  },
+  {
+    value: "never",
+    label: "Never",
+    hint: "Agents compete with your other programs on equal terms.",
+  },
+];
+
+const ON_WINDOWS = /Windows/i.test(navigator.userAgent);
+
+function PerformanceSection({ settings }: { settings: Settings }) {
+  const performance = settings.performance;
+  const priority = PRIORITIES.find((option) => option.value === performance.agentPriority);
+  return (
+    <Section title="Performance" section="performance" settings={settings}>
+      <Row
+        label="Run agents at lower priority"
+        hint={`${priority?.hint ?? ""}${ON_WINDOWS ? "" : " Only on Windows for now."}`}
+        control={(labelId) => (
+          <Choice
+            labelId={labelId}
+            value={performance.agentPriority}
+            options={PRIORITIES}
+            onChange={(agentPriority) => change({ performance: { agentPriority } })}
           />
         )}
       />
