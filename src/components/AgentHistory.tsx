@@ -10,8 +10,16 @@ import { useMemo } from "react";
 
 import { AgentMark } from "@/components/AgentMark";
 import { StatusDot } from "@/components/StatusDot";
-import { logGroups, logKindWords, unseenCount, type LogKind } from "@/lib/agentLog";
-import { paneRefs, sinceLabel } from "@/lib/island";
+import {
+  entryPlace,
+  logGroups,
+  logKindWords,
+  panePlaces,
+  unseenCount,
+  type EntryPlace,
+  type LogKind,
+} from "@/lib/agentLog";
+import { sinceLabel } from "@/lib/island";
 import { askMain } from "@/lib/mirror";
 import { agentAccent } from "@/lib/tokens";
 import { formatElapsed } from "@/lib/turnClock";
@@ -28,13 +36,19 @@ const KIND_STATUS: Record<LogKind, PaneStatus> = {
   exited: "idle",
 };
 
+/** Why a row can't be gone to: its tooltip, and the word after where it is. */
+const AWAY: Record<Exclude<EntryPlace, "open">, { title: string; word: string }> = {
+  closed: { title: "This terminal has been closed", word: "closed" },
+  parked: { title: "This terminal's project is parked", word: "parked" },
+};
+
 export function AgentHistory({ now }: { now: number }) {
   const log = useKeel((state) => state.agentLog);
   const mark = useKeel((state) => state.agentLogMark);
   const agents = useKeel((state) => state.agents);
   const projects = useKeel((state) => state.projects);
   const groups = useMemo(() => logGroups(log, mark), [log, mark]);
-  const open = useMemo(() => new Set(paneRefs(projects).map((ref) => ref.paneId)), [projects]);
+  const places = useMemo(() => panePlaces(projects), [projects]);
 
   if (groups.length === 0) {
     return (
@@ -59,14 +73,16 @@ export function AgentHistory({ now }: { now: number }) {
               const where =
                 entry.deckCount > 1 ? `${entry.projectName} / ${entry.deckName}` : entry.projectName;
               const ran = entry.turnMs === null ? "" : formatElapsed(entry.turnMs);
-              const gone = !open.has(entry.paneId);
+              const place = entryPlace(places, entry.paneId);
+              const away = place === "open" ? null : AWAY[place];
+              const gone = away !== null;
               const what = `${logKindWords(entry.kind)}${ran ? ` after ${ran}` : ""}`;
               return (
                 <li key={entry.id}>
                   <button
                     type="button"
                     disabled={gone}
-                    title={gone ? "This terminal has been closed" : `Go to ${entry.title}`}
+                    title={away ? away.title : `Go to ${entry.title}`}
                     aria-label={`${entry.title}: ${what}, ${where}, ${sinceLabel(entry.at, now)}${entry.seen ? "" : ", new"}`}
                     // Through the main window's history, so Back returns here.
                     onClick={() => askMain("jumpTo", [entry.paneId])}
@@ -92,7 +108,7 @@ export function AgentHistory({ now }: { now: number }) {
                       </span>
                       <span className="truncate text-small text-faint">
                         {what} · {where}
-                        {gone ? " · closed" : ""}
+                        {away ? ` · ${away.word}` : ""}
                       </span>
                       {entry.said ? (
                         <span className="truncate text-small text-faint">{entry.said}</span>

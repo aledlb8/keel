@@ -134,6 +134,38 @@ it("a question from the agent you are at is not logged; one from elsewhere is", 
   assert.deepEqual(state().agentLog.map((entry) => entry.paneId), ["there"]);
 });
 
+it("an entry says the agent's last line, which the trail reads a moment after the turn ends", async () => {
+  const trail = (said: string) => ({ sessionId: "chat", now: null, said, context: null, files: [] });
+  useKeel.setState({ trail: { there: trail("Let me run the tests") } });
+  useKeel.setState({ status: { there: "done" } });
+  await settle();
+  mock.timers.tick(900);
+  useKeel.setState({ trail: { there: trail("All 42 pass") } });
+  await settle();
+  assert.deepEqual(state().agentLog.map((entry) => entry.said), ["All 42 pass"]);
+});
+
+it("entries of a pane that closes, or whose project is parked, stop counting as unseen", async () => {
+  useKeel.setState({ status: { there: "done" } });
+  await settle();
+  assert.deepEqual(state().agentLog.map((entry) => entry.seen), [false]);
+  const [open] = state().projects;
+  const { there: _closed, ...panes } = open!.decks[0]!.panes;
+  useKeel.setState({
+    projects: [{ ...open!, decks: [{ ...open!.decks[0]!, panes, tree: { kind: "pane", id: "here" } }] }],
+  });
+  await settle();
+  assert.deepEqual(state().agentLog.map((entry) => entry.seen), [true]);
+
+  useKeel.setState({ projects: [project()], status: {} });
+  await settle();
+  useKeel.setState({ status: { there: "failed" } });
+  await settle();
+  useKeel.setState({ projects: [{ ...project(), parked: { at: START } } as unknown as Project] });
+  await settle();
+  assert.deepEqual(state().agentLog.map((entry) => entry.seen), [true, true]);
+});
+
 it("reopening terminals is not something an agent did", async () => {
   useKeel.setState({ restoreStatus: "restoring" });
   useKeel.setState({ status: { there: "done" } });

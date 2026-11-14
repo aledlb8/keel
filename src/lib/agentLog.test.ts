@@ -6,9 +6,14 @@ import {
   LOG_LIMIT,
   appendLog,
   awaySummary,
+  SAID_SETTLE_MS,
+  entryPlace,
   logChanges,
   logGroups,
   markSeen,
+  markUnreachableSeen,
+  panePlaces,
+  refreshSaid,
   summaryParts,
   summaryText,
   unseenCount,
@@ -102,6 +107,18 @@ describe("logChanges", () => {
         ["b", null],
       ],
     );
+  });
+
+  it("remembers which conversation an entry was logged in", () => {
+    const linked = { ...PANES, b: pane("b", "codex", { sessionId: "codex-chat", sessionReady: true }) };
+    const trail = { a: { said: "Done.", sessionId: "claude-chat" } };
+    const entries = logChanges(
+      { ...view({ a: "working", b: "working" }), projects: projects(linked) },
+      { ...view({ a: "done", b: "done" }, { trail }), projects: projects(linked) },
+      [],
+      5_000,
+    );
+    assert.deepEqual(entries.map((item) => item.sessionId), ["claude-chat", "codex-chat"]);
   });
 
   it("reads the turn start from either reading, since the tracker clears it a write later", () => {
@@ -211,6 +228,36 @@ describe("the log", () => {
       [["Since Keel started", 3]],
     );
     assert.deepEqual(logGroups([], null), []);
+  });
+
+  it("entries of a pane that closed or was parked count as seen, and say which", () => {
+    const parked = { ...projects({ c: pane("c", "claude") })[0]!, id: "q", parked: { at: 1 } };
+    const open = projects({ a: pane("a", "claude") });
+    const all = [...open, parked] as unknown as Project[];
+    const log = [entry("a", "finished", 1), entry("c", "asked", 2), entry("gone", "failed", 3)];
+    const marked = markUnreachableSeen(log, all);
+    assert.deepEqual(marked.map((item) => item.seen), [false, true, true]);
+    assert.equal(unseenCount(marked), 1);
+    assert.equal(markUnreachableSeen(marked, all), marked);
+    const places = panePlaces(all);
+    assert.deepEqual(
+      ["a", "c", "gone"].map((paneId) => entryPlace(places, paneId)),
+      ["open", "parked", "closed"],
+    );
+  });
+
+  it("an entry takes the line the trail reads a moment after the turn ended", () => {
+    const logged = { ...entry("a", "finished", 10_000), said: "Let me run the tests", sessionId: "chat-1" };
+    const log = [logged, { ...entry("b", "finished", 10_000), sessionId: "chat-1" }];
+    const later = refreshSaid(log, "a", { sessionId: "chat-1", said: "All 42 pass" }, 11_000, "done");
+    assert.deepEqual(later.map((item) => item.said), ["All 42 pass", null]);
+    // Too late, another conversation, a new turn under way, or nothing said: left alone.
+    const update = { sessionId: "chat-1", said: "All 42 pass" };
+    assert.equal(refreshSaid(log, "a", update, 10_000 + SAID_SETTLE_MS + 1, "done"), log);
+    assert.equal(refreshSaid(log, "a", { ...update, sessionId: "chat-2" }, 11_000, "done"), log);
+    assert.equal(refreshSaid(log, "a", update, 11_000, "working"), log);
+    assert.equal(refreshSaid(log, "a", { ...update, said: null }, 11_000, "idle"), log);
+    assert.equal(refreshSaid(later, "a", update, 11_500, "idle"), later);
   });
 });
 

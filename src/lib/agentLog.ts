@@ -21,6 +21,7 @@
 
 import { REWAIT_MS } from "./agentNotify.ts";
 import { awakeProjects } from "./parking.ts";
+import { isParked } from "./parking.ts";
 import type { Deck, Pane, PaneStatus, Project } from "./types.ts";
 
 export type LogKind = "asked" | "failed" | "finished" | "exited";
@@ -45,8 +46,13 @@ export interface AgentLogEntry {
   /**
    * The agent's last message when it happened, from the activity trail. Null
    * for a pane Keel keeps no trail for: nothing here reads the screen for it.
+   * The trail is read about once a second and a turn's end is seen within a
+   * third of one, so this is brought up to date for a few seconds after
+   * (`refreshSaid`).
    */
   said: string | null;
+  /** The conversation the pane had linked then, which `said` must come from. */
+  sessionId?: string;
   /** You have been to its pane since. */
   seen: boolean;
 }
@@ -62,7 +68,7 @@ export interface LogView {
   closing: Record<string, true>;
   turnStart: Record<string, number>;
   /** What each followed agent last said (`lib/trail.ts`); absent in a view with no trails. */
-  trail?: Record<string, { said: string | null }>;
+  trail?: Record<string, { said: string | null; sessionId?: string }>;
 }
 
 interface Placed {
@@ -127,6 +133,10 @@ export function logChanges(
   const entries: AgentLogEntry[] = [];
   const add = (where: Placed, kind: LogKind, agentId: string | null, title: string) => {
     const start = after.turnStart[where.pane.id] ?? before.turnStart[where.pane.id];
+    const trail = after.trail?.[where.pane.id] ?? before.trail?.[where.pane.id];
+    const pane = where.pane;
+    const sessionId = trail?.sessionId ??
+      (pane.sessionReady && pane.sessionId ? pane.sessionId : undefined);
     entries.push({
       id: `${now.toString(36)}-${(sequence++).toString(36)}`,
       paneId: where.pane.id,
@@ -140,6 +150,7 @@ export function logChanges(
       at: now,
       turnMs: start === undefined ? null : Math.max(0, now - start),
       said: after.trail?.[where.pane.id]?.said ?? before.trail?.[where.pane.id]?.said ?? null,
+      ...(sessionId ? { sessionId } : {}),
       seen: false,
     });
   };
@@ -191,6 +202,79 @@ export function markSeen(log: AgentLogEntry[], paneId: string): AgentLogEntry[] 
 /** Entries no visit has seen yet. */
 export function unseenCount(log: readonly AgentLogEntry[]): number {
   return log.reduce((count, entry) => count + (entry.seen ? 0 : 1), 0);
+}
+
+/** Where an entry's pane is now: still open, asleep with its parked project, or closed. */
+export type EntryPlace = "open" | "parked" | "closed";
+
+/** Every pane there is, and whether its project is parked. */
+export function panePlaces(projects: readonly Project[]): Map<string, Exclude<EntryPlace, "closed">> {
+  const places = new Map<string, Exclude<EntryPlace, "closed">>();
+  for (const project of projects) {
+    for (const deck of project.decks) {
+      for (const paneId of Object.keys(deck.panes)) {
+        places.set(paneId, isParked(project) ? "parked" : "open");
+      }
+    }
+  }
+  return places;
+}
+
+export function entryPlace(
+  places: ReadonlyMap<string, Exclude<EntryPlace, "closed">>,
+  paneId: string,
+): EntryPlace {
+  return places.get(paneId) ?? "closed";
+}
+
+/**
+ * Entries for panes there is no going to any more — closed, or parked with
+ * their project — marked seen. A visit is what marks an entry seen, and these
+ * can have none, so without this the History count could never reach zero.
+ * The same array when there was nothing to mark.
+ */
+export function markUnreachableSeen(
+  log: AgentLogEntry[],
+  projects: readonly Project[],
+): AgentLogEntry[] {
+  const places = panePlaces(projects);
+  const away = (entry: AgentLogEntry) => !entry.seen && entryPlace(places, entry.paneId) !== "open";
+  if (!log.some(away)) return log;
+  return log.map((entry) => (away(entry) ? { ...entry, seen: true } : entry));
+}
+
+/**
+ * How long after an entry the trail can still say what the agent said then.
+ * The trail is read about once a second, and Keel sees a turn end within a
+ * third of one, so an entry written at the end often caught the line before
+ * the last ("Let me run the tests" for "All 42 pass").
+ */
+export const SAID_SETTLE_MS = 5_000;
+
+/**
+ * `log` with the entries `paneId` logged in the last `SAID_SETTLE_MS` saying
+ * what its trail says now — only for the conversation each was logged in, and
+ * only while no new turn is running, whose words would be about something
+ * else. The same array when nothing changed.
+ */
+export function refreshSaid(
+  log: AgentLogEntry[],
+  paneId: string,
+  trail: { sessionId: string; said: string | null },
+  now: number,
+  status: PaneStatus,
+): AgentLogEntry[] {
+  const said = trail.said;
+  if (!said || status === "working") return log;
+  const stale = (entry: AgentLogEntry) =>
+    entry.paneId === paneId &&
+    entry.kind !== "exited" &&
+    entry.sessionId === trail.sessionId &&
+    now >= entry.at &&
+    now - entry.at <= SAID_SETTLE_MS &&
+    entry.said !== said;
+  if (!log.some(stale)) return log;
+  return log.map((entry) => (stale(entry) ? { ...entry, said } : entry));
 }
 
 // ---- While you were away ----------------------------------------------------

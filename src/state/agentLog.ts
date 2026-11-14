@@ -23,9 +23,12 @@ import {
   awaySummary,
   logChanges,
   markSeen,
+  markUnreachableSeen,
+  refreshSaid,
   type AgentLogEntry,
   type AwaySummary,
 } from "../lib/agentLog.ts";
+import type { PaneTrail } from "../lib/trail.ts";
 import { BOARD_WINDOW, MAIN_WINDOW } from "../lib/screens.ts";
 import { AWAY_DELAY_MS } from "../lib/windowFocus.ts";
 import { onBoardClosed, onScreenClosed, onWindowFocus } from "../lib/windows.ts";
@@ -61,6 +64,8 @@ function visitMoved(state: KeelState, previous: KeelState): boolean {
 /** Keep the log. Main window only. Returns the teardown. */
 export function startAgentLog(): () => void {
   let pending: AgentLogEntry[] = [];
+  /** Trails that changed since the last write, by pane: they may finish an entry's `said`. */
+  let trails = new Map<string, PaneTrail>();
   let queued = false;
 
   /** The pane you are at, while some Keel window has the keyboard. */
@@ -81,6 +86,21 @@ export function startAgentLog(): () => void {
       pending = [];
       useKeel.setState((state) => ({ agentLog: appendLog(state.agentLog, entries) }));
     }
+    if (trails.size > 0) {
+      const changed = trails;
+      trails = new Map();
+      const state = useKeel.getState();
+      const now = Date.now();
+      let log = state.agentLog;
+      for (const [paneId, trail] of changed) {
+        log = refreshSaid(log, paneId, trail, now, state.status[paneId] ?? "idle");
+      }
+      if (log !== state.agentLog) useKeel.setState({ agentLog: log });
+    }
+    // A pane closed or parked can never be visited: nothing of it stays unseen.
+    const state = useKeel.getState();
+    const reachable = markUnreachableSeen(state.agentLog, state.projects);
+    if (reachable !== state.agentLog) useKeel.setState({ agentLog: reachable });
     // After the write: an agent that asks while you are at it was seen asking.
     noteVisit();
   };
@@ -112,6 +132,12 @@ export function startAgentLog(): () => void {
           schedule();
         }
       }
+    }
+    if (state.trail !== previous.trail) {
+      for (const [paneId, trail] of Object.entries(state.trail)) {
+        if (trail !== previous.trail[paneId]) trails.set(paneId, trail);
+      }
+      if (trails.size > 0) schedule();
     }
     if (visitMoved(state, previous)) schedule();
   });
