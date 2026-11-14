@@ -17,9 +17,11 @@ export type LayoutNode =
 /**
  * What a pane's agent is doing, inferred from live turn and prompt evidence.
  * Plain shells are always `idle`; `done` means a supported agent returned to
- * its prompt after working and you have not been back to it since.
+ * its prompt after working and you have not been back to it since. `failed`
+ * is the same for a turn the agent's own hooks reported as ending on an error
+ * (an API failure, a usage limit) — never guessed from the screen.
  */
-export type PaneStatus = "idle" | "working" | "waiting" | "done";
+export type PaneStatus = "idle" | "working" | "waiting" | "done" | "failed";
 
 /** Things a terminal reports that explain the output that follows them. */
 export type PaneActivity = "input" | "resize" | "spawn";

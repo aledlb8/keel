@@ -22,6 +22,7 @@ import {
 import * as backend from "../lib/backend.ts";
 import type { DropZone } from "../lib/dock.ts";
 import { lookingAt, waitingPanes } from "../lib/island.ts";
+import { louder, type Attention } from "../lib/paneStatus.ts";
 import {
   readKeybindingOverrides,
   setKeybindingOverrides,
@@ -860,23 +861,17 @@ export function activeDeck(project: Project | null | undefined): Deck | null {
 }
 
 /** The most notable agent state on a deck. Never "idle". */
-export type Attention = Exclude<PaneStatus, "idle">;
+export type { Attention };
 
 export function deckAttention(
   deck: Deck,
   status: Record<string, PaneStatus>,
 ): Attention | null {
-  // A blocked agent needs attention before ongoing or completed work.
-  const rank: Record<Attention, number> = {
-    working: 2,
-    waiting: 3,
-    done: 1,
-  };
+  // A blocked or failed agent needs attention before ongoing or completed work.
   let best: Attention | null = null;
   for (const paneId of Object.keys(deck.panes)) {
     const state = status[paneId] ?? "idle";
-    if (state === "idle") continue;
-    if (!best || rank[state] > rank[best]) best = state;
+    if (state !== "idle") best = louder(best, state);
   }
   return best;
 }
@@ -1154,10 +1149,14 @@ export const useKeel = create<KeelState>((set, get) => {
     return mainDeckOf(project, get().screens) ?? activeDeck(project);
   }
 
-  /** Looking at a finished agent — focusing it, typing into it — clears "done". */
+  /**
+   * Looking at a finished agent — focusing it, typing into it — clears "done",
+   * and "failed" the same way.
+   */
   function acknowledge(paneId: string) {
     activity.get(paneId)?.acknowledge();
-    if (get().status[paneId] !== "done") return;
+    const current = get().status[paneId];
+    if (current !== "done" && current !== "failed") return;
     set((state) => {
       const doneAt = { ...state.doneAt };
       delete doneAt[paneId];
@@ -3072,7 +3071,10 @@ export const useKeel = create<KeelState>((set, get) => {
       }
       get().bindSession(paneId, event.sessionId);
       const identityChanged = pane.agentId !== event.agentId || pane.sessionId !== event.sessionId;
-      if (identityChanged || ["working", "progress", "waiting", "cancelled", "failed", "ended"].includes(event.kind)) {
+      // A turn that failed is news for you, like a finished one. Neither the
+      // failure itself nor tool teardown after it may acknowledge it.
+      if ((identityChanged || ["working", "progress", "waiting", "cancelled", "failed", "ended"].includes(event.kind)) &&
+        !entry.stoppedOnError) {
         acknowledge(paneId);
       }
     },
@@ -3232,7 +3234,7 @@ export function startAttentionTracking(): () => void {
           }
 
           next[paneId] = current;
-          if (current === "done" || current === "waiting") {
+          if (current === "done" || current === "waiting" || current === "failed") {
             nextDoneAt[paneId] =
               previous === current ? (state.doneAt[paneId] ?? now) : now;
           }

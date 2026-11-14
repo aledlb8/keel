@@ -41,6 +41,8 @@ const STATUS_WORDS: Record<PaneStatus, string> = {
   working: "working",
   waiting: "waiting for input",
   done: "done",
+  // Reported like a finished turn: the agent is back at its prompt.
+  failed: "done",
 };
 
 function agentName(agents: Agent[], id: string | null): string {
@@ -207,7 +209,7 @@ export function paneChanges(
   for (const [paneId, current] of Object.entries(after.status)) {
     const previous = before.status[paneId] ?? "idle";
     if (previous === current) continue;
-    if (current === "done") changes.push({ paneId, kind: "done" });
+    if (current === "done" || current === "failed") changes.push({ paneId, kind: "done" });
     else if (current === "waiting") changes.push({ paneId, kind: "waiting" });
     else if (current === "idle" && previous === "working" && followed.has(paneId)) {
       changes.push({ paneId, kind: "done" });

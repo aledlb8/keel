@@ -14,6 +14,7 @@ const STATUS_COLOR: Record<PaneStatus, string> = {
   working: "var(--keel-working)",
   waiting: "var(--keel-working)",
   done: "var(--keel-done)",
+  failed: "var(--keel-dead)",
   idle: "var(--keel-idle)",
 };
 
@@ -21,6 +22,7 @@ export const STATUS_LABEL: Record<PaneStatus, string | undefined> = {
   working: "Working",
   waiting: "Waiting for input",
   done: "Done",
+  failed: "Stopped on an error",
   idle: undefined,
 };
 

@@ -52,6 +52,7 @@ const BADGE: Record<Attention, string> = {
   working: "var(--keel-working)",
   waiting: "var(--keel-working)",
   done: "var(--keel-done)",
+  failed: "var(--keel-dead)",
 };
 
 function tileDelay(index: number): CSSProperties {

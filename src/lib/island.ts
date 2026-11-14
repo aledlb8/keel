@@ -11,6 +11,7 @@
  *  - **What did you mean?** A small, forgiving matcher for the switcher.
  */
 
+import { needsYou, type NeedsYou } from "./paneStatus.ts";
 import type { PaneStatus, Project } from "./types";
 
 /** A terminal, with everything needed to name it and to go to it. */
@@ -27,7 +28,9 @@ export interface PaneRef {
 }
 
 export interface WaitingPane extends PaneRef {
-  /** When it finished. */
+  /** Why it is waiting on you. */
+  status: NeedsYou;
+  /** Since when: it asked, failed or finished. */
   since: number;
 }
 
@@ -79,8 +82,12 @@ export function waitingPanes(
   watching: string | null,
 ): WaitingPane[] {
   return paneRefs(projects)
-    .filter((ref) => (status[ref.paneId] === "done" || status[ref.paneId] === "waiting") && ref.paneId !== watching)
-    .map((ref) => ({ ...ref, since: doneAt[ref.paneId] ?? 0 }))
+    .flatMap((ref) => {
+      const state = status[ref.paneId];
+      return needsYou(state) && ref.paneId !== watching
+        ? [{ ...ref, status: state, since: doneAt[ref.paneId] ?? 0 }]
+        : [];
+    })
     .sort((a, b) => a.since - b.since);
 }
 

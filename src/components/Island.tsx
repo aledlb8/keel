@@ -69,6 +69,7 @@ import {
 } from "@/lib/island";
 import { shortcutKeys, withShortcut } from "@/lib/keymap";
 import { monogram } from "@/lib/monogram";
+import { needsYouPhrase } from "@/lib/paneStatus";
 import { agentAccent } from "@/lib/tokens";
 import { cn } from "@/lib/utils";
 import type { Agent } from "@/lib/types";
@@ -329,7 +330,7 @@ export function Island({ actions, onNavigate }: IslandProps) {
         break;
       }
       const many = waiting.length > 1;
-      const activityLabel = status[lead.paneId] === "waiting" ? "needs input" : "finished";
+      const activityLabel = needsYouPhrase(lead.status);
       contentKey = many ? `arrival:${waiting.length}` : `arrival:${lead.paneId}`;
       label = many
         ? `${waiting.length} agents waiting`

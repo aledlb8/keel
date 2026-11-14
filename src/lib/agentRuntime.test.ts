@@ -68,6 +68,49 @@ it("pasting an escape or newline is not an interruption or a turn", () => {
   assert.equal(runtime.status("working", 5, false), "done");
 });
 
+it("a turn that stops on an error stays failed until it is seen or a new turn starts", () => {
+  const runtime = new AgentRuntime();
+  runtime.event(event("working", 1));
+  runtime.event(event("failed", 2));
+  assert.equal(runtime.stoppedOnError, true);
+  assert.equal(runtime.status("working", 0, false), "failed");
+  assert.equal(runtime.status("failed", 1, false), "failed");
+  runtime.event(event("progress", 3));
+  runtime.event(event("completed", 4));
+  assert.equal(runtime.status("failed", 2, false), "failed");
+  runtime.acknowledge();
+  assert.equal(runtime.status("failed", 3, false), "idle");
+
+  runtime.event(event("working", 5, { turnId: "turn-b" }));
+  runtime.event(event("failed", 6, { turnId: "turn-b" }));
+  runtime.event(event("working", 7, { turnId: "turn-c" }));
+  assert.equal(runtime.stoppedOnError, false);
+  assert.equal(runtime.status("failed", 4, false), "working");
+});
+
+it("a failure seen as it happens, or with no turn under way, marks nothing", () => {
+  const watched = new AgentRuntime();
+  watched.event(event("working", 1));
+  watched.event(event("failed", 2));
+  assert.equal(watched.status("working", 0, true), "idle");
+  assert.equal(watched.status("idle", 1, false), "idle");
+
+  const between = new AgentRuntime();
+  between.event(event("session", 1));
+  between.event(event("failed", 2));
+  assert.equal(between.stoppedOnError, false);
+  assert.equal(between.status("idle", 0, false), "idle");
+});
+
+it("an error reported after a local interrupt is a cancellation", () => {
+  const runtime = new AgentRuntime();
+  runtime.event(event("working", 1));
+  runtime.input("\x1b", 0);
+  runtime.event(event("failed", 2));
+  assert.equal(runtime.stoppedOnError, false);
+  assert.equal(runtime.status("working", 1, false), "idle");
+});
+
 it("every provider tolerates watcher-start arriving anywhere in a fast hook turn", () => {
   for (const agentId of ["claude", "codex", "grok", "opencode"]) {
     for (let position = 0; position <= 3; position++) {

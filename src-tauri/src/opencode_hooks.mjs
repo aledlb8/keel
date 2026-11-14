@@ -33,7 +33,11 @@ export async function KeelStatus({ client } = {}) {
         else if (p.status?.type === "retry") name = "PostToolUse";
         else return;
         break;
-      case "session.error": name = "SessionError"; break;
+      // Pressing Esc aborts the turn and reports it as an error. That is a
+      // cancellation, not a failure.
+      case "session.error":
+        name = p.error?.name === "MessageAbortedError" ? "StopCancelled" : "SessionError";
+        break;
       case "permission.asked": case "question.asked": name = "PermissionRequest"; break;
       case "permission.replied": case "question.replied": case "question.rejected":
         name = "PostToolUse"; break;

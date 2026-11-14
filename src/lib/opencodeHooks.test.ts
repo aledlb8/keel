@@ -66,6 +66,22 @@ it("captures a new root immediately and does no work for token deltas", async ()
   assert.deepEqual(posted, [{ session_id: "fresh", hook_event_name: "SessionStart" }]);
 });
 
+it("reports an aborted turn as cancelled and any other session error as a failure", async () => {
+  const plugin = await makePlugin({ client: { session: { get: async () => ({ data: { id: "root" } }) } } });
+  await plugin.event!({ event: { type: "session.error", properties: {
+    sessionID: "root", error: { name: "MessageAbortedError", data: { message: "Aborted" } },
+  } } });
+  await plugin.event!({ event: { type: "session.error", properties: {
+    sessionID: "root", error: { name: "APIError", data: { message: "Rate limited" } },
+  } } });
+  await plugin.event!({ event: { type: "session.error", properties: { sessionID: "root" } } });
+  assert.deepEqual(posted, [
+    { session_id: "root", hook_event_name: "StopCancelled" },
+    { session_id: "root", hook_event_name: "SessionError" },
+    { session_id: "root", hook_event_name: "SessionError" },
+  ]);
+});
+
 it("ignores unknown statuses and preserves retry/permission replies as progress", async () => {
   const plugin = await makePlugin({ client: { session: { get: async () => ({ data: { id: "root" } }) } } });
   for (const type of [undefined, "future-status", "retry"]) {

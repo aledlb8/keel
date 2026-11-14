@@ -42,6 +42,7 @@ import {
   ContextMenuContent,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { louder } from "@/lib/paneStatus";
 import { agentAccent } from "@/lib/tokens";
 import { listPanes } from "@/lib/tree";
 import { cn } from "@/lib/utils";
@@ -103,10 +104,7 @@ export function projectAttention(
 ): Attention | null {
   let best: Attention | null = null;
   for (const deck of project.decks) {
-    const attention = deckAttention(deck, status);
-    if (attention === "waiting") return attention;
-    if (attention === "working") best = attention;
-    best ??= attention;
+    best = louder(best, deckAttention(deck, status));
   }
   return best;
 }

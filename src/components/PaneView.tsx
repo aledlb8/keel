@@ -146,12 +146,13 @@ export const PaneView = memo(function PaneView({
   const handoffPhase = useHandoff((state) => state.running[pane.id] ?? null);
   const handsOff = canHandOff(pane);
   // An agent back at its prompt is ready to hand off: unseen if it finished
-  // behind your back, or the one you're working in.
+  // behind your back — or stopped on an error, a usage limit say, which is
+  // exactly when another agent should pick it up — or the one you're working in.
   const finished =
     handsOff &&
     !exited &&
     pane.resumeAgent &&
-    (status === "done" || (focused && (status ?? "idle") === "idle"));
+    (status === "done" || status === "failed" || (focused && (status ?? "idle") === "idle"));
   /** An editor pane: files instead of a process, in the same window. */
   const isEditor = pane.editor !== undefined;
 

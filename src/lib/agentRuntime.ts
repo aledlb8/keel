@@ -21,6 +21,12 @@ export class AgentRuntime {
   private phase: Phase = "idle";
   private protocol = false;
   private completion = false;
+  /**
+   * The agent's own hooks said this turn ended on an error, and you have not
+   * been back since. Unlike `completion` it is not spent by being shown: late
+   * tool teardown after the failure must not clear it either.
+   */
+  private failure = false;
   private interrupted = false;
   private revision = 0;
 
@@ -28,6 +34,8 @@ export class AgentRuntime {
   get needsScreen(): boolean { return !this.protocol || this.interrupted; }
   get processRevision(): number { return this.revision; }
   get hasOwner(): boolean { return this.agentId !== undefined; }
+  /** A failed turn is waiting to be seen. Events after it are not news about it. */
+  get stoppedOnError(): boolean { return this.failure; }
 
   /** False means a delayed process observation, not a new owner. */
   observeProcess(agentId: string, processId?: string): boolean {
@@ -63,6 +71,7 @@ export class AgentRuntime {
     this.phase = "idle";
     this.protocol = false;
     this.completion = false;
+    this.failure = false;
     this.interrupted = false;
     this.screenActivity = new AgentActivity();
     // Sequence belongs to the shell channel and survives CLI exits.
@@ -83,6 +92,7 @@ export class AgentRuntime {
     if (this.sessionId !== event.sessionId) {
       this.phase = "idle";
       this.completion = false;
+      this.failure = false;
       this.interrupted = false;
       this.turnId = undefined;
       this.retiredTurns.clear();
@@ -105,6 +115,7 @@ export class AgentRuntime {
         this.phase = "working";
         this.interrupted = false;
         this.completion = false;
+        this.failure = false;
         break;
       case "progress": case "waiting":
         // Late tool teardown cannot resurrect a failed/cancelled turn.
@@ -118,7 +129,19 @@ export class AgentRuntime {
           this.phase = this.interrupted ? "cancelled" : "completed";
         }
         break;
-      case "cancelled": case "failed": case "ended":
+      case "failed":
+        // Only a live turn can stop on an error. After a local Esc or Ctrl+C
+        // the error is the interruption itself (OpenCode reports an abort as
+        // a session error): that turn was cancelled, not failed.
+        if ((this.phase === "working" || this.phase === "waiting") && !this.interrupted) {
+          this.failure = true;
+          this.phase = "failed";
+        } else {
+          this.phase = this.interrupted ? "cancelled" : "failed";
+        }
+        this.completion = false;
+        break;
+      case "cancelled": case "ended":
         this.phase = event.kind;
         this.completion = false;
         break;
@@ -126,7 +149,11 @@ export class AgentRuntime {
     return true;
   }
 
-  acknowledge(): void { this.completion = false; }
+  /** You have been back to this pane: nothing it finished or failed is news any more. */
+  acknowledge(): void {
+    this.completion = false;
+    this.failure = false;
+  }
 
   input(data: string, now: number): "submit" | "input" | "report" {
     const signal = this.screenActivity.input(data, now);
@@ -156,6 +183,11 @@ export class AgentRuntime {
     if (this.completion) {
       this.completion = false;
       return watching ? "idle" : "done";
+    }
+    if (this.failure) {
+      // Like a completion: one that happens in front of you was seen.
+      if (watching) this.failure = false;
+      return watching ? "idle" : "failed";
     }
     return previous === "done" ? "done" : "idle";
   }

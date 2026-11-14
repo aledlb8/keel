@@ -118,6 +118,71 @@ it("terminal failure remains terminal when a winding-down tool reports progress"
   hook("progress", 3);
   hook("completed", 4);
   tick();
+  assert.equal(state().status.agent, "failed");
+  hook("progress", 5);
+  tick();
+  assert.equal(state().status.agent, "failed");
+});
+
+it("a failed turn stays marked until you go back to it, and F8 reaches it", () => {
+  activeTerminal = null;
+  hook("working", 1);
+  hook("failed", 2);
+  tick();
+  assert.equal(state().status.agent, "failed");
+  const failedAt = state().doneAt.agent;
+  assert.equal(typeof failedAt, "number");
+  tick(60_000);
+  assert.equal(state().status.agent, "failed");
+  assert.equal(state().doneAt.agent, failedAt);
+  useKeel.setState({ activeProjectId: null });
+  assert.equal(state().jumpToNextWaiting(), "agent");
+  tick();
+  assert.equal(state().status.agent, "idle");
+  assert.deepEqual(state().doneAt, {});
+});
+
+it("typing into a failed pane clears it, and the next turn starts clean", () => {
+  hook("working", 1);
+  hook("failed", 2);
+  tick();
+  assert.equal(state().status.agent, "failed");
+  state().noteActivity("agent", "input", "\x1b[I");
+  tick();
+  assert.equal(state().status.agent, "failed");
+  state().noteActivity("agent", "input", "r");
+  assert.equal(state().status.agent, "idle");
+  tick();
+  assert.equal(state().status.agent, "idle");
+  hook("working", 3);
+  hook("completed", 4);
+  tick();
+  assert.equal(state().status.agent, "done");
+});
+
+it("a failure in the terminal you are watching is already seen", () => {
+  focused = true;
+  hook("working", 1);
+  hook("failed", 2);
+  tick();
+  assert.equal(state().status.agent, "idle");
+  assert.deepEqual(state().doneAt, {});
+});
+
+it("an error after you press Esc is a cancelled turn, not a failure", () => {
+  hook("working", 1);
+  state().noteActivity("agent", "input", "\x1b");
+  hook("failed", 2);
+  hook("completed", 3);
+  tick(10_000);
+  assert.equal(state().status.agent, "idle");
+  assert.deepEqual(state().doneAt, {});
+});
+
+it("an error with no turn under way marks nothing", () => {
+  hook("session", 1);
+  hook("failed", 2);
+  tick();
   assert.equal(state().status.agent, "idle");
 });
 
@@ -203,7 +268,7 @@ it("rejects old-generation and out-of-order events before binding their IDs", ()
   assert.equal(state().status.agent, "idle");
 });
 
-for (const end of ["cancelled", "failed", "ended"] as const) {
+for (const end of ["cancelled", "ended"] as const) {
   it(`does not announce success for a ${end} hook turn`, () => {
     hook("working", 1);
     hook(end, 2);
@@ -212,6 +277,13 @@ for (const end of ["cancelled", "failed", "ended"] as const) {
     assert.deepEqual(state().doneAt, {});
   });
 }
+
+it("does not announce success for a failed hook turn", () => {
+  hook("working", 1);
+  hook("failed", 2);
+  tick();
+  assert.equal(state().status.agent, "failed");
+});
 
 it("suppresses completion after Ctrl+C even if a winding-down tool emits progress", () => {
   hook("working", 1);
