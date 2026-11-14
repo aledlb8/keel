@@ -3,12 +3,23 @@
 //! Keel does not mint credentials. Each vendor's own CLI already wrote an auth
 //! file; we read it and call the same quota endpoint that CLI uses for `/usage`
 //! or `/status`. Agents with no reachable quota API are omitted from the snapshot.
+//!
+//! Those auth files belong to the CLIs, and Keel only ever reads them. Claude,
+//! Codex and Grok hand out a new refresh token with every refresh; Keel used to
+//! refresh when a token had expired and write the new pair back, leaving the
+//! file's expiry stale and racing any CLI that was running with the old pair in
+//! memory — the next refresh that CLI made would spend a token that was already
+//! spent. Now an expired sign-in is reported as expired, and the CLI renews it
+//! the next time it runs. Gemini's Google sign-in does not rotate its refresh
+//! token, so Keel still gets itself a short-lived access token from it, in
+//! memory only; the file is never touched.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -21,13 +32,15 @@ use crate::pty::home_dir;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// A token is only taken as expired this long after its recorded expiry, so
+/// clocks that disagree a little do not hide a working sign-in.
+const EXPIRY_GRACE_MS: u64 = 60_000;
+
+const UNREACHABLE: &str = "Couldn't reach the usage service.";
+
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-const CLAUDE_REFRESH_URL: &str = "https://console.anthropic.com/v1/oauth/token";
-const CLAUDE_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
-const CODEX_REFRESH_URL: &str = "https://auth.openai.com/oauth/token";
-const CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CfXlEnXFCNko";
 
 const GEMINI_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GEMINI_LOAD_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
@@ -39,8 +52,6 @@ const GEMINI_CLIENT_SECRET: &str = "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";
 
 const GROK_CREDITS_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 const GROK_MONTHLY_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing";
-const GROK_REFRESH_URL: &str = "https://auth.x.ai/oauth2/token";
-const GROK_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 
 const OPENCODE_GO_USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 
@@ -88,15 +99,49 @@ pub struct UsageSnapshot {
 
 struct Creds {
     access: String,
-    refresh: Option<String>,
+    /// When the access token stops working, as the CLI recorded it.
+    expires_at: Option<u64>,
     extra: HeaderMap,
 }
 
+impl Creds {
+    fn expired(&self, now: u64) -> bool {
+        self.expires_at
+            .is_some_and(|at| at.saturating_add(EXPIRY_GRACE_MS) <= now)
+    }
+}
+
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    millis(SystemTime::now())
+}
+
+fn millis(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn expired_message(name: &str) -> String {
+    format!("Sign-in expired. Run {name} to renew it.")
+}
+
+fn http_message(status: u16) -> String {
+    match status {
+        429 => "Too many usage checks. Trying again shortly.".into(),
+        500..=599 => format!("The usage service is having trouble (HTTP {status})."),
+        _ => format!("Usage check failed (HTTP {status})."),
+    }
+}
+
+/// The `exp` claim of a JWT access token, in ms. Codex records no expiry of
+/// its own, but its token says when it ends.
+fn jwt_expiry(token: &str) -> Option<u64> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    json_time_ms(claims.get("exp"))
 }
 
 fn clamp_percent(value: f64) -> f64 {
@@ -321,166 +366,6 @@ fn json_access_token(value: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|token| !token.is_empty())
         .map(str::to_string)
-}
-
-struct Refreshed {
-    access: String,
-    refresh: Option<String>,
-}
-
-fn json_refreshed(value: &Value) -> Option<Refreshed> {
-    Some(Refreshed {
-        access: json_access_token(value)?,
-        refresh: value
-            .get("refresh_token")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-            .map(str::to_string),
-    })
-}
-
-fn unique_temp(file: &Path) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let name = file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "creds.json".into());
-    file.with_file_name(format!("{name}.{}.{stamp}.tmp", std::process::id()))
-}
-
-fn write_atomic(file: &Path, text: &str) -> Result<(), String> {
-    let temp = unique_temp(file);
-    {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut out = opts.open(&temp).map_err(|err| err.to_string())?;
-        out.write_all(text.as_bytes()).map_err(|err| {
-            let _ = fs::remove_file(&temp);
-            err.to_string()
-        })?;
-        out.sync_all().map_err(|err| {
-            let _ = fs::remove_file(&temp);
-            err.to_string()
-        })?;
-    }
-    fs::rename(&temp, file).map_err(|err| {
-        let _ = fs::remove_file(&temp);
-        err.to_string()
-    })
-}
-
-fn persist_updated_json(
-    path: &Path,
-    update: impl FnOnce(&mut Value) -> Option<()>,
-) -> Result<(), String> {
-    let mut root = read_json(path).ok_or_else(|| "credentials file missing".to_string())?;
-    update(&mut root).ok_or_else(|| "could not update token fields".to_string())?;
-    let text = serde_json::to_string_pretty(&root).map_err(|err| err.to_string())?;
-    write_atomic(path, &text)
-}
-
-fn first_present<'a>(object: &Value, keys: &[&'a str]) -> Option<&'a str> {
-    keys.iter().copied().find(|key| object.get(*key).is_some())
-}
-
-fn set_token_fields(
-    object: &mut Value,
-    access_key: &str,
-    refresh_key: &str,
-    access: &str,
-    refresh: Option<&str>,
-) -> Option<()> {
-    let map = object.as_object_mut()?;
-    map.insert(access_key.to_string(), Value::String(access.to_string()));
-    if let Some(refresh) = refresh {
-        map.insert(refresh_key.to_string(), Value::String(refresh.to_string()));
-    }
-    Some(())
-}
-
-/// Persist rotated OAuth tokens. Failure means the new access token must
-/// not be used — otherwise a rotated refresh token is consumed without a
-/// replacement on disk.
-fn persist_refresh(
-    persist: impl FnOnce(&str, Option<&str>) -> Result<(), String>,
-    tokens: Refreshed,
-) -> Option<String> {
-    persist(&tokens.access, tokens.refresh.as_deref()).ok()?;
-    Some(tokens.access)
-}
-
-fn persist_claude(home: &Path, access: &str, refresh: Option<&str>) -> Result<(), String> {
-    persist_updated_json(&home.join(".credentials.json"), |root| {
-        let root_key = first_present(root, &["claudeAiOauth", "claude_ai_oauth"])?;
-        if !root.get(root_key).is_some_and(Value::is_object) {
-            return None;
-        }
-        let oauth = root.get_mut(root_key)?;
-        let access_key =
-            first_present(oauth, &["accessToken", "access_token"]).unwrap_or("accessToken");
-        let refresh_key =
-            first_present(oauth, &["refreshToken", "refresh_token"]).unwrap_or("refreshToken");
-        set_token_fields(oauth, access_key, refresh_key, access, refresh)
-    })
-}
-
-fn persist_codex(home: &Path, access: &str, refresh: Option<&str>) -> Result<(), String> {
-    persist_updated_json(&home.join("auth.json"), |root| {
-        let target = if root.get("tokens").is_some() {
-            root.get_mut("tokens")?
-        } else {
-            root
-        };
-        if !target.is_object() {
-            return None;
-        }
-        set_token_fields(target, "access_token", "refresh_token", access, refresh)
-    })
-}
-
-fn persist_gemini(home: &Path, access: &str, refresh: Option<&str>) -> Result<(), String> {
-    persist_updated_json(&home.join("oauth_creds.json"), |root| {
-        if !root.is_object() {
-            return None;
-        }
-        set_token_fields(root, "access_token", "refresh_token", access, refresh)
-    })
-}
-
-fn persist_grok(home: &Path, access: &str, refresh: Option<&str>) -> Result<(), String> {
-    persist_updated_json(&home.join("auth.json"), |root| {
-        let top_level = root
-            .get("access_token")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-            .is_some();
-        if top_level {
-            return set_token_fields(root, "access_token", "refresh_token", access, refresh);
-        }
-        let map = root.as_object_mut()?;
-        for value in map.values_mut() {
-            let has_key = value
-                .get("key")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|token| !token.is_empty())
-                .is_some();
-            if has_key {
-                return set_token_fields(value, "key", "refresh_token", access, refresh);
-            }
-        }
-        None
-    })
 }
 
 fn failed(query: &UsageAgentQuery, error: impl Into<String>) -> AgentUsage {
@@ -763,7 +648,7 @@ fn claude_creds(home: &Path) -> Option<Creds> {
             .get("claudeAiOauth")
             .or_else(|| value.get("claude_ai_oauth"))
     });
-    let access = oauth
+    let from_file = oauth
         .and_then(|value| {
             value
                 .get("accessToken")
@@ -772,21 +657,16 @@ fn claude_creds(home: &Path) -> Option<Creds> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|token| !token.is_empty())
-        .map(str::to_string)
-        .or_else(claude_keychain_token)?;
-    let refresh = oauth
-        .and_then(|value| {
-            value
-                .get("refreshToken")
-                .or_else(|| value.get("refresh_token"))
-        })
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
         .map(str::to_string);
+    // The recorded expiry only describes the token that came from the file.
+    let expires_at = from_file
+        .as_ref()
+        .and(oauth)
+        .and_then(|value| json_time_ms(value.get("expiresAt").or_else(|| value.get("expires_at"))));
+    let access = from_file.or_else(claude_keychain_token)?;
     Some(Creds {
         access,
-        refresh,
+        expires_at,
         extra: HeaderMap::new(),
     })
 }
@@ -819,84 +699,76 @@ fn claude_keychain_token() -> Option<String> {
     }
 }
 
-fn claude_last_limits(home: &Path) -> Vec<UsageWindow> {
-    let path = home.join("last_rate_limits.json");
-    read_json(&path)
-        .map(|value| parse_claude_usage(&value))
-        .unwrap_or_default()
+/// Numbers Claude left on disk, dated by when the file was written — never by
+/// when Keel happened to read it.
+struct Saved {
+    windows: Vec<UsageWindow>,
+    at: u64,
 }
 
-fn refresh_claude(client: &Client, refresh: &str) -> Option<Refreshed> {
-    let body = json!({
-        "grant_type": "refresh_token",
-        "refresh_token": refresh,
-        "client_id": CLAUDE_CLIENT_ID,
-    });
-    let mut headers = HeaderMap::new();
-    headers.insert("Content-Type", HeaderValue::from_static("application/json"));
-    headers.insert("Accept", HeaderValue::from_static("application/json"));
-    let (status, value) = send_json(
-        client,
-        reqwest::Method::POST,
-        CLAUDE_REFRESH_URL,
-        &headers,
-        Some(&body),
-    )
-    .ok()?;
-    if status >= 400 {
-        return None;
+fn claude_saved(home: &Path) -> Option<Saved> {
+    let path = home.join("last_rate_limits.json");
+    let at = std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .map(millis)?;
+    let windows = parse_claude_usage(&read_json(&path)?);
+    (!windows.is_empty()).then_some(Saved { windows, at })
+}
+
+fn claude_live(
+    client: &Client,
+    creds: &Creds,
+    query: &UsageAgentQuery,
+) -> Result<AgentUsage, String> {
+    if creds.expired(now_ms()) {
+        return Err(expired_message(&query.name));
     }
-    json_refreshed(&value)
+    let headers = header_map(&[
+        ("Authorization", &format!("Bearer {}", creds.access)),
+        ("anthropic-beta", "oauth-2025-04-20"),
+        ("User-Agent", "claude-code/2.1.0"),
+        ("Accept", "application/json"),
+    ]);
+    match send_json(
+        client,
+        reqwest::Method::GET,
+        CLAUDE_USAGE_URL,
+        &headers,
+        None,
+    ) {
+        Ok((200, value)) => ok(query, None, parse_claude_usage(&value))
+            .ok_or_else(|| "Claude's answer had no usage windows in it.".to_string()),
+        Ok((401, _)) => Err(expired_message(&query.name)),
+        Ok((status, _)) => Err(http_message(status)),
+        Err(_) => Err(UNREACHABLE.into()),
+    }
 }
 
 fn fetch_claude(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
-    let creds = claude_creds(home);
-    if let Some(ref creds) = creds {
-        let mut token = creds.access.clone();
-        for _ in 0..2 {
-            let headers = header_map(&[
-                ("Authorization", &format!("Bearer {token}")),
-                ("anthropic-beta", "oauth-2025-04-20"),
-                ("User-Agent", "claude-code/2.1.0"),
-                ("Accept", "application/json"),
-            ]);
-            match send_json(
-                client,
-                reqwest::Method::GET,
-                CLAUDE_USAGE_URL,
-                &headers,
-                None,
-            ) {
-                Ok((200, value)) => {
-                    let windows = parse_claude_usage(&value);
-                    if let Some(usage) = ok(query, None, windows) {
-                        return Some(usage);
-                    }
-                    break;
-                }
-                Ok((401, _)) => {
-                    if let Some(refresh) = creds.refresh.as_deref() {
-                        if let Some(next) = refresh_claude(client, refresh).and_then(|tokens| {
-                            persist_refresh(
-                                |access, rotated| persist_claude(home, access, rotated),
-                                tokens,
-                            )
-                        }) {
-                            token = next;
-                            continue;
-                        }
-                    }
-                    break;
-                }
-                _ => break,
-            }
-        }
-    }
-    let cached = claude_last_limits(home);
-    if cached.is_empty() {
-        creds.map(|_| failed(query, "could not read Claude usage"))
-    } else {
-        ok(query, None, cached)
+    let failure = match claude_creds(home) {
+        Some(creds) => match claude_live(client, &creds, query) {
+            Ok(usage) => return Some(usage),
+            Err(reason) => Some(reason),
+        },
+        None => None,
+    };
+    match claude_saved(home) {
+        // Older numbers, honestly dated, beat none; the reason says why they
+        // are not live.
+        Some(saved) => Some(AgentUsage {
+            agent_id: query.id.clone(),
+            account_id: query.account_id.clone(),
+            short: query.short.clone(),
+            name: query.name.clone(),
+            accent: query.accent.clone(),
+            plan: None,
+            windows: saved.windows,
+            status: "ok".into(),
+            error: Some(failure.unwrap_or_else(|| "Not signed in.".into())),
+            updated_at: saved.at,
+        }),
+        None => failure.map(|reason| failed(query, reason)),
     }
 }
 
@@ -909,12 +781,6 @@ fn codex_creds(home: &Path) -> Option<Creds> {
         .map(str::trim)
         .filter(|token| !token.is_empty())?
         .to_string();
-    let refresh = tokens
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .map(str::to_string);
     let mut extra = HeaderMap::new();
     if let Some(account) = tokens.get("account_id").and_then(Value::as_str) {
         if let Ok(value) = HeaderValue::from_str(account) {
@@ -922,96 +788,86 @@ fn codex_creds(home: &Path) -> Option<Creds> {
         }
     }
     Some(Creds {
+        expires_at: jwt_expiry(&access),
         access,
-        refresh,
         extra,
     })
 }
 
-fn refresh_codex(client: &Client, refresh: &str) -> Option<Refreshed> {
-    let value = post_form(
-        client,
-        CODEX_REFRESH_URL,
-        &[
-            ("grant_type", "refresh_token"),
-            ("client_id", CODEX_CLIENT_ID),
-            ("refresh_token", refresh),
-        ],
-    )
-    .ok()?;
-    json_refreshed(&value)
-}
-
 fn fetch_codex(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
     let creds = codex_creds(home)?;
-    let mut token = creds.access.clone();
-    for _ in 0..2 {
-        let mut headers = header_map(&[
-            ("Authorization", &format!("Bearer {token}")),
-            ("User-Agent", "codex-cli"),
-            ("OpenAI-Beta", "codex-1"),
-            ("originator", "Codex Desktop"),
-            ("Accept", "application/json"),
-        ]);
-        headers.extend(creds.extra.clone());
-        match send_json(
-            client,
-            reqwest::Method::GET,
-            CODEX_USAGE_URL,
-            &headers,
-            None,
-        ) {
-            Ok((200, value)) => {
-                let (plan, windows) = parse_codex_usage(&value);
-                return ok(query, plan, windows)
-                    .or_else(|| Some(failed(query, "Codex returned no rate-limit windows")));
-            }
-            Ok((401, _)) => {
-                if let Some(refresh) = creds.refresh.as_deref() {
-                    if let Some(next) = refresh_codex(client, refresh).and_then(|tokens| {
-                        persist_refresh(
-                            |access, rotated| persist_codex(home, access, rotated),
-                            tokens,
-                        )
-                    }) {
-                        token = next;
-                        continue;
-                    }
-                }
-                return Some(failed(query, "Codex login expired"));
-            }
-            Ok((status, _)) => return Some(failed(query, format!("Codex usage HTTP {status}"))),
-            Err(err) => return Some(failed(query, err)),
+    if creds.expired(now_ms()) {
+        return Some(failed(query, expired_message(&query.name)));
+    }
+    let mut headers = header_map(&[
+        ("Authorization", &format!("Bearer {}", creds.access)),
+        ("User-Agent", "codex-cli"),
+        ("OpenAI-Beta", "codex-1"),
+        ("originator", "Codex Desktop"),
+        ("Accept", "application/json"),
+    ]);
+    headers.extend(creds.extra.clone());
+    match send_json(
+        client,
+        reqwest::Method::GET,
+        CODEX_USAGE_URL,
+        &headers,
+        None,
+    ) {
+        // An answer with no windows is a plan with nothing to meter.
+        Ok((200, value)) => {
+            let (plan, windows) = parse_codex_usage(&value);
+            ok(query, plan, windows)
+        }
+        Ok((401, _)) => Some(failed(query, expired_message(&query.name))),
+        Ok((status, _)) => Some(failed(query, http_message(status))),
+        Err(_) => Some(failed(query, UNREACHABLE)),
+    }
+}
+
+struct GeminiCreds {
+    access: Option<String>,
+    refresh: Option<String>,
+    expires_at: Option<u64>,
+}
+
+fn gemini_creds(home: &Path) -> Option<GeminiCreds> {
+    let auth = read_json(&home.join("oauth_creds.json"))?;
+    let text = |key: &str| {
+        auth.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_string)
+    };
+    let creds = GeminiCreds {
+        access: text("access_token"),
+        refresh: text("refresh_token"),
+        expires_at: json_time_ms(auth.get("expiry_date")),
+    };
+    (creds.access.is_some() || creds.refresh.is_some()).then_some(creds)
+}
+
+/// Access tokens Keel got for itself from a Gemini refresh token, by refresh
+/// token, with when each stops working. Memory only: the CLI's file is never
+/// written, and Google does not rotate the refresh token, so the CLI's own
+/// sign-in is untouched.
+static GEMINI_TOKENS: LazyLock<Mutex<HashMap<String, (String, u64)>>> =
+    LazyLock::new(Default::default);
+
+fn gemini_tokens() -> std::sync::MutexGuard<'static, HashMap<String, (String, u64)>> {
+    GEMINI_TOKENS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn gemini_token(client: &Client, refresh: &str) -> Option<String> {
+    let now = now_ms();
+    if let Some((access, until)) = gemini_tokens().get(refresh) {
+        if *until > now {
+            return Some(access.clone());
         }
     }
-    Some(failed(query, "Codex login expired"))
-}
-
-fn gemini_creds(home: &Path) -> Option<Creds> {
-    let auth = read_json(&home.join("oauth_creds.json"))?;
-    let access = auth
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .map(str::to_string);
-    let refresh = auth
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .map(str::to_string);
-    if access.is_none() && refresh.is_none() {
-        return None;
-    }
-    Some(Creds {
-        access: access.unwrap_or_default(),
-        refresh,
-        extra: HeaderMap::new(),
-    })
-}
-
-fn refresh_gemini(client: &Client, refresh: &str) -> Option<Refreshed> {
     let value = post_form(
         client,
         GEMINI_TOKEN_URL,
@@ -1023,163 +879,136 @@ fn refresh_gemini(client: &Client, refresh: &str) -> Option<Refreshed> {
         ],
     )
     .ok()?;
-    json_refreshed(&value)
+    let access = json_access_token(&value)?;
+    let lifetime = json_f64(value.get("expires_in"))
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .unwrap_or(3_600.0);
+    let until = now + ((lifetime * 1000.0) as u64).saturating_sub(EXPIRY_GRACE_MS);
+    gemini_tokens().insert(refresh.to_string(), (access.clone(), until));
+    Some(access)
+}
+
+enum Denied {
+    /// The token was turned down.
+    Auth,
+    Other(String),
+}
+
+fn gemini_quota(
+    client: &Client,
+    token: &str,
+    query: &UsageAgentQuery,
+) -> Result<Option<AgentUsage>, Denied> {
+    let headers = header_map(&[
+        ("Authorization", &format!("Bearer {token}")),
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json"),
+    ]);
+    let load_body = json!({
+        "metadata": { "ideType": "GEMINI_CLI", "pluginType": "GEMINI" }
+    });
+    let loaded = match send_json(
+        client,
+        reqwest::Method::POST,
+        GEMINI_LOAD_URL,
+        &headers,
+        Some(&load_body),
+    ) {
+        Ok((200, value)) => value,
+        Ok((401, _)) => return Err(Denied::Auth),
+        Ok((status, _)) => return Err(Denied::Other(http_message(status))),
+        Err(_) => return Err(Denied::Other(UNREACHABLE.into())),
+    };
+    let project = loaded
+        .get("cloudaicompanionProject")
+        .or_else(|| loaded.get("cloudAiCompanionProject"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let plan = loaded
+        .pointer("/currentTier/id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let quota_body = if project.is_empty() {
+        json!({})
+    } else {
+        json!({ "project": project })
+    };
+    match send_json(
+        client,
+        reqwest::Method::POST,
+        GEMINI_QUOTA_URL,
+        &headers,
+        Some(&quota_body),
+    ) {
+        // No quota buckets is nothing to meter.
+        Ok((200, quota)) => Ok(ok(query, plan, parse_gemini_quota(&quota))),
+        Ok((401 | 403, _)) => Err(Denied::Auth),
+        Ok((status, _)) => Err(Denied::Other(http_message(status))),
+        Err(_) => Err(Denied::Other(UNREACHABLE.into())),
+    }
 }
 
 fn fetch_gemini(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
     let creds = gemini_creds(home)?;
-    let mut token = creds.access.clone();
-    if token.is_empty() {
-        let Some(refresh) = creds.refresh.as_deref() else {
-            return Some(failed(query, "Gemini login expired"));
-        };
-        match refresh_gemini(client, refresh).and_then(|tokens| {
-            persist_refresh(
-                |access, rotated| persist_gemini(home, access, rotated),
-                tokens,
-            )
-        }) {
-            Some(next) => token = next,
-            None => return Some(failed(query, "Gemini login expired")),
-        }
-    }
+    let now = now_ms();
+    let cli_token = creds.access.clone().filter(|_| {
+        !creds
+            .expires_at
+            .is_some_and(|at| at.saturating_add(EXPIRY_GRACE_MS) <= now)
+    });
+    let Some(mut token) = cli_token.or_else(|| {
+        creds
+            .refresh
+            .as_deref()
+            .and_then(|refresh| gemini_token(client, refresh))
+    }) else {
+        return Some(failed(query, expired_message(&query.name)));
+    };
     for _ in 0..2 {
-        let headers = header_map(&[
-            ("Authorization", &format!("Bearer {token}")),
-            ("Content-Type", "application/json"),
-            ("Accept", "application/json"),
-        ]);
-        let load_body = json!({
-            "metadata": { "ideType": "GEMINI_CLI", "pluginType": "GEMINI" }
-        });
-        match send_json(
-            client,
-            reqwest::Method::POST,
-            GEMINI_LOAD_URL,
-            &headers,
-            Some(&load_body),
-        ) {
-            Ok((200, value)) => {
-                let project = value
-                    .get("cloudaicompanionProject")
-                    .or_else(|| value.get("cloudAiCompanionProject"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let plan = value
-                    .pointer("/currentTier/id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let quota_body = if project.is_empty() {
-                    json!({})
-                } else {
-                    json!({ "project": project })
+        match gemini_quota(client, &token, query) {
+            Ok(usage) => return usage,
+            Err(Denied::Other(reason)) => return Some(failed(query, reason)),
+            Err(Denied::Auth) => {
+                // Whichever token that was, it is no good: get a new one once.
+                let Some(refresh) = creds.refresh.as_deref() else {
+                    break;
                 };
-                match send_json(
-                    client,
-                    reqwest::Method::POST,
-                    GEMINI_QUOTA_URL,
-                    &headers,
-                    Some(&quota_body),
-                ) {
-                    Ok((200, quota)) => {
-                        return ok(query, plan, parse_gemini_quota(&quota))
-                            .or_else(|| Some(failed(query, "Gemini returned no quota buckets")));
-                    }
-                    Ok((401, _)) | Ok((403, _))
-                        if creds.refresh.is_some() && token == creds.access =>
-                    {
-                        if let Some(next) = refresh_gemini(client, creds.refresh.as_deref()?)
-                            .and_then(|tokens| {
-                                persist_refresh(
-                                    |access, rotated| persist_gemini(home, access, rotated),
-                                    tokens,
-                                )
-                            })
-                        {
-                            token = next;
-                            continue;
-                        }
-                    }
-                    Ok((qstatus, _)) => {
-                        return Some(failed(query, format!("Gemini quota HTTP {qstatus}")));
-                    }
-                    Err(err) => return Some(failed(query, err)),
+                gemini_tokens().remove(refresh);
+                match gemini_token(client, refresh) {
+                    Some(next) => token = next,
+                    None => break,
                 }
             }
-            Ok((401, _)) if creds.refresh.is_some() => {
-                if let Some(next) =
-                    refresh_gemini(client, creds.refresh.as_deref()?).and_then(|tokens| {
-                        persist_refresh(
-                            |access, rotated| persist_gemini(home, access, rotated),
-                            tokens,
-                        )
-                    })
-                {
-                    token = next;
-                    continue;
-                }
-                return Some(failed(query, "Gemini login expired"));
-            }
-            Ok((status, _)) => return Some(failed(query, format!("Gemini usage HTTP {status}"))),
-            Err(err) => return Some(failed(query, err)),
         }
     }
-    Some(failed(query, "Gemini login expired"))
+    Some(failed(query, expired_message(&query.name)))
 }
 
 fn grok_creds(home: &Path) -> Option<Creds> {
     let auth = read_json(&home.join("auth.json"))?;
-    if let Some(access) = auth
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-    {
-        let refresh = auth
-            .get("refresh_token")
+    let token = |value: &Value, key: &str| {
+        value
+            .get(key)
             .and_then(Value::as_str)
-            .map(str::to_string);
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(access) = token(&auth, "access_token") {
         return Some(Creds {
-            access: access.to_string(),
-            refresh,
+            expires_at: json_time_ms(auth.get("expires_at")).or_else(|| jwt_expiry(&access)),
+            access,
             extra: HeaderMap::new(),
         });
     }
-    let object = auth.as_object()?;
-    for value in object.values() {
-        let access = value
-            .get("key")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|token| !token.is_empty());
-        if let Some(access) = access {
-            let refresh = value
-                .get("refresh_token")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            return Some(Creds {
-                access: access.to_string(),
-                refresh,
-                extra: HeaderMap::new(),
-            });
-        }
-    }
-    None
-}
-
-fn refresh_grok(client: &Client, refresh: &str) -> Option<Refreshed> {
-    let value = post_form(
-        client,
-        GROK_REFRESH_URL,
-        &[
-            ("grant_type", "refresh_token"),
-            ("client_id", GROK_CLIENT_ID),
-            ("refresh_token", refresh),
-        ],
-    )
-    .ok()?;
-    json_refreshed(&value)
+    auth.as_object()?.values().find_map(|value| {
+        let access = token(value, "key")?;
+        Some(Creds {
+            expires_at: json_time_ms(value.get("expires_at")),
+            access,
+            extra: HeaderMap::new(),
+        })
+    })
 }
 
 fn grok_headers(token: &str) -> HeaderMap {
@@ -1195,59 +1024,44 @@ fn grok_headers(token: &str) -> HeaderMap {
 
 fn fetch_grok(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
     let creds = grok_creds(home)?;
-    let mut token = creds.access.clone();
-    for _ in 0..2 {
-        let headers = grok_headers(&token);
-        let credits = send_json(
-            client,
-            reqwest::Method::GET,
-            GROK_CREDITS_URL,
-            &headers,
-            None,
-        );
-        match credits {
-            Ok((200, value)) => {
-                let mut windows = Vec::new();
-                if let Some(window) = parse_grok_credits(&value) {
+    if creds.expired(now_ms()) {
+        return Some(failed(query, expired_message(&query.name)));
+    }
+    let headers = grok_headers(&creds.access);
+    match send_json(
+        client,
+        reqwest::Method::GET,
+        GROK_CREDITS_URL,
+        &headers,
+        None,
+    ) {
+        Ok((200, value)) => {
+            let mut windows = Vec::new();
+            if let Some(window) = parse_grok_credits(&value) {
+                windows.push(window);
+            }
+            if let Ok((200, monthly)) = send_json(
+                client,
+                reqwest::Method::GET,
+                GROK_MONTHLY_URL,
+                &headers,
+                None,
+            ) {
+                if let Some(window) = parse_grok_monthly(&monthly) {
                     windows.push(window);
                 }
-                if let Ok((200, monthly)) = send_json(
-                    client,
-                    reqwest::Method::GET,
-                    GROK_MONTHLY_URL,
-                    &headers,
-                    None,
-                ) {
-                    if let Some(window) = parse_grok_monthly(&monthly) {
-                        windows.push(window);
-                    }
-                }
-                let plan = value
-                    .pointer("/config/subscriptionTier")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                return ok(query, plan, windows)
-                    .or_else(|| Some(failed(query, "Grok returned no billing windows")));
             }
-            Ok((401, _)) | Ok((403, _)) => {
-                if let Some(refresh) = creds.refresh.as_deref() {
-                    if let Some(next) = refresh_grok(client, refresh).and_then(|tokens| {
-                        persist_refresh(
-                            |access, rotated| persist_grok(home, access, rotated),
-                            tokens,
-                        )
-                    }) {
-                        token = next;
-                        continue;
-                    }
-                }
-                return Some(failed(query, "Grok login expired"));
-            }
-            Ok((status, _)) => return Some(failed(query, format!("Grok billing HTTP {status}"))),
-            Err(err) => return Some(failed(query, err)),
+            let plan = value
+                .pointer("/config/subscriptionTier")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            // No billing windows is nothing to meter.
+            ok(query, plan, windows)
         }
+        Ok((401 | 403, _)) => Some(failed(query, expired_message(&query.name))),
+        Ok((status, _)) => Some(failed(query, http_message(status))),
+        Err(_) => Some(failed(query, UNREACHABLE)),
     }
-    Some(failed(query, "Grok login expired"))
 }
 
 fn opencode_key(home: &Path) -> Option<String> {
@@ -1300,11 +1114,11 @@ fn fetch_opencode(client: &Client, home: &Path, query: &UsageAgentQuery) -> Opti
         &headers,
         None,
     ) {
-        Ok((200, value)) => ok(query, Some("Go".into()), parse_opencode_go(&value))
-            .or_else(|| Some(failed(query, "OpenCode Go returned no usage windows"))),
-        Ok((403, _)) => Some(failed(query, "OpenCode Go subscription required")),
-        Ok((status, _)) => Some(failed(query, format!("OpenCode Go HTTP {status}"))),
-        Err(err) => Some(failed(query, err)),
+        // No windows, or no Go subscription, is nothing to meter.
+        Ok((200, value)) => ok(query, Some("Go".into()), parse_opencode_go(&value)),
+        Ok((403, _)) => None,
+        Ok((status, _)) => Some(failed(query, http_message(status))),
+        Err(_) => Some(failed(query, UNREACHABLE)),
     }
 }
 
@@ -1523,205 +1337,203 @@ pub(crate) mod tests {
         fs::write(path, serde_json::to_string_pretty(value).unwrap()).unwrap();
     }
 
-    fn assert_no_tmp(dir: &Path) {
-        let leftovers: Vec<_> = fs::read_dir(dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty(), "{leftovers:?}");
+    /// A file's bytes and modified time, to prove a fetch left it alone.
+    fn fingerprint(path: &Path) -> (Vec<u8>, SystemTime) {
+        (
+            fs::read(path).unwrap(),
+            fs::metadata(path).unwrap().modified().unwrap(),
+        )
     }
 
-    #[test]
-    fn json_refreshed_parses_optional_refresh() {
-        let both = json_refreshed(&json!({
-            "access_token": " new-access ",
-            "refresh_token": " new-refresh ",
-            "token_type": "Bearer"
-        }))
-        .unwrap();
-        assert_eq!(both.access, "new-access");
-        assert_eq!(both.refresh.as_deref(), Some("new-refresh"));
-
-        let access_only = json_refreshed(&json!({ "access_token": "kept" })).unwrap();
-        assert_eq!(access_only.access, "kept");
-        assert!(access_only.refresh.is_none());
-
-        assert!(json_refreshed(&json!({ "access_token": "  " })).is_none());
-        assert!(json_refreshed(&json!({ "refresh_token": "only" })).is_none());
+    /// Every request goes through a local proxy that hangs up at once, so a
+    /// test that reaches for the network fails fast instead of calling a vendor.
+    fn offline_client() -> Client {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream);
+            }
+        });
+        http_client(Some(&format!("http://127.0.0.1:{port}"))).unwrap()
     }
 
-    #[test]
-    fn persist_refresh_drops_token_when_write_fails() {
-        let tokens = Refreshed {
-            access: "new-access".into(),
-            refresh: Some("new-refresh".into()),
-        };
-        assert!(persist_refresh(|_, _| Err("disk full".into()), tokens).is_none());
+    fn jwt(claims: &Value) -> String {
+        let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        format!(
+            "{}.{}.sig",
+            engine.encode(b"{\"alg\":\"none\"}"),
+            engine.encode(claims.to_string())
+        )
+    }
 
-        let tokens = Refreshed {
-            access: "new-access".into(),
-            refresh: None,
-        };
+    const LONG_AGO_MS: u64 = 1_700_000_000_000;
+
+    #[test]
+    fn expiry_is_read_from_each_cli_file() {
+        let claude = scratch_dir("expiry-claude");
+        write_json(
+            &claude.join(".credentials.json"),
+            &json!({ "claudeAiOauth": { "accessToken": "a", "expiresAt": LONG_AGO_MS } }),
+        );
+        assert_eq!(claude_creds(&claude).unwrap().expires_at, Some(LONG_AGO_MS));
+
+        let grok = scratch_dir("expiry-grok");
+        write_json(
+            &grok.join("auth.json"),
+            &json!({ "https://auth.x.ai::client": {
+                "key": "k",
+                "refresh_token": "r",
+                "expires_at": "2026-10-24T04:03:54.521139500Z"
+            } }),
+        );
         assert_eq!(
-            persist_refresh(|_, _| Ok(()), tokens).as_deref(),
-            Some("new-access")
+            grok_creds(&grok).unwrap().expires_at,
+            parse_iso_ms("2026-10-24T04:03:54.521Z")
         );
+
+        let codex = scratch_dir("expiry-codex");
+        let token = jwt(&json!({ "exp": 1_700_000_000u64 }));
+        write_json(
+            &codex.join("auth.json"),
+            &json!({ "tokens": { "access_token": token, "account_id": "acct" } }),
+        );
+        assert_eq!(codex_creds(&codex).unwrap().expires_at, Some(LONG_AGO_MS));
+
+        let gemini = scratch_dir("expiry-gemini");
+        write_json(
+            &gemini.join("oauth_creds.json"),
+            &json!({ "access_token": "a", "expiry_date": LONG_AGO_MS }),
+        );
+        assert_eq!(gemini_creds(&gemini).unwrap().expires_at, Some(LONG_AGO_MS));
+
+        for dir in [claude, grok, codex, gemini] {
+            fs::remove_dir_all(&dir).ok();
+        }
     }
 
     #[test]
-    fn claude_persist_keeps_camel_case_and_extra_fields() {
-        let dir = scratch_dir("claude-camel");
+    fn an_expired_sign_in_is_reported_and_its_file_left_alone() {
+        let client = offline_client();
+        let claude = scratch_dir("expired-claude");
+        let claude_file = claude.join(".credentials.json");
+        write_json(
+            &claude_file,
+            &json!({ "claudeAiOauth": {
+                "accessToken": "old",
+                "refreshToken": "r",
+                "expiresAt": LONG_AGO_MS,
+                "scopes": ["user:inference"]
+            } }),
+        );
+        let grok = scratch_dir("expired-grok");
+        let grok_file = grok.join("auth.json");
+        write_json(
+            &grok_file,
+            &json!({ "default": { "key": "k", "refresh_token": "r", "expires_at": "2023-01-01T00:00:00Z" } }),
+        );
+        let codex = scratch_dir("expired-codex");
+        let codex_file = codex.join("auth.json");
+        write_json(
+            &codex_file,
+            &json!({ "tokens": {
+                "access_token": jwt(&json!({ "exp": 1_700_000_000u64 })),
+                "refresh_token": "r"
+            } }),
+        );
+        let gemini = scratch_dir("expired-gemini");
+        let gemini_file = gemini.join("oauth_creds.json");
+        write_json(
+            &gemini_file,
+            &json!({ "access_token": "a", "expiry_date": LONG_AGO_MS }),
+        );
+        let files = [&claude_file, &grok_file, &codex_file, &gemini_file];
+        let before: Vec<_> = files.iter().map(|file| fingerprint(file)).collect();
+
+        let results = [
+            fetch_claude(&client, &claude, &sample_query("Claude")),
+            fetch_grok(&client, &grok, &sample_query("Grok")),
+            fetch_codex(&client, &codex, &sample_query("Codex")),
+            fetch_gemini(&client, &gemini, &sample_query("Gemini")),
+        ];
+        for (result, name) in results.iter().zip(["Claude", "Grok", "Codex", "Gemini"]) {
+            let usage = result.as_ref().expect("a failing login is reported");
+            assert_eq!(usage.status, "error");
+            assert_eq!(
+                usage.error.as_deref(),
+                Some(format!("Sign-in expired. Run {name} to renew it.").as_str())
+            );
+        }
+        let after: Vec<_> = files.iter().map(|file| fingerprint(file)).collect();
+        assert_eq!(before, after);
+        for dir in [claude, grok, codex, gemini] {
+            fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[test]
+    fn claude_saved_numbers_carry_their_own_time() {
+        let client = offline_client();
+        let dir = scratch_dir("claude-saved");
         write_json(
             &dir.join(".credentials.json"),
-            &json!({
-                "claudeAiOauth": {
-                    "accessToken": "old-access",
-                    "refreshToken": "old-refresh",
-                    "expiresAt": "soon",
-                    "scopes": ["user:inference"]
-                },
-                "other": 1
-            }),
+            &json!({ "claudeAiOauth": { "accessToken": "old", "expiresAt": LONG_AGO_MS } }),
         );
-        persist_claude(&dir, "new-access", Some("new-refresh")).unwrap();
-        let saved = read_json(&dir.join(".credentials.json")).unwrap();
-        assert_eq!(saved["claudeAiOauth"]["accessToken"], "new-access");
-        assert_eq!(saved["claudeAiOauth"]["refreshToken"], "new-refresh");
-        assert_eq!(saved["claudeAiOauth"]["expiresAt"], "soon");
-        assert_eq!(saved["claudeAiOauth"]["scopes"][0], "user:inference");
-        assert_eq!(saved["other"], 1);
-        assert!(saved.get("claude_ai_oauth").is_none());
-        assert_no_tmp(&dir);
+        let saved = dir.join("last_rate_limits.json");
+        write_json(
+            &saved,
+            &json!({ "five_hour": { "utilization": 64.0, "resets_at": "2023-11-14T22:13:20Z" } }),
+        );
+        let written = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&saved)
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+        let usage = fetch_claude(&client, &dir, &sample_query("Claude")).unwrap();
+        assert_eq!(usage.status, "ok");
+        assert_eq!(usage.updated_at, LONG_AGO_MS);
+        assert_eq!(usage.windows[0].used_percent, 64.0);
+        assert!(usage.error.unwrap().starts_with("Sign-in expired"));
+
+        fs::remove_file(dir.join(".credentials.json")).unwrap();
+        let usage = fetch_claude(&client, &dir, &sample_query("Claude")).unwrap();
+        assert_eq!(usage.updated_at, LONG_AGO_MS);
+        assert_eq!(usage.error.as_deref(), Some("Not signed in."));
         fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn claude_persist_keeps_snake_case_and_old_refresh() {
-        let dir = scratch_dir("claude-snake");
+    fn an_unreachable_service_is_a_short_reason_and_writes_nothing() {
+        let client = offline_client();
+        let dir = scratch_dir("codex-offline");
+        let file = dir.join("auth.json");
         write_json(
-            &dir.join(".credentials.json"),
-            &json!({
-                "claude_ai_oauth": {
-                    "access_token": "old-access",
-                    "refresh_token": "old-refresh"
-                }
-            }),
+            &file,
+            &json!({ "tokens": {
+                "access_token": jwt(&json!({ "exp": 4_000_000_000u64 })),
+                "refresh_token": "r"
+            } }),
         );
-        persist_claude(&dir, "new-access", None).unwrap();
-        let saved = read_json(&dir.join(".credentials.json")).unwrap();
-        assert_eq!(saved["claude_ai_oauth"]["access_token"], "new-access");
-        assert_eq!(saved["claude_ai_oauth"]["refresh_token"], "old-refresh");
-        assert!(saved.get("claudeAiOauth").is_none());
+        let before = fingerprint(&file);
+        let usage = fetch_codex(&client, &dir, &sample_query("Codex")).unwrap();
+        assert_eq!(usage.error.as_deref(), Some(UNREACHABLE));
+        assert_eq!(fingerprint(&file), before);
         fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn claude_persist_fails_without_file() {
-        let dir = scratch_dir("claude-missing");
-        assert!(persist_claude(&dir, "new-access", Some("new-refresh")).is_err());
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn codex_persist_nested_and_top_level() {
-        let nested = scratch_dir("codex-nested");
-        write_json(
-            &nested.join("auth.json"),
-            &json!({
-                "tokens": {
-                    "access_token": "old-access",
-                    "refresh_token": "old-refresh",
-                    "account_id": "acct_1"
-                },
-                "last_refresh": "yesterday"
-            }),
+    fn http_failures_read_plainly() {
+        assert_eq!(
+            http_message(429),
+            "Too many usage checks. Trying again shortly."
         );
-        persist_codex(&nested, "new-access", Some("new-refresh")).unwrap();
-        let saved = read_json(&nested.join("auth.json")).unwrap();
-        assert_eq!(saved["tokens"]["access_token"], "new-access");
-        assert_eq!(saved["tokens"]["refresh_token"], "new-refresh");
-        assert_eq!(saved["tokens"]["account_id"], "acct_1");
-        assert_eq!(saved["last_refresh"], "yesterday");
-        fs::remove_dir_all(&nested).ok();
-
-        let top = scratch_dir("codex-top");
-        write_json(
-            &top.join("auth.json"),
-            &json!({
-                "access_token": "old-access",
-                "refresh_token": "old-refresh",
-                "account_id": "acct_2"
-            }),
+        assert_eq!(
+            http_message(503),
+            "The usage service is having trouble (HTTP 503)."
         );
-        persist_codex(&top, "new-access", None).unwrap();
-        let saved = read_json(&top.join("auth.json")).unwrap();
-        assert_eq!(saved["access_token"], "new-access");
-        assert_eq!(saved["refresh_token"], "old-refresh");
-        assert_eq!(saved["account_id"], "acct_2");
-        assert!(saved.get("tokens").is_none());
-        fs::remove_dir_all(&top).ok();
-    }
-
-    #[test]
-    fn gemini_persist_rotates_refresh_and_keeps_extra() {
-        let dir = scratch_dir("gemini");
-        write_json(
-            &dir.join("oauth_creds.json"),
-            &json!({
-                "access_token": "old-access",
-                "refresh_token": "old-refresh",
-                "token_type": "Bearer",
-                "expiry_date": 1_700_000_000_000i64
-            }),
-        );
-        persist_gemini(&dir, "new-access", Some("rotated-refresh")).unwrap();
-        let saved = read_json(&dir.join("oauth_creds.json")).unwrap();
-        assert_eq!(saved["access_token"], "new-access");
-        assert_eq!(saved["refresh_token"], "rotated-refresh");
-        assert_eq!(saved["token_type"], "Bearer");
-        assert_eq!(saved["expiry_date"], 1_700_000_000_000i64);
-        assert_no_tmp(&dir);
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn grok_persist_top_level_and_nested_key() {
-        let top = scratch_dir("grok-top");
-        write_json(
-            &top.join("auth.json"),
-            &json!({
-                "access_token": "old-access",
-                "refresh_token": "old-refresh",
-                "email": "user@x.ai"
-            }),
-        );
-        persist_grok(&top, "new-access", Some("new-refresh")).unwrap();
-        let saved = read_json(&top.join("auth.json")).unwrap();
-        assert_eq!(saved["access_token"], "new-access");
-        assert_eq!(saved["refresh_token"], "new-refresh");
-        assert_eq!(saved["email"], "user@x.ai");
-        fs::remove_dir_all(&top).ok();
-
-        let nested = scratch_dir("grok-nested");
-        write_json(
-            &nested.join("auth.json"),
-            &json!({
-                "default": {
-                    "key": "old-access",
-                    "refresh_token": "old-refresh",
-                    "label": "work"
-                }
-            }),
-        );
-        persist_grok(&nested, "new-access", None).unwrap();
-        let saved = read_json(&nested.join("auth.json")).unwrap();
-        assert_eq!(saved["default"]["key"], "new-access");
-        assert_eq!(saved["default"]["refresh_token"], "old-refresh");
-        assert_eq!(saved["default"]["label"], "work");
-        assert!(saved.get("access_token").is_none());
-        fs::remove_dir_all(&nested).ok();
+        assert_eq!(http_message(404), "Usage check failed (HTTP 404).");
     }
 
     #[test]
