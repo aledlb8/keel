@@ -6,8 +6,11 @@
 //! Errors never carry the request URL — the bot token is part of it.
 //!
 //! Sending is patient: a message that meets a rate limit, a Telegram hiccup
-//! or a dropped connection is tried again a few times, waiting as long as
-//! Telegram asks (`retry_after`), before the caller hears it failed.
+//! or a connection that couldn't be made is tried again a few times, waiting
+//! as long as Telegram asks (`retry_after`), before the caller hears it
+//! failed. One that went out and got no answer (a timeout, a connection
+//! dropped mid-way) is never sent again: Telegram may have it already, and
+//! the user would get it twice.
 
 use std::time::Duration;
 
@@ -31,8 +34,11 @@ pub struct ApiError {
     pub code: Option<u16>,
     pub description: String,
     pub retry_after: Option<u64>,
-    /// The request never got an answer: no connection, or a timeout.
+    /// The request never reached Telegram: the connection couldn't be made.
     pub network: bool,
+    /// The request went out but no answer came back (a timeout, or the
+    /// connection dropped mid-way), so Telegram may well have acted on it.
+    pub unanswered: bool,
 }
 
 impl ApiError {
@@ -42,6 +48,7 @@ impl ApiError {
             description: description.into(),
             retry_after: None,
             network: false,
+            unanswered: false,
         }
     }
 
@@ -50,6 +57,40 @@ impl ApiError {
             network: true,
             ..Self::local(description)
         }
+    }
+
+    fn unanswered(description: impl Into<String>) -> Self {
+        Self {
+            unanswered: true,
+            ..Self::local(description)
+        }
+    }
+
+    /// A request that got no answer. Only one that never connected is known
+    /// not to have arrived; any other may have, and mustn't be sent again.
+    fn transport(err: reqwest::Error) -> Self {
+        let (connect, builder) = (err.is_connect(), err.is_builder());
+        let description = describe_transport(err);
+        if connect {
+            Self::network(description)
+        } else if builder {
+            Self::local(description)
+        } else {
+            Self::unanswered(description)
+        }
+    }
+
+    /// Sent, and Telegram may have it, though it never said so. Sending it
+    /// again could deliver it twice.
+    pub fn may_have_arrived(&self) -> bool {
+        self.unanswered
+    }
+
+    /// Turned down for good, by Telegram or before it went out, and known not
+    /// to have arrived: sent differently (plain text instead of formatted) it
+    /// may go through.
+    pub fn refused(&self) -> bool {
+        !self.is_transient() && !self.unanswered
     }
 
     /// Another client is polling this bot, or a webhook is set.
@@ -62,7 +103,8 @@ impl ApiError {
     }
 
     /// Worth trying again: a rate limit, Telegram's own trouble, or a request
-    /// that never got an answer. Anything else would fail the same way.
+    /// that never reached it. Anything else would fail the same way, or (one
+    /// that went out unanswered) might arrive twice.
     pub fn is_transient(&self) -> bool {
         self.network || self.code == Some(429) || self.code.is_some_and(|code| code >= 500)
     }
@@ -92,7 +134,9 @@ fn retry_wait(err: &ApiError, retries: usize) -> Option<Duration> {
 #[derive(Debug, Clone)]
 pub struct Unsent {
     pub error: ApiError,
-    /// The text from the first piece that didn't go out. Pieces before it did.
+    /// The text from the first piece that didn't go out; pieces before it
+    /// did. When that piece may have arrived (`ApiError::may_have_arrived`),
+    /// from the piece after it, so it isn't sent twice. Can be empty.
     pub rest: String,
 }
 
@@ -266,7 +310,7 @@ impl Bot {
             .post(format!("{}/{method}", self.base))
             .json(&body)
             .send()
-            .map_err(|err| ApiError::network(describe_transport(err)))?;
+            .map_err(ApiError::transport)?;
         Self::result(response)
     }
 
@@ -291,9 +335,11 @@ impl Bot {
     fn result(response: reqwest::blocking::Response) -> Result<Value, ApiError> {
         let status = response.status().as_u16();
         // A proxy or Telegram's front end can answer an outage with a page
-        // that isn't JSON; its status still says whether to try again.
+        // that isn't JSON; its status still says whether to try again. A
+        // success whose answer was cut off did go through.
         let value: Value = response.json().map_err(|err| ApiError {
             code: Some(status),
+            unanswered: (200..300).contains(&status),
             ..ApiError::local(err.without_url().to_string())
         })?;
         if value.get("ok").and_then(Value::as_bool) == Some(true) {
@@ -314,6 +360,7 @@ impl Bot {
                 .pointer("/parameters/retry_after")
                 .and_then(Value::as_u64),
             network: false,
+            unanswered: false,
         })
     }
 
@@ -381,7 +428,7 @@ impl Bot {
         };
         let sent = match send(&markdown_to_html(markdown), true) {
             // Telegram couldn't parse it: plain text rather than not at all.
-            Err(err) if !err.is_transient() => send(markdown, false),
+            Err(err) if err.refused() => send(markdown, false),
             other => other,
         }?;
         Ok(sent.get("message_id").and_then(Value::as_i64).unwrap_or(0))
@@ -425,9 +472,7 @@ impl Bot {
             escape(choice)
         );
         match edit(html, true) {
-            Err(err) if !err.is_transient() => {
-                edit(format!("{question}\n\nYou chose: {choice}"), false)
-            }
+            Err(err) if err.refused() => edit(format!("{question}\n\nYou chose: {choice}"), false),
             other => other,
         }
         .map(|_| ())
@@ -448,7 +493,8 @@ impl Bot {
         .map(|_| ())
     }
 
-    /// One message, tried again on a rate limit or a dropped connection.
+    /// One message, tried again on a rate limit, Telegram's own trouble or a
+    /// connection that couldn't be made; never after one that went unanswered.
     pub fn send(&self, chat_id: i64, text: &str, html: bool) -> Result<i64, ApiError> {
         let mut body = json!({
             "chat_id": chat_id,
@@ -476,15 +522,21 @@ impl Bot {
                 Err(ApiError::local("too long once formatted"))
             };
             let sent = match sent {
-                // Already tried again; plain text would meet the same trouble.
-                Err(err) if err.is_transient() => Err(err),
-                Err(_) => self.send(chat_id, chunk, false),
-                ok => ok,
+                // Telegram couldn't take it formatted. Anything else was
+                // already tried again, or may have arrived: plain text would
+                // meet the same trouble, or say it twice.
+                Err(err) if err.refused() => self.send(chat_id, chunk, false),
+                other => other,
             };
             if let Err(error) = sent {
+                let from = if error.may_have_arrived() {
+                    index + 1
+                } else {
+                    index
+                };
                 return Err(Unsent {
                     error,
-                    rest: chunks[index..].join("\n\n"),
+                    rest: chunks[from..].join("\n\n"),
                 });
             }
         }
@@ -547,15 +599,9 @@ impl Bot {
             .multipart(form)
             .timeout(Duration::from_secs(300))
             .send()
-            .map_err(|err| {
-                // Five minutes without an answer: the file may well have
-                // arrived, and sending it again is another five.
-                if err.is_timeout() {
-                    ApiError::local(describe_transport(err))
-                } else {
-                    ApiError::network(describe_transport(err))
-                }
-            })?;
+            // Five minutes without an answer: the file may well have arrived,
+            // and sending it again is another five. So it isn't.
+            .map_err(ApiError::transport)?;
         Self::result(response).map(|_| ())
     }
 
@@ -1230,6 +1276,81 @@ mod tests {
             ..ApiError::local("Bad Request: chat not found")
         };
         assert_eq!(retry_wait(&refused, 0), None);
+        // Sent and never answered: it may have arrived, so it isn't sent again.
+        let unanswered = ApiError::unanswered("Telegram didn't answer in time.");
+        assert_eq!(retry_wait(&unanswered, 0), None);
+        assert!(unanswered.may_have_arrived() && !unanswered.refused());
+        assert!(refused.refused() && !dropped.refused());
+    }
+
+    /// A stand-in that takes every request for `open` and never answers one:
+    /// it holds each connection for `hold`, then drops it. Hands back how
+    /// many requests came.
+    fn never_answers(open: Duration, hold: Duration) -> (u16, std::thread::JoinHandle<usize>) {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + open;
+            let mut count = 0;
+            while std::time::Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                count += 1;
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(200)))
+                    .unwrap();
+                let mut buffer = [0u8; 16 * 1024];
+                while matches!(stream.read(&mut buffer), Ok(read) if read > 0) {}
+                std::thread::sleep(hold);
+            }
+            count
+        });
+        (port, server)
+    }
+
+    fn bot_at(port: u16, timeout: Option<Duration>) -> Bot {
+        let mut client = Client::builder();
+        if let Some(timeout) = timeout {
+            client = client.timeout(timeout);
+        }
+        Bot {
+            client: client.build().unwrap(),
+            base: format!("http://127.0.0.1:{port}/botTEST"),
+            files: String::new(),
+            pause: |_| {},
+        }
+    }
+
+    #[test]
+    fn a_message_that_went_out_unanswered_is_never_sent_twice() {
+        // The connection drops once the request is in.
+        let (port, server) = never_answers(Duration::from_millis(1500), Duration::ZERO);
+        let bot = bot_at(port, None);
+        let err = bot.send(42, "Which branch?", false).unwrap_err();
+        assert!(err.may_have_arrived(), "{err:?}");
+        assert_eq!(server.join().unwrap(), 1, "sent once, not retried");
+
+        // Telegram takes longer than Keel waits.
+        let (port, server) = never_answers(Duration::from_millis(1500), Duration::from_millis(900));
+        let bot = bot_at(port, Some(Duration::from_millis(300)));
+        let err = bot.send(42, "Done, tests pass.", false).unwrap_err();
+        assert!(err.may_have_arrived(), "{err:?}");
+        assert_eq!(server.join().unwrap(), 1, "sent once, not retried");
+
+        // Of a long reply, the piece that may have arrived isn't kept to send
+        // again, and isn't tried as plain text either; the rest is kept.
+        let (port, server) = never_answers(Duration::from_millis(1500), Duration::ZERO);
+        let bot = bot_at(port, None);
+        let reply = format!("{}\n\n{}", "a".repeat(3000), "b".repeat(3000));
+        let unsent = bot.send_markdown(42, &reply).unwrap_err();
+        assert!(unsent.error.may_have_arrived());
+        assert_eq!(unsent.rest, "b".repeat(3000));
+        assert_eq!(server.join().unwrap(), 1);
     }
 
     #[test]

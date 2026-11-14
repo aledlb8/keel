@@ -946,8 +946,10 @@ impl Inner {
 
     /// Send the paired user a message, and log it. One that can't go out, even
     /// after Telegram's retries, is kept and sent when Telegram answers again;
-    /// the log says so, where the owner sees it. Messages go out in order, so
-    /// while older ones wait, this one waits behind them.
+    /// the log says so, where the owner sees it. One Telegram may have got
+    /// without saying so (it timed out) isn't kept: it would arrive twice.
+    /// Messages go out in order, so while older ones wait, this one waits
+    /// behind them.
     fn say(&self, text: &str) {
         self.log("out", text);
         self.send_or_keep(text);
@@ -967,6 +969,15 @@ impl Inner {
             let unsent = match self.connected() {
                 Ok((bot, chat)) => match bot.send_markdown(chat, text) {
                     Ok(()) => return,
+                    // Sending it again could put it on the phone twice. Only
+                    // what came after it, if anything, is kept.
+                    Err(unsent) if unsent.error.may_have_arrived() => {
+                        self.log("error", unconfirmed(&unsent.error.description));
+                        if unsent.rest.is_empty() {
+                            return;
+                        }
+                        (unsent.error.description, unsent.rest)
+                    }
                     Err(unsent) if !unsent.error.is_transient() => {
                         // Sending it again would be refused the same way.
                         self.log(
@@ -1018,6 +1029,21 @@ impl Inner {
                             }
                         }
                         sent += 1;
+                    }
+                    // It may be on the phone: not sent a second time. Telegram
+                    // is struggling, so the rest waits for the next try.
+                    Err(unsent) if unsent.error.may_have_arrived() => {
+                        inner.log("error", unconfirmed(&unsent.error.description));
+                        if let Ok(mut outbox) = inner.outbox.lock() {
+                            if outbox.first() == Some(&next) {
+                                if unsent.rest.is_empty() {
+                                    outbox.remove(0);
+                                } else {
+                                    outbox[0] = unsent.rest;
+                                }
+                            }
+                        }
+                        break;
                     }
                     Err(unsent) if !unsent.error.is_transient() => {
                         // Refused for good; it's still in the log.
@@ -2101,6 +2127,15 @@ fn context_reset(name: &str, why: &str) -> String {
     )
 }
 
+/// What the log says about a message Telegram never confirmed: it may be on
+/// the phone, so it isn't sent again.
+fn unconfirmed(why: &str) -> String {
+    format!(
+        "That may not have reached your phone: {}. Keel won't send it again, so it can't arrive twice.",
+        why.trim_end_matches('.')
+    )
+}
+
 /// The turn's answer, where the turn's words go, unless it chose to say
 /// nothing.
 fn deliver(inner: &Arc<Inner>, channel: Channel, reply: String) {
@@ -2692,11 +2727,24 @@ fn local_tool(inner: &Arc<Inner>, call: &ToolCall) -> Result<String, String> {
                     "Shown in Keel. Carry on; your final reply still goes to the user.".into(),
                 );
             }
-            let sent = inner.connected().and_then(|(bot, chat)| {
-                bot.send_markdown(chat, text)
-                    .map_err(|err| format!("Couldn't send it: {err}"))
-            });
-            if let Err(err) = sent {
+            let sent = match inner.connected() {
+                Ok((bot, chat)) => bot.send_markdown(chat, text).map_err(|unsent| {
+                    (
+                        format!("Couldn't send it: {}", unsent.error),
+                        unsent.error.may_have_arrived(),
+                    )
+                }),
+                Err(why) => Err((why, false)),
+            };
+            if let Err((err, may_have_arrived)) = sent {
+                if may_have_arrived {
+                    // It may be on the phone, so this turn's one message stays
+                    // used: another try could say it twice.
+                    inner.log("error", unconfirmed(&err));
+                    return Err(format!(
+                        "{err} It may have arrived anyway, so don't send it again; carry on."
+                    ));
+                }
                 // Nothing reached the phone, so the next try may still go.
                 if let Ok(mut turn) = inner.turn.lock() {
                     turn.told = false;
@@ -2739,6 +2787,16 @@ fn local_tool(inner: &Arc<Inner>, call: &ToolCall) -> Result<String, String> {
             let (bot, chat) = inner.connected()?;
             let caption = Some(arg("caption")).filter(|caption| !caption.is_empty());
             if let Err(err) = bot.send_file(chat, &path, caption) {
+                if err.may_have_arrived() {
+                    inner.log(
+                        "error",
+                        format!("{name} may not have reached your phone: {err}"),
+                    );
+                    return Err(format!(
+                        "Telegram didn't confirm {name} arrived ({err}), but it may have. \
+                         Don't send it again unless the user says it didn't come."
+                    ));
+                }
                 inner.log("error", format!("{name} didn't reach your phone: {err}"));
                 return Err(format!("Couldn't send it: {err}"));
             }
@@ -2768,6 +2826,7 @@ fn local_tool(inner: &Arc<Inner>, call: &ToolCall) -> Result<String, String> {
                 .ok()
                 .and_then(|open| open.as_ref().map(|question| question.id));
             let mut question = Question::new(previous, text, options, channel, now_ms());
+            let mut unconfirmed_why = None;
             if channel == Channel::Telegram {
                 let (bot, chat) = inner.connected()?;
                 let buttons: Vec<(String, String)> = question
@@ -2776,16 +2835,28 @@ fn local_tool(inner: &Arc<Inner>, call: &ToolCall) -> Result<String, String> {
                     .enumerate()
                     .map(|(index, option)| (option.clone(), ask::button_data(question.id, index)))
                     .collect();
-                let message = bot
-                    .send_choices(chat, &question.text, &buttons)
-                    .map_err(|err| {
+                match bot.send_choices(chat, &question.text, &buttons) {
+                    Ok(message) => question.message_id = Some(message),
+                    // The buttons may be on the phone: asked again, they could
+                    // be there twice. It stays open without its message, so a
+                    // tap on them still counts.
+                    Err(err) if err.may_have_arrived() => {
+                        inner.log(
+                            "error",
+                            format!("A question to your phone may not have arrived: {err}"),
+                        );
+                        unconfirmed_why = Some(err.description);
+                    }
+                    Err(err) => {
                         inner.log(
                             "error",
                             format!("A question to your phone didn't go: {err}"),
                         );
-                        format!("Couldn't send it: {err}. Ask in your reply instead.")
-                    })?;
-                question.message_id = Some(message);
+                        return Err(format!(
+                            "Couldn't send it: {err}. Ask in your reply instead."
+                        ));
+                    }
+                }
             }
             // The question this one replaces can't be answered any more.
             close_question(inner);
@@ -2813,6 +2884,14 @@ fn local_tool(inner: &Arc<Inner>, call: &ToolCall) -> Result<String, String> {
             inner.publish();
             if let Ok(mut turn) = inner.turn.lock() {
                 turn.spoke = Some(Instant::now());
+            }
+            if let Some(why) = unconfirmed_why {
+                return Ok(format!(
+                    "Telegram didn't confirm the question arrived ({}), so it may not be on their phone. \
+                     Don't ask it with ask_user again: ask it in your reply instead, without {QUIET_REPLY}. \
+                     If the buttons did arrive, a tap on them still counts.",
+                    why.trim_end_matches('.')
+                ));
             }
             Ok(format!(
                 "Asked, with buttons. Their choice comes back as their next message. \
@@ -3791,6 +3870,14 @@ mod tests {
             &[r#"{"type":"step_start","sessionID":"ses_1"}"#],
         );
         assert_eq!(ready_reply(&silent, true), None);
+    }
+
+    #[test]
+    fn an_unconfirmed_message_is_said_to_be_left_alone() {
+        assert_eq!(
+            unconfirmed("Telegram didn't answer in time."),
+            "That may not have reached your phone: Telegram didn't answer in time. Keel won't send it again, so it can't arrive twice."
+        );
     }
 
     #[test]
