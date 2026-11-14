@@ -8,10 +8,10 @@
 //!   request to. Without them it couldn't close its own panes after a restart,
 //!   and would take their outcomes for the user's.
 //! - `assistant-queue.json` — messages still waiting for their turn, reminders
-//!   that fired, replies that couldn't reach the phone, the message being
-//!   worked on when Keel closed, and the question with buttons still waiting
-//!   for a tap. Pane reports are not kept: their screens are stale by the
-//!   time Keel is back.
+//!   that fired (with when), replies that couldn't reach the phone, the
+//!   message being worked on when Keel closed, and the question with buttons
+//!   still waiting for a tap. Pane reports are not kept: their screens are
+//!   stale by the time Keel is back.
 //! - `assistant-log.json` — the activity log the Telegram dialog shows, capped.
 //!
 //! Every write replaces the whole file atomically, as `keel.json` is written.
@@ -75,12 +75,17 @@ pub struct Reminders {
 /// Past its time by more than this when it fires, a reminder says it's late.
 pub const LATE_AFTER_MS: u64 = 2 * 60 * 1000;
 
-/// A reminder firing: as it stood when it came due, and how late it is.
-#[derive(Debug, Clone, PartialEq)]
+/// A reminder firing: as it stood when it came due, how late it is, and when
+/// it fired. Kept with the queue while it waits its turn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Fired {
     pub reminder: Reminder,
     /// Milliseconds past due, when that's more than a moment.
     pub late: Option<u64>,
+    /// Unix milliseconds when it fired.
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// Take what's due at `now`. Each reminder fires once however many times it
@@ -94,6 +99,7 @@ pub fn fire_due(list: &mut Vec<Reminder>, now: u64) -> Vec<Fired> {
         fired.push(Fired {
             reminder: reminder.clone(),
             late: (behind > LATE_AFTER_MS).then_some(behind),
+            at: now,
         });
         reminder.left = reminder.left.saturating_sub(1);
         reminder.due = now + reminder.every * 1000;
@@ -153,6 +159,10 @@ pub struct Unsent {
     pub messages: Vec<Message>,
     /// Reminders that had fired and were waiting their turn.
     #[serde(default)]
+    pub fired: Vec<Fired>,
+    /// The same, as a file from before they kept when they fired has them:
+    /// their text, already written, with no telling how old.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reminders: Vec<String>,
     /// Replies and notices that didn't reach the phone.
     #[serde(default)]
@@ -167,13 +177,15 @@ pub struct Unsent {
 
 /// A message older than this when Keel is back isn't run: the user has moved
 /// on, and "commit it" an evening later could do harm. They're told instead.
+/// A reminder that fired this long before isn't acted on either.
 pub const REPLAY_MS: u64 = 60 * 60 * 1000;
 
 /// What a restart picks up again.
 #[derive(Debug, Default)]
 pub struct Restored {
     pub messages: Vec<Message>,
-    pub reminders: Vec<String>,
+    /// Fired reminders still recent enough to act on, each saying it's late.
+    pub fired: Vec<Fired>,
     /// What to tell the phone, including what couldn't be sent before.
     pub outbox: Vec<String>,
     /// What to tell the user in Keel's window, about what they typed there.
@@ -192,21 +204,9 @@ impl Restored {
     }
 }
 
-/// A message, as a reminder of what it was: its first words, or what it
-/// carried.
-fn preview(message: &Message) -> String {
-    let text = message
-        .text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if text.is_empty() {
-        return if message.media.iter().any(|item| item.is_audio()) {
-            "a voice message".into()
-        } else {
-            "an image".into()
-        };
-    }
+/// Text, as a reminder of what it said: its first words, in quotes.
+fn quoted(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let short: String = text.chars().take(60).collect();
     if short.chars().count() < text.chars().count() {
         format!("\u{201c}{}\u{2026}\u{201d}", short.trim_end())
@@ -215,16 +215,67 @@ fn preview(message: &Message) -> String {
     }
 }
 
-/// Pick up what was left at `now`: recent messages run, old ones and the turn
-/// that was cut off are mentioned to the user once, where they said them, and
-/// unsent replies go out.
+/// A message, as a reminder of what it was: its first words, or what it
+/// carried.
+fn preview(message: &Message) -> String {
+    if message.text.trim().is_empty() {
+        return if message.media.iter().any(|item| item.is_audio()) {
+            "a voice message".into()
+        } else {
+            "an image".into()
+        };
+    }
+    quoted(&message.text)
+}
+
+/// What the user hears about messages too old to run.
+fn too_old(old: &[&Message]) -> Option<String> {
+    let first = old.first()?;
+    Some(if old.len() == 1 {
+        format!(
+            "Keel was closed for a while, so I didn't pick up {}. Send it again if it still matters.",
+            preview(first)
+        )
+    } else {
+        format!(
+            "Keel was closed for a while, so I didn't pick up {} of your messages, starting with {}. Send them again if they still matter.",
+            old.len(),
+            preview(first)
+        )
+    })
+}
+
+/// What the user hears about recent messages held back because the turn
+/// before them was cut off.
+fn held_back(held: &[&Message]) -> Option<String> {
+    let first = held.first()?;
+    Some(if held.len() == 1 {
+        format!(
+            "Keel closed before I got to {}. I didn't start it, since what I was doing before it was cut off. Send it again if it still needs doing.",
+            preview(first)
+        )
+    } else {
+        format!(
+            "Keel closed before I got to {} of your messages, starting with {}. I didn't start them, since what I was doing before them was cut off. Send them again if they still need doing.",
+            held.len(),
+            preview(first)
+        )
+    })
+}
+
+/// Pick up what was left at `now`. Recent messages run, unless the turn
+/// before them was cut off: "then commit and push" must not go ahead on
+/// half-done work. Those, old ones and the turn that was cut off are
+/// mentioned to the user once, where they said them. Recent fired reminders
+/// run, saying they're late; older ones are mentioned in Keel's window.
+/// Unsent replies go out.
 pub fn restore(unsent: Unsent, now: u64) -> Restored {
     let mut restored = Restored {
         outbox: unsent.outbox,
-        reminders: unsent.reminders,
         question: unsent.question.filter(|question| question.is_open(now)),
         ..Restored::default()
     };
+    let cut_off = unsent.interrupted.is_some();
     if let Some(cut) = &unsent.interrupted {
         restored.tell(
             cut.channel,
@@ -234,30 +285,48 @@ pub fn restore(unsent: Unsent, now: u64) -> Restored {
             ),
         );
     }
-    let (messages, old): (Vec<Message>, Vec<Message>) = unsent
+    let (recent, old): (Vec<Message>, Vec<Message>) = unsent
         .messages
         .into_iter()
         .partition(|message| now.saturating_sub(message.at) <= REPLAY_MS);
-    for channel in [Channel::Telegram, Channel::Keel] {
-        let old: Vec<&Message> = old.iter().filter(|m| m.channel == channel).collect();
-        let Some(first) = old.first() else {
-            continue;
-        };
-        let text = if old.len() == 1 {
-            format!(
-                "Keel was closed for a while, so I didn't pick up {}. Send it again if it still matters.",
-                preview(first)
-            )
-        } else {
-            format!(
-                "Keel was closed for a while, so I didn't pick up {} of your messages, starting with {}. Send them again if they still matter.",
-                old.len(),
-                preview(first)
-            )
-        };
-        restored.tell(channel, text);
+    fn said_in(messages: &[Message], channel: Channel) -> Vec<&Message> {
+        messages.iter().filter(|m| m.channel == channel).collect()
     }
-    restored.messages = messages;
+    for channel in [Channel::Telegram, Channel::Keel] {
+        if let Some(text) = too_old(&said_in(&old, channel)) {
+            restored.tell(channel, text);
+        }
+        if cut_off {
+            if let Some(text) = held_back(&said_in(&recent, channel)) {
+                restored.tell(channel, text);
+            }
+        }
+    }
+    if !cut_off {
+        restored.messages = recent;
+    }
+    for mut fired in unsent.fired {
+        if now.saturating_sub(fired.at) > REPLAY_MS {
+            restored.notes.push(format!(
+                "Reminder #{} fired before Keel closed, over an hour ago, so I didn't act on it: {}",
+                fired.reminder.id,
+                quoted(&fired.reminder.note)
+            ));
+            continue;
+        }
+        // It waited out a restart: late, whatever it was when it fired.
+        let behind = now.saturating_sub(fired.reminder.due);
+        if behind > LATE_AFTER_MS {
+            fired.late = Some(behind);
+        }
+        restored.fired.push(fired);
+    }
+    for text in unsent.reminders {
+        restored.notes.push(format!(
+            "A reminder fired before Keel closed and wasn't acted on, as there's no telling how old it is: {}",
+            quoted(&text)
+        ));
+    }
     restored
 }
 
@@ -352,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_runs_recent_messages_and_mentions_the_rest() {
+    fn a_restart_runs_recent_messages_and_mentions_old_ones() {
         let now = 10 * REPLAY_MS;
         let message = |text: &str, age: u64| Message::new(text.into(), Vec::new(), None, now - age);
         let restored = restore(
@@ -362,22 +431,110 @@ mod tests {
                     message("run the tests", MINUTE),
                     message("and the linter", 2 * REPLAY_MS),
                 ],
-                reminders: vec!["[Keel] Reminder #1".into()],
                 outbox: vec!["Done, tests pass.".into()],
-                interrupted: Some(message("fix the login bug in keel please", 2 * MINUTE)),
-                question: None,
+                ..Unsent::default()
             },
             now,
         );
         assert_eq!(restored.messages.len(), 1);
         assert_eq!(restored.messages[0].text, "run the tests");
-        assert_eq!(restored.reminders, ["[Keel] Reminder #1"]);
-        assert_eq!(restored.outbox.len(), 3);
+        assert_eq!(restored.outbox.len(), 2);
         assert_eq!(restored.outbox[0], "Done, tests pass.");
-        assert!(restored.outbox[1].contains("\u{201c}fix the login bug in keel please\u{201d}"));
-        assert!(restored.outbox[2]
+        assert!(restored.outbox[1]
             .contains("2 of your messages, starting with \u{201c}commit and push\u{201d}"));
         assert!(restored.notes.is_empty());
+    }
+
+    #[test]
+    fn nothing_queued_behind_a_turn_that_was_cut_off_runs() {
+        let now = 10 * REPLAY_MS;
+        let message = |text: &str, age: u64| Message::new(text.into(), Vec::new(), None, now - age);
+        let restored = restore(
+            Unsent {
+                messages: vec![
+                    message("then commit and push", MINUTE),
+                    message("and the linter", 2 * REPLAY_MS),
+                ],
+                interrupted: Some(message("fix the login bug in keel please", 2 * MINUTE)),
+                ..Unsent::default()
+            },
+            now,
+        );
+        // Bob mustn't commit and push half-done work.
+        assert!(restored.messages.is_empty());
+        assert_eq!(restored.outbox.len(), 3);
+        assert!(restored.outbox[0].starts_with(
+            "Keel closed while I was working on \u{201c}fix the login bug in keel please\u{201d}."
+        ));
+        assert!(restored.outbox[1].contains("didn't pick up \u{201c}and the linter\u{201d}"));
+        assert_eq!(
+            restored.outbox[2],
+            "Keel closed before I got to \u{201c}then commit and push\u{201d}. I didn't start it, since what I was doing before it was cut off. Send it again if it still needs doing."
+        );
+
+        // Two held back, one typed in Keel: each is told where it was said.
+        let restored = restore(
+            Unsent {
+                messages: vec![
+                    message("then commit", MINUTE),
+                    message("and push", MINUTE),
+                    message("open a PR", MINUTE).via(Channel::Keel),
+                ],
+                interrupted: Some(message("fix it", 2 * MINUTE)),
+                ..Unsent::default()
+            },
+            now,
+        );
+        assert!(restored.messages.is_empty());
+        assert!(restored.outbox[1].starts_with(
+            "Keel closed before I got to 2 of your messages, starting with \u{201c}then commit\u{201d}."
+        ));
+        assert_eq!(restored.notes.len(), 1);
+        assert!(restored.notes[0].contains("\u{201c}open a PR\u{201d}"));
+    }
+
+    #[test]
+    fn fired_reminders_keep_when_they_fired_across_a_restart() {
+        let now = 10 * REPLAY_MS;
+        let fired = |id: u64, due: u64, at: u64| Fired {
+            reminder: Reminder {
+                set: due - 20 * MINUTE,
+                ..reminder(id, 20, due, 1)
+            },
+            late: None,
+            at,
+        };
+        let text = serde_json::to_string(&Unsent {
+            fired: vec![
+                // Fired a minute before Keel closed, ten minutes ago.
+                fired(1, now - 11 * MINUTE, now - 11 * MINUTE),
+                // Fired the evening before.
+                fired(2, now - 5 * REPLAY_MS, now - 5 * REPLAY_MS),
+            ],
+            ..Unsent::default()
+        })
+        .unwrap();
+        assert!(!text.contains("\"reminders\""), "{text}");
+        let restored = restore(serde_json::from_str(&text).unwrap(), now);
+        assert_eq!(restored.fired.len(), 1);
+        assert_eq!(restored.fired[0].reminder.id, 1);
+        // It says it's late, as it waited out a restart.
+        assert_eq!(restored.fired[0].late, Some(11 * MINUTE));
+        assert_eq!(restored.notes.len(), 1);
+        assert_eq!(
+            restored.notes[0],
+            "Reminder #2 fired before Keel closed, over an hour ago, so I didn't act on it: \u{201c}check 2\u{201d}"
+        );
+
+        // A file from before reminders kept their time: mentioned, not run.
+        let old: Unsent =
+            serde_json::from_str(r#"{"reminders":["[Keel] Reminder #3 you set 20 min ago: x"]}"#)
+                .unwrap();
+        let restored = restore(old, now);
+        assert!(restored.fired.is_empty());
+        assert!(
+            restored.notes[0].contains("\u{201c}[Keel] Reminder #3 you set 20 min ago: x\u{201d}")
+        );
     }
 
     #[test]

@@ -586,8 +586,8 @@ impl AssistantManager {
         for message in restored.messages {
             jobs.push_message(message);
         }
-        for text in restored.reminders {
-            jobs.push_reminder(text);
+        for fired in restored.fired {
+            jobs.push_reminder(fired);
         }
         let last_id = log.iter().map(|entry| entry.id).max().unwrap_or(0);
         let inner = Arc::new(Inner {
@@ -789,13 +789,14 @@ impl Inner {
         let Ok(mut written) = self.queue_file.lock() else {
             return;
         };
-        let (messages, reminders) = match self.jobs.lock() {
+        let (messages, fired) = match self.jobs.lock() {
             Ok(jobs) => jobs.lasting(),
             Err(_) => return,
         };
         let unsent = persist::Unsent {
             messages,
-            reminders,
+            fired,
+            reminders: Vec::new(),
             outbox: self.outbox.lock().map(|o| o.clone()).unwrap_or_default(),
             interrupted: self.current.lock().ok().and_then(|current| current.clone()),
             question: self.question.lock().ok().and_then(|open| open.clone()),
@@ -1754,10 +1755,16 @@ fn work_forever(inner: &Arc<Inner>) {
         inner.publish();
         match turn {
             Turn::User(message) => run_message(inner, message),
-            Turn::Reminder(text) => {
+            Turn::Reminder(fired) => {
                 let channel = inner.report_channel();
                 begin_turn(inner, true, channel);
-                run_turn(inner, channel, &text, &[], true);
+                run_turn(
+                    inner,
+                    channel,
+                    &reminder_report(&fired, now_ms()),
+                    &[],
+                    true,
+                );
             }
             Turn::Panes(events) => run_panes(inner, &events),
         }
@@ -3096,8 +3103,7 @@ fn remind_forever(inner: &Arc<Inner>) {
                             format!("Reminder #{} fired", one.reminder.id)
                         },
                     );
-                    let report = reminder_report(one, now);
-                    inner.enqueue(|jobs| jobs.push_reminder(report));
+                    inner.enqueue(|jobs| jobs.push_reminder(one.clone()));
                 }
                 reminders = match inner.reminders.lock() {
                     Ok(guard) => guard,
@@ -3593,6 +3599,7 @@ mod tests {
                 times: 6,
             },
             late: None,
+            at: now,
         };
         let report = reminder_report(&check, now);
         assert!(report.starts_with(

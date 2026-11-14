@@ -26,6 +26,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::assistant_persist::Fired;
 use crate::telegram::Media;
 
 /// Whose work a pane is doing, as the window tracks it.
@@ -136,15 +137,16 @@ impl Message {
 #[derive(Debug)]
 pub enum Turn {
     User(Message),
-    /// A reminder the agent set, firing; already written as its `[Keel]` text.
-    Reminder(String),
+    /// A reminder the agent set, firing. Written as its `[Keel]` text when its
+    /// turn comes, so "you set it 20 minutes ago" is true then.
+    Reminder(Fired),
     /// One pane the agent owes the outcome of, or several of the user's own.
     Panes(Vec<PaneEvent>),
 }
 
 #[derive(Debug)]
 enum Report {
-    Reminder(String),
+    Reminder(Fired),
     Pane(PaneEvent),
 }
 
@@ -163,8 +165,8 @@ impl Queue {
         self.user.push_back(message);
     }
 
-    pub fn push_reminder(&mut self, text: String) {
-        self.keel.push_back(Report::Reminder(text));
+    pub fn push_reminder(&mut self, fired: Fired) {
+        self.keel.push_back(Report::Reminder(fired));
     }
 
     /// Queue a pane's report, replacing what's still queued about that pane.
@@ -222,7 +224,7 @@ impl Queue {
             Report::Reminder(_) => true,
         });
         match self.keel.pop_front()? {
-            Report::Reminder(text) => Some(Turn::Reminder(text)),
+            Report::Reminder(fired) => Some(Turn::Reminder(fired)),
             Report::Pane(event) if event.whose.owed() => Some(Turn::Panes(vec![event])),
             Report::Pane(event) => {
                 let mut batch = vec![event];
@@ -249,12 +251,12 @@ impl Queue {
 
     /// What survives a restart: the user's messages and reminders that have
     /// fired. Pane reports don't: their screens are old by then.
-    pub fn lasting(&self) -> (Vec<Message>, Vec<String>) {
+    pub fn lasting(&self) -> (Vec<Message>, Vec<Fired>) {
         let reminders = self
             .keel
             .iter()
             .filter_map(|report| match report {
-                Report::Reminder(text) => Some(text.clone()),
+                Report::Reminder(fired) => Some(fired.clone()),
                 Report::Pane(_) => None,
             })
             .collect();
@@ -284,6 +286,22 @@ mod tests {
         Message::new(text.into(), Vec::new(), None, 0)
     }
 
+    fn reminder(id: u64) -> Fired {
+        Fired {
+            reminder: crate::assistant_persist::Reminder {
+                id,
+                note: format!("check {id}"),
+                every: 600,
+                due: 0,
+                set: 0,
+                left: 1,
+                times: 1,
+            },
+            late: None,
+            at: 0,
+        }
+    }
+
     fn always(_: &str) -> bool {
         true
     }
@@ -304,7 +322,7 @@ mod tests {
         for n in 0..10 {
             queue.push_pane(pane(&format!("p{n}"), "done", Whose::User));
         }
-        queue.push_reminder("[Keel] Reminder #1".into());
+        queue.push_reminder(reminder(1));
         queue.push_message(said("what's running?"));
         assert_eq!(queue.len(), 12);
         assert!(matches!(queue.pop(always), Some(Turn::User(m)) if m.text == "what's running?"));
@@ -390,11 +408,11 @@ mod tests {
         queue.push_message(said("unrelated"));
         queue.push_message(photo("second"));
         queue.push_pane(pane("a", "done", Whose::Started));
-        queue.push_reminder("[Keel] Reminder #2".into());
+        queue.push_reminder(reminder(2));
 
         let (messages, reminders) = queue.lasting();
         assert_eq!(messages.len(), 3);
-        assert_eq!(reminders, ["[Keel] Reminder #2"]);
+        assert_eq!(reminders, [reminder(2)]);
 
         let Some(Turn::User(first)) = queue.pop(always) else {
             panic!("the album's first photo");
