@@ -494,7 +494,11 @@ export default function App() {
         case "jumpDeck": {
           claim();
           const target = project.decks[matched.index];
-          if (target) goToDeck(project.id, target.id);
+          if (!target) return;
+          goToDeck(project.id, target.id);
+          // The overview is an opaque sheet over the canvas: changing the deck
+          // under it would look like the key did nothing.
+          setOverview(false);
           return;
         }
         case "balance":
