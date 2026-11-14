@@ -74,9 +74,15 @@ winapi = { version = "0.3", features = [
 ipconfig = "0.3"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+# Thin LTO over sixteen units, not fat LTO over one. With `lto = true` and
+# `codegen-units = 1` the last step optimised the whole program, every
+# dependency included, on a single thread: minutes at "577/579: keel" while
+# the other cores sat idle. Thin LTO still inlines across crates but does it
+# in parallel. The binary comes out a little larger and may be marginally
+# slower in tight loops; Keel's time goes to the terminals, git and the disk.
 [profile.release]
-codegen-units = 1
-lto = true
+codegen-units = 16
+lto = "thin"
 opt-level = 3
 panic = "abort"
 strip = true
