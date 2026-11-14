@@ -55,6 +55,8 @@ import {
 
 import { AgentMark } from "@/components/AgentMark";
 import { STATUS_COLOR, StatusDot } from "@/components/StatusDot";
+import { FileIcon } from "@/components/inspector/FileIcon";
+import { useFileMatches } from "@/components/switcher/useFileMatches";
 import type { TitlebarActions } from "@/components/Titlebar";
 import { StatusLight } from "@/components/VpnDialog";
 import { WorkspaceGlyph, WorkspaceMark } from "@/components/WorkspaceMark";
@@ -82,6 +84,7 @@ import type { Agent } from "@/lib/types";
 import { orderedProjects, workspaceOf } from "@/lib/workspaces";
 import { reopenClosed } from "@/state/navigation";
 import { useKeel } from "@/state/store";
+import { useWorkspace } from "@/state/workspace";
 
 /** How long each kind of news keeps the island grown, once you stop hovering. */
 const HOLD_MS = { arrival: 6_000, "vpn-connected": 2_600, nudge: 1_600 };
@@ -647,6 +650,7 @@ const GROUPS = [
   "Decks",
   "Workspaces",
   "Projects",
+  "Files",
   "Recently closed",
   "Actions",
 ] as const;
@@ -672,6 +676,7 @@ const RESTING_LIMIT: Record<Group, number> = {
   Decks: 9,
   Workspaces: 6,
   Projects: 6,
+  Files: 0,
   "Recently closed": 3,
   Actions: 99,
 };
@@ -707,6 +712,32 @@ function Switcher({
   const [active, setActive] = useState(0);
   const now = useForegroundNow();
   const list = useRef<HTMLDivElement | null>(null);
+  // Files are the main window's: an editor opens on the deck it shows.
+  const files = useFileMatches(query, hasProject);
+  const fileEntries = useMemo<Entry[]>(
+    () =>
+      files.matches.map((match) => ({
+        id: `file:${match.rel}`,
+        group: "Files",
+        label: match.name,
+        detail: match.folder || "Project folder",
+        search: [match.rel],
+        leading: (
+          <Tile>
+            <FileIcon name={match.name} />
+          </Tile>
+        ),
+        trailing: files.changed.has(match.rel) ? (
+          <span className="text-small text-faint">Changed</span>
+        ) : undefined,
+        run: () => {
+          onClose();
+          void useWorkspace.getState().openFile(match.rel);
+          onNavigate();
+        },
+      })),
+    [files.matches, files.changed, onClose, onNavigate],
+  );
 
   const entries = useMemo<Entry[]>(() => {
     const mark = (ref: PaneRef) => {
@@ -998,11 +1029,14 @@ function Switcher({
     const ranked = rankBy(entries, query, (entry) => entry.search);
     const searching = query.trim() !== "";
     return GROUPS.flatMap((group) =>
-      ranked
-        .filter((entry) => entry.group === group)
-        .slice(0, searching ? 8 : RESTING_LIMIT[group]),
+      // Files come ranked already, by name and by what you are working on.
+      group === "Files"
+        ? fileEntries
+        : ranked
+            .filter((entry) => entry.group === group)
+            .slice(0, searching ? 8 : RESTING_LIMIT[group]),
     );
-  }, [entries, query]);
+  }, [entries, fileEntries, query]);
 
   useEffect(() => setActive(0), [query]);
 
@@ -1041,7 +1075,7 @@ function Switcher({
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={onKeyDown}
-          placeholder="Go to a terminal, deck, project, workspace or action"
+          placeholder="Go to a terminal, deck, project, file or action"
           aria-label="Go to"
           aria-controls="island-switcher-list"
           aria-activedescendant={visible[active] ? `island-${visible[active].id}` : undefined}

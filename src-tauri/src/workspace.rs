@@ -442,6 +442,72 @@ fn workspace_search_blocking(root: String, query: String) -> Result<Vec<Workspac
     Ok(walk_search(&root_path, &needle))
 }
 
+/// The most files `workspace_files` lists; past this the listing says so.
+const MAX_FILES: usize = 50_000;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileListing {
+    /// Posix paths relative to the project folder.
+    pub files: Vec<String>,
+    /// There were more than `MAX_FILES`; the rest were left out.
+    pub truncated: bool,
+}
+
+/// Every file a quick-open should offer, in one go, for the switcher to rank
+/// as you type (see `src/lib/fileRank.ts`). Listing once and ranking in the
+/// window keeps each keystroke free of a walk and a round trip. The folders
+/// the tree leaves out stay out, `.gitignore` is respected, and hidden files
+/// follow the tree's own toggle.
+#[tauri::command]
+pub async fn workspace_files(root: String, show_hidden: bool) -> Result<FileListing, String> {
+    crate::blocking::run(move || {
+        let root = crate::roots::require(&root)?;
+        Ok(list_files(&root, show_hidden, MAX_FILES))
+    })
+    .await
+}
+
+fn list_files(root: &Path, show_hidden: bool, cap: usize) -> FileListing {
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(!show_hidden)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        // A .gitignore says what is noise whether or not git is set up yet.
+        .require_git(false)
+        .follow_links(false)
+        .filter_entry(move |entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+            !(is_dir && is_skipped_dir(&entry.file_name().to_string_lossy(), show_hidden))
+        })
+        .build();
+
+    let mut files = Vec::new();
+    let mut truncated = false;
+    for result in walker {
+        let Ok(entry) = result else {
+            continue;
+        };
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        // Links are not followed, so everything the walk yields is under root.
+        let Ok(rel) = entry.path().strip_prefix(root) else {
+            continue;
+        };
+        if files.len() >= cap {
+            truncated = true;
+            break;
+        }
+        files.push(to_posix(rel));
+    }
+    FileListing { files, truncated }
+}
+
 /// Relative posix path of `path` if it still sits under `root` after
 /// canonicalize. Anything that resolved to `..` or another drive is dropped.
 fn rel_inside(root: &Path, path: &Path) -> Option<String> {
@@ -843,6 +909,57 @@ mod tests {
             "echo"
         );
         assert_eq!(fs::read_to_string(dir.0.join("ok.txt")).unwrap(), "ok");
+    }
+
+    #[test]
+    fn lists_files_the_way_the_tree_shows_them() {
+        let dir = Scratch::new("files");
+        fs::create_dir_all(dir.0.join("src/deep")).unwrap();
+        fs::create_dir_all(dir.0.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(dir.0.join("ignored")).unwrap();
+        fs::create_dir_all(dir.0.join(".github")).unwrap();
+        fs::write(dir.0.join("README.md"), "r").unwrap();
+        fs::write(dir.0.join("src/deep/store.ts"), "s").unwrap();
+        fs::write(dir.0.join("node_modules/pkg/index.js"), "n").unwrap();
+        fs::write(dir.0.join("ignored/out.txt"), "i").unwrap();
+        fs::write(dir.0.join(".gitignore"), "ignored/\n").unwrap();
+        fs::write(dir.0.join(".github/ci.yml"), "c").unwrap();
+
+        let root = dir.root_str();
+        let shown = tauri::async_runtime::block_on(workspace_files(root.clone(), true))
+            .expect("list files");
+        let mut files = shown.files.clone();
+        files.sort();
+        assert_eq!(
+            files,
+            vec![
+                ".github/ci.yml",
+                ".gitignore",
+                "README.md",
+                "src/deep/store.ts"
+            ]
+        );
+        assert!(!shown.truncated);
+
+        let hidden = tauri::async_runtime::block_on(workspace_files(root, false))
+            .expect("list files without hidden ones");
+        let mut files = hidden.files;
+        files.sort();
+        assert_eq!(files, vec!["README.md", "src/deep/store.ts"]);
+    }
+
+    #[test]
+    fn file_listing_stops_at_the_cap_and_says_so() {
+        let dir = Scratch::new("files-cap");
+        for index in 0..5 {
+            fs::write(dir.0.join(format!("f{index}.txt")), "x").unwrap();
+        }
+        let listing = list_files(&dir.0, true, 3);
+        assert_eq!(listing.files.len(), 3);
+        assert!(listing.truncated);
+        let all = list_files(&dir.0, true, 5);
+        assert_eq!(all.files.len(), 5);
+        assert!(!all.truncated);
     }
 
     #[test]

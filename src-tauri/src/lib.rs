@@ -113,6 +113,7 @@ pub fn run() {
             workspace::workspace_delete,
             workspace::workspace_rename,
             workspace::workspace_search,
+            workspace::workspace_files,
             preview::workspace_read_bytes,
             sqlite::sqlite_tables,
             sqlite::sqlite_rows,

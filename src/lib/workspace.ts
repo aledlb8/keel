@@ -91,6 +91,18 @@ export function workspaceSearch(
   return invoke("workspace_search", { root, query });
 }
 
+export interface FileListing {
+  /** Posix paths relative to the project folder. */
+  files: string[];
+  /** The project has more files than were listed. */
+  truncated: boolean;
+}
+
+/** Every file a quick-open should offer, listed once for ranking in the window. */
+export function workspaceFiles(root: string, showHidden: boolean): Promise<FileListing> {
+  return invoke("workspace_files", { root, showHidden });
+}
+
 export interface GrepHit {
   rel: string;
   line: number;
