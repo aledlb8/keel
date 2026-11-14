@@ -16,9 +16,22 @@ import { useKeel } from "./store.ts";
 /** Main window only, once. Returns the teardown. */
 export function startAgentPriority(): () => void {
   let sent: string | null = null;
-  const sync = () => {
+  let seen: unknown[] = [];
+
+  /** `windowMoved`: this window gained or lost the keyboard, which the store does not hold. */
+  const sync = (windowMoved: boolean) => {
     const state = useKeel.getState();
     if (!state.ready) return;
+    // The store changes many times a second; only these can move the answer.
+    const inputs = [
+      state.projects,
+      state.activeProjectId,
+      state.screens,
+      state.windowFocus,
+      state.settings.performance,
+    ];
+    if (!windowMoved && inputs.every((value, index) => value === seen[index])) return;
+    seen = inputs;
     const front = paneInFront({ ...state, mainFocused: document.hasFocus() });
     const request = priorityRequest(state.settings.performance.agentPriority, front);
     const key = `${request.mode}:${request.front ?? ""}`;
@@ -29,14 +42,16 @@ export function startAgentPriority(): () => void {
       sent = null;
     });
   };
+  const onStore = () => sync(false);
+  const onWindow = () => sync(true);
 
-  sync();
-  const unsubscribe = useKeel.subscribe(sync);
-  window.addEventListener("focus", sync);
-  window.addEventListener("blur", sync);
+  onWindow();
+  const unsubscribe = useKeel.subscribe(onStore);
+  window.addEventListener("focus", onWindow);
+  window.addEventListener("blur", onWindow);
   return () => {
     unsubscribe();
-    window.removeEventListener("focus", sync);
-    window.removeEventListener("blur", sync);
+    window.removeEventListener("focus", onWindow);
+    window.removeEventListener("blur", onWindow);
   };
 }
