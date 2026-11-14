@@ -3,7 +3,9 @@
  *
  * At rest it says where you are. It grows to say the one thing that needs you —
  * an agent finished, terminals are coming back, the tunnel is coming up, the
- * host stopped answering — and it takes you there when you click it. Click it
+ * host stopped answering — and it takes you there when you click it. Resting
+ * on the waiting agents peeks at the next one's screen (`usePeekTrigger`).
+ * Click it
  * at rest and a switcher drops out of it: every waiting and working agent, every
  * terminal, deck, project and workspace, and the app's actions, a few keystrokes
  * away.
@@ -47,6 +49,7 @@ import {
 } from "lucide-react";
 
 import { AgentMark } from "@/components/AgentMark";
+import { PeekHost, PeekPopover, usePeekTrigger } from "@/components/peek/PeekPopover";
 import { STATUS_COLOR, StatusDot } from "@/components/StatusDot";
 import { FileIcon } from "@/components/inspector/FileIcon";
 import {
@@ -76,6 +79,7 @@ import {
 import { shortcutKeys, withShortcut } from "@/lib/keymap";
 import { monogram } from "@/lib/monogram";
 import { needsYouPhrase, type NeedsYou } from "@/lib/paneStatus";
+import { isPeekKey } from "@/lib/peek";
 import { agentAccent } from "@/lib/tokens";
 import { trailLine } from "@/lib/trail";
 import { turnLabel } from "@/lib/turnClock";
@@ -220,11 +224,19 @@ export function Island({ actions, view, onNavigate }: IslandProps) {
     setNews({ kind: "nudge", at: Date.now() });
   }, [nudge]);
 
+  // A peek at the next waiting agent, from the marks or the count. It holds
+  // the news open like hovering does: what it hangs from must stay put.
+  const peek = usePeekTrigger(waiting[0]?.paneId ?? null, {
+    side: "bottom",
+    align: "center",
+    onGo: (paneId) => jump(paneId),
+  });
+
   useEffect(() => {
-    if (!news || hovered || switcher) return;
+    if (!news || hovered || switcher || peek.open) return;
     const timer = setTimeout(() => setNews(null), HOLD_MS[news.kind]);
     return () => clearTimeout(timer);
-  }, [news, hovered, switcher]);
+  }, [news, hovered, switcher, peek.open]);
 
   // ---- Actions -------------------------------------------------------------
 
@@ -364,6 +376,7 @@ export function Island({ actions, view, onNavigate }: IslandProps) {
       content = (
         <button
           type="button"
+          {...peek.keyProps}
           onClick={() => jump(lead.paneId)}
           title={withShortcut(
             many ? "Go to the next one" : "Go to it",
@@ -371,8 +384,10 @@ export function Island({ actions, view, onNavigate }: IslandProps) {
           )}
           className="k-focus-inset flex h-full items-center gap-2.5 rounded-full pl-1 pr-[3px]"
         >
-          {/* The one Jump goes to lies on top. */}
-          <MarkStack panes={waiting.slice(0, 3)} agentById={agentById} />
+          {/* The one Jump goes to lies on top; resting on it peeks at it. */}
+          <span {...peek.hoverProps} className="flex">
+            <MarkStack panes={waiting.slice(0, 3)} agentById={agentById} />
+          </span>
           <span className="text-body font-medium text-foreground">
             {many
               ? `${waiting.length} agents waiting`
@@ -439,6 +454,8 @@ export function Island({ actions, view, onNavigate }: IslandProps) {
           {waiting.length > 0 ? (
             <button
               type="button"
+              {...peek.hoverProps}
+              {...peek.keyProps}
               onClick={() => lead && jump(lead.paneId)}
               title={withShortcut(
                 `${waiting.length} waiting. Go to the next one`,
@@ -571,6 +588,7 @@ export function Island({ actions, view, onNavigate }: IslandProps) {
           />
         </Popover.Content>
       </Popover.Portal>
+      <PeekHost />
     </Popover.Root>
   );
 }
@@ -680,6 +698,8 @@ interface Entry {
   trailing?: ReactNode;
   /** An action shown before anything is typed. */
   resting?: boolean;
+  /** A terminal's row: Ctrl+Space peeks at it. */
+  paneId?: string;
   run: () => void;
 }
 
@@ -740,6 +760,8 @@ export function Switcher({
   const trail = useKeel((state) => state.trail);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  // The terminal peeked at with Ctrl+Space, hanging from its row.
+  const [peek, setPeek] = useState<string | null>(null);
   const now = useForegroundNow();
   const list = useRef<HTMLDivElement | null>(null);
   // Files are the main window's: an editor opens on the deck it shows.
@@ -797,6 +819,7 @@ export function Switcher({
         search: [ref.title, agent?.name ?? "shell", ref.projectName, ref.deckName],
         leading: mark(ref),
         trailing,
+        paneId: ref.paneId,
         run: () => onJump(ref.paneId),
       };
     };
@@ -1107,6 +1130,8 @@ export function Switcher({
   }, [entries, fileEntries, query]);
 
   useEffect(() => setActive(0), [query]);
+  // A peek belongs to the row it opened on.
+  useEffect(() => setPeek(null), [active, query]);
 
   useEffect(() => {
     list.current
@@ -1116,6 +1141,13 @@ export function Switcher({
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     const count = visible.length;
+    // Ctrl+Space, because Tab already moves down the list (see `isPeekKey`).
+    if (isPeekKey(event)) {
+      event.preventDefault();
+      const paneId = visible[active]?.paneId;
+      setPeek((current) => (current || !paneId ? null : paneId));
+      return;
+    }
     if (event.key === "ArrowDown" || (event.key === "Tab" && !event.shiftKey)) {
       event.preventDefault();
       if (count) setActive((index) => (index + 1) % count);
@@ -1147,6 +1179,7 @@ export function Switcher({
           aria-label="Go to"
           aria-controls="island-switcher-list"
           aria-activedescendant={visible[active] ? `island-${visible[active].id}` : undefined}
+          aria-keyshortcuts="Control+Space"
           spellCheck={false}
           autoComplete="off"
           className="min-w-0 flex-1 bg-transparent text-title text-foreground outline-none placeholder:text-faint"
@@ -1189,7 +1222,8 @@ export function Switcher({
                   role="option"
                   aria-selected={index === active}
                   data-index={index}
-                  onPointerMove={() => index !== active && setActive(index)}
+                  // Not while peeking: the way to the peek crosses other rows.
+                  onPointerMove={() => index !== active && !peek && setActive(index)}
                   onClick={entry.run}
                   className={cn(
                     "mx-1.5 flex h-11 w-[calc(100%-12px)] items-center gap-3 rounded-control px-2.5 text-left outline-none transition-colors duration-75",
@@ -1228,6 +1262,13 @@ export function Switcher({
           <Keys>Enter</Keys>
           to go
         </span>
+        {visible[active]?.paneId ? (
+          <span className="flex items-center gap-1.5">
+            <Keys>Ctrl</Keys>
+            <Keys>Space</Keys>
+            to peek
+          </span>
+        ) : null}
         {shortcutKeys("nextWaiting") ? (
           <span className="ml-auto flex items-center gap-1.5">
             <Keys>{shortcutKeys("nextWaiting")}</Keys>
@@ -1235,6 +1276,18 @@ export function Switcher({
           </span>
         ) : null}
       </footer>
+      {peek ? (
+        <PeekPopover
+          paneId={peek}
+          // Its row keeps its id when an answer moves it to another group.
+          locate={() => document.getElementById(`island-pane:${peek}`)}
+          takeFocus
+          side="right"
+          align="start"
+          onGo={onJump}
+          onClose={() => setPeek(null)}
+        />
+      ) : null}
     </div>
   );
 }

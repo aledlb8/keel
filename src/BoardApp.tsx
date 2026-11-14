@@ -6,7 +6,8 @@
  * exited, across every project, deck and window (see `boardGroups`). Where Keel
  * can read an agent's conversation, its row also says what it is doing, or
  * what it last said (`trailLine`). Clicking a row goes to that agent in
- * whichever window it is in. Like a screen it holds no state of its own; it
+ * whichever window it is in; resting on one, or Ctrl+Space, peeks at its
+ * screen (`PeekItem`). Like a screen it holds no state of its own; it
  * mirrors the main window's.
  */
 
@@ -15,6 +16,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Minus, Pin, PinOff, X } from "lucide-react";
 
 import { AgentMark } from "@/components/AgentMark";
+import { PeekHost, PeekItem } from "@/components/peek/PeekPopover";
 import { StatusDot } from "@/components/StatusDot";
 import { KeelMark, WindowButton } from "@/components/Titlebar";
 import { isBrowserChromeKey } from "@/lib/appShortcuts";
@@ -74,6 +76,7 @@ export default function BoardApp() {
 
   const keel = useKeel.getState;
   const appWindow = getCurrentWindow();
+  const goTo = (paneId: string) => askMain("jumpTo", [paneId]);
 
   return (
     <div className="flex h-full flex-col text-foreground">
@@ -103,6 +106,7 @@ export default function BoardApp() {
         </WindowButton>
       </header>
 
+      <PeekHost />
       <main className="min-h-0 flex-1 overflow-y-auto p-2">
         {groups.length === 0 ? (
           <p className="px-3 py-6 text-center text-body text-faint">
@@ -123,7 +127,7 @@ export default function BoardApp() {
                   // What it is doing, or what it last said (see `trailLine`).
                   const line = gone ? null : trailLine(row.status, trail[row.paneId]);
                   return (
-                    <li key={row.paneId}>
+                    <PeekItem key={row.paneId} paneId={row.paneId} glance onGo={goTo}>
                       <button
                         type="button"
                         title={`Go to ${row.title}`}
@@ -167,7 +171,7 @@ export default function BoardApp() {
                           </span>
                         ) : null}
                       </button>
-                    </li>
+                    </PeekItem>
                   );
                 })}
               </ul>
