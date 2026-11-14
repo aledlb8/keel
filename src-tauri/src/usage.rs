@@ -370,7 +370,7 @@ fn resolve_default_home(
         "grok" => Some("GROK_HOME"),
         _ => None,
     }
-    .and_then(|name| variable(name))
+    .and_then(variable)
     .filter(|value| !value.is_empty())
     .map(PathBuf::from);
     if overridden.is_some() {

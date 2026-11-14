@@ -740,7 +740,14 @@ mod tests {
         let p1 = rival(MINE - 10_000, &[MINE + 120_000]);
         // P2 asks: P1 had no Enter near then, so S3 is P2's.
         assert_eq!(
-            pick(&sessions, t3, &[p1.clone()], &[], Some("S2"), &[]),
+            pick(
+                &sessions,
+                t3,
+                std::slice::from_ref(&p1),
+                &[],
+                Some("S2"),
+                &[]
+            ),
             bind("S3")
         );
         // P2 is then closed without S3 bound. P1's next Enter, minutes later,
@@ -761,13 +768,27 @@ mod tests {
         let busy = rival(MINE - 10_000, &[enter - 200]);
         // This pane went on in its own conversation: the new one is not its.
         assert_eq!(
-            pick(&sessions, enter, &[busy.clone()], &[], Some("S1"), &["S1"]),
+            pick(
+                &sessions,
+                enter,
+                std::slice::from_ref(&busy),
+                &[],
+                Some("S1"),
+                &["S1"]
+            ),
             None
         );
         // Its own conversation was not written to: it left it, for S3 or
         // another, and resuming S1 next time would be wrong.
         assert_eq!(
-            pick(&sessions, enter, &[busy.clone()], &[], Some("S1"), &[]),
+            pick(
+                &sessions,
+                enter,
+                std::slice::from_ref(&busy),
+                &[],
+                Some("S1"),
+                &[]
+            ),
             Some(super::CodexCapture::Unlink)
         );
         // Unlinked, it stays unlinked.
