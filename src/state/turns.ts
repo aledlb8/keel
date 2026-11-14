@@ -262,21 +262,34 @@ function settle(root: string) {
   if (workspace.root === root) void workspace.refreshGit(true);
 }
 
+/** Long enough to read and reach for Undo; hovering holds it too. */
+const UNDO_MS = 10_000;
+
+/**
+ * Say how a rewind went, with Undo. A rewind that stopped partway — a file
+ * another program holds open — says so, and can still be undone: the
+ * checkpoint taken first covers every file it set out to touch.
+ */
 function offerUndo(root: string, result: Rewound, message: string) {
-  toast.success(message, {
-    action: {
-      label: "Undo",
-      onClick: () => void undoRewind(root, result),
-    },
-  });
+  const action = { label: "Undo", onClick: () => void undoRewind(root, result) };
+  if (result.error) {
+    toast.error(`Only part of it went back: ${result.error}`, { action, duration: UNDO_MS });
+  } else if (result.paths.length === 0) {
+    toast(message);
+  } else {
+    toast.success(message, { action, duration: UNDO_MS });
+  }
 }
 
 async function undoRewind(root: string, result: Rewound) {
   if (useTurns.getState().busy) return;
   useTurns.setState({ busy: true });
   try {
-    await checkpointUndo(root, result.safety, result.paths);
-    toast.success(`Put back ${plural(result.paths.length, "file")} as they were`);
+    const undone = await checkpointUndo(root, result.safety, result.paths);
+    const count = undone.restored + undone.removed;
+    if (undone.error) toast.error(`Only part of it was undone: ${undone.error}`);
+    else if (count === 0) toast("Nothing to undo: those files are as they were");
+    else toast.success(`Put back ${plural(count, "file")} as they were`);
   } catch (error) {
     toast.error(errorMessage(error));
   } finally {

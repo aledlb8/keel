@@ -29,15 +29,21 @@ export interface TurnFiles {
 export interface Rewound {
   /** A checkpoint of the files just before, to undo from. */
   safety: string;
-  /** Every file put back or taken away. */
+  /** Every file it set out to put back or take away. */
   paths: string[];
   restored: number;
   removed: number;
+  /**
+   * Some files could not be written — one another program holds open, say.
+   * The rest were, and the safety checkpoint can still undo them.
+   */
+  error: string | null;
 }
 
 export interface Restored {
   restored: number;
   removed: number;
+  error: string | null;
 }
 
 /**

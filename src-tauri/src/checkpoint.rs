@@ -40,8 +40,14 @@ use crate::git::{
 use crate::git_ops::{parse_name_status, CommitFile};
 use crate::paths::normalize_rel;
 
-/// The most one snapshot may take before the turn goes without.
-const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most one snapshot may take before the turn goes without. Tests share
+/// the machine with hundreds of others, so there the limit only stops a hang;
+/// running out of time has a test of its own.
+const SNAPSHOT_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(120)
+} else {
+    Duration::from_secs(5)
+};
 /// Snapshots of one repository asked for this close together are one snapshot.
 const SHARE_WINDOW: Duration = Duration::from_secs(1);
 /// Files listed for one turn; past this the list says it was cut short.
@@ -491,21 +497,27 @@ pub async fn checkpoint_take(folder: String, end: Option<bool>) -> Result<Checkp
     crate::blocking::run(move || Ok(take_checkpoint(&folder, edge))).await
 }
 
-fn take_checkpoint(folder: &str, edge: Edge) -> Checkpoint {
-    let missing = |repo: Option<String>, reason: String| Checkpoint {
+fn missing(repo: Option<String>, reason: String) -> Checkpoint {
+    Checkpoint {
         repo,
         reason: Some(plain(reason)),
         ..Checkpoint::default()
-    };
+    }
+}
+
+fn take_checkpoint(folder: &str, edge: Edge) -> Checkpoint {
     let Ok(folder) = crate::roots::require_inside(folder) else {
         return missing(None, "the folder is outside the open projects".into());
     };
     let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
-    let repo = match locate(&folder, deadline) {
-        Ok(Some(repo)) => repo,
-        Ok(None) => return missing(None, "the folder isn't in a git work tree".into()),
-        Err(err) => return missing(None, err),
-    };
+    match locate(&folder, deadline) {
+        Ok(Some(repo)) => checkpoint_of(repo, edge, deadline),
+        Ok(None) => missing(None, "the folder isn't in a git work tree".into()),
+        Err(err) => missing(None, err),
+    }
+}
+
+fn checkpoint_of(repo: Repo, edge: Edge, deadline: Instant) -> Checkpoint {
     if let Some(op) = repo_operation(&repo.git_dir) {
         return missing(Some(repo.top), format!("a {op} was in progress"));
     }
@@ -705,10 +717,13 @@ fn turn_diff(
 pub struct Rewound {
     /// A checkpoint of the files just before, for undoing the rewind.
     pub safety: String,
-    /// Every file put back or taken away.
+    /// Every file it set out to put back or take away.
     pub paths: Vec<String>,
     pub restored: u32,
     pub removed: u32,
+    /// Some files could not be written; the rest were, and `safety` still
+    /// covers them all.
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -716,22 +731,34 @@ pub struct Rewound {
 pub struct Restored {
     pub restored: u32,
     pub removed: u32,
+    pub error: Option<String>,
 }
 
 fn count(items: &[String]) -> u32 {
     u32::try_from(items.len()).unwrap_or(u32::MAX)
 }
 
+/// What `make_match` set out to do, and the first thing that stopped part of it.
+struct Matched {
+    restore: Vec<String>,
+    remove: Vec<String>,
+    error: Option<String>,
+}
+
 /// Make every path in `scope` that differs between the snapshots `source` and
 /// `now` the way `source` has it. A file only `now` has goes to the Recycle
 /// Bin; any other is written back from `source`. Working-tree files only:
 /// HEAD, the index and commits are left as they are.
+///
+/// Nothing is written until the list is known. Past that point a failure —
+/// a file another program holds open — stops only its own part: the rest
+/// still goes back, and the caller's checkpoint can undo all of it.
 fn make_match(
     root: &Path,
     source: &str,
     now: &str,
     scope: &HashSet<String>,
-) -> Result<(Vec<String>, Vec<String>), String> {
+) -> Result<Matched, String> {
     let mut restore = Vec::new();
     let mut remove = Vec::new();
     for change in changes(root, source, now, false)? {
@@ -744,18 +771,32 @@ fn make_match(
             restore.push(change.path);
         }
     }
+    let mut error = None;
     if !restore.is_empty() {
         let from = format!("--source={source}");
         // `--worktree` alone: the index stays as it was.
-        git_ok_paths(root, &["restore", &from, "--worktree"], &restore)?;
-    }
-    for rel in &remove {
-        if std::fs::symlink_metadata(root.join(normalize_rel(rel)?)).is_ok() {
-            crate::trash::remove_rel(root, rel)?;
-            prune_empty_parents(root, rel);
+        if let Err(err) = git_ok_paths(root, &["restore", &from, "--worktree"], &restore) {
+            error = Some(err);
         }
     }
-    Ok((restore, remove))
+    for rel in &remove {
+        let gone = normalize_rel(rel).and_then(|path| {
+            if std::fs::symlink_metadata(root.join(path)).is_err() {
+                return Ok(());
+            }
+            crate::trash::remove_rel(root, rel)?;
+            prune_empty_parents(root, rel);
+            Ok(())
+        });
+        if let Err(err) = gone {
+            error.get_or_insert(format!("{rel}: {err}"));
+        }
+    }
+    Ok(Matched {
+        restore,
+        remove,
+        error,
+    })
 }
 
 /// Folders a removed file leaves empty go too: git never kept them, so they
@@ -818,12 +859,13 @@ fn rewind(
             .map(|file| file.path)
             .collect(),
     };
-    let (restore, remove) = make_match(&root, base, &safety.tree, &scope)?;
+    let matched = make_match(&root, base, &safety.tree, &scope)?;
     Ok(Rewound {
         safety: safety.commit,
-        restored: count(&restore),
-        removed: count(&remove),
-        paths: restore.into_iter().chain(remove).collect(),
+        restored: count(&matched.restore),
+        removed: count(&matched.remove),
+        paths: matched.restore.into_iter().chain(matched.remove).collect(),
+        error: matched.error,
     })
 }
 
@@ -844,10 +886,11 @@ fn undo(root: String, safety: String, paths: Vec<String>) -> Result<Restored, St
     let (repo, deadline) = ready_to_write(&root)?;
     let now = take(&repo, Duration::ZERO, Busy::Wait, deadline)
         .map_err(|err| format!("Couldn't read the work tree: {}.", plain(err)))?;
-    let (restore, remove) = make_match(&root, safety, &now.tree, &scope)?;
+    let matched = make_match(&root, safety, &now.tree, &scope)?;
     Ok(Restored {
-        restored: count(&restore),
-        removed: count(&remove),
+        restored: count(&matched.restore),
+        removed: count(&matched.remove),
+        error: matched.error,
     })
 }
 
@@ -1265,11 +1308,13 @@ mod tests {
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
         assert_eq!(repo.git(&["ls-files", "--stage"]), index);
         assert_eq!((rewound.restored, rewound.removed), (4, 1));
+        assert_eq!(rewound.error, None);
 
         // Undo puts back exactly what the rewind changed.
         forget(&repo.0);
         let undone = undo(repo.root(), rewound.safety.clone(), rewound.paths.clone()).unwrap();
         assert_eq!((undone.restored, undone.removed), (4, 1));
+        assert_eq!(undone.error, None);
         assert_eq!(repo.read("a.txt").unwrap(), "one, edited\n");
         assert_eq!(repo.read("b.txt"), None);
         assert_eq!(repo.read("made/deep/x.txt").unwrap(), "made by the turn\n");
@@ -1333,10 +1378,12 @@ mod tests {
         let repo = Scratch::repo("edges");
         repo.write("a.txt", "one\n");
         repo.commit_all("first");
-        let located = locate(&repo.0, Instant::now() + SNAPSHOT_TIMEOUT)
-            .unwrap()
-            .unwrap();
-        // A snapshot that began just now, for another pane's turn...
+        let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
+        let here = || locate(&repo.0, deadline).unwrap().unwrap();
+        let located = here();
+        // A snapshot that began just now, for another pane's turn. Planted
+        // after git has been asked where the repository is, so a slow machine
+        // can't age it past the second before the gate looks.
         let first = "a".repeat(40);
         lock_repos(gates()).insert(
             repo_key(&located.top),
@@ -1354,11 +1401,13 @@ mod tests {
                 next: 1,
             },
         );
-        // ...and this turn's last edit, a moment after it began.
+        // This turn's last edit, a moment after it began.
         repo.write("a.txt", "two\n");
-        let started = take_checkpoint(&repo.root(), Edge::Start).commit.unwrap();
+        let started = checkpoint_of(located, Edge::Start, deadline)
+            .commit
+            .unwrap();
         assert_eq!(started, first, "panes starting together share one snapshot");
-        let ended = take_checkpoint(&repo.root(), Edge::End).commit.unwrap();
+        let ended = checkpoint_of(here(), Edge::End, deadline).commit.unwrap();
         assert_ne!(ended, first);
         assert_eq!(repo.git(&["show", &format!("{ended}:a.txt")]), "two\n");
     }
