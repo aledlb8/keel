@@ -88,7 +88,7 @@ hook error and can wait up to a second on each step. If a Claude pane visibly
 runs two turns and no event arrives from it within 20 seconds, Keel turns the
 switch off, puts the command hooks back and says so once: "Keel went back to its
 helper for Claude Code". How the events are checked is in
-[agent activity](agent-activity.md).
+[agent activity](agent-activity.md#claude-code-over-http).
 
 ## How it works
 
