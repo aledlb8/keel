@@ -18,7 +18,9 @@
  * (`liveLogins`): a running CLI renews its own expired sign-in, so the backend
  * waits for it, and only renews a login nothing is running. Only the main
  * window polls — the meter lives in its status bar — so the set always comes
- * from the store that owns the panes, never a mirror of it.
+ * from the store that owns the panes, never a mirror of it. The same set is
+ * also kept in Rust, and in a heartbeat file another Keel reads, whenever it
+ * changes (`watchRunningLogins`).
  *
  * Bringing the private tunnel up or down changes which logins can answer at
  * all, so a poll that ran mid-transition gives only half the picture. A phase
@@ -101,6 +103,46 @@ function runningLogins(): Set<string> {
   );
 }
 
+/** How often the running logins are sent again unchanged, to keep the heartbeat fresh. */
+const BUSY_REFRESH_MS = 60_000;
+
+/**
+ * Keep Rust told which logins this Keel is running (src-tauri/src/usage/busy.rs):
+ * at once, whenever they change, and every minute. Rust then counts them as
+ * running whoever asks for usage, and another Keel sharing the config folder
+ * — a dev build beside the installed one — leaves them alone too.
+ */
+function watchRunningLogins(): () => void {
+  let sent: string | null = null;
+  let seen: unknown[] = [];
+  const publish = (force: boolean) => {
+    const logins = [...runningLogins()].sort();
+    const key = logins.join("|");
+    if (!force && key === sent) return;
+    sent = key;
+    void invoke("usage_busy", { logins }).catch(() => {
+      sent = null;
+    });
+  };
+  // Store updates are frequent; only these three can change the answer.
+  const onChange = () => {
+    const { projects, exited } = useKeel.getState();
+    const now = [projects, exited, useAssistant.getState().snapshot];
+    if (now.every((value, index) => value === seen[index])) return;
+    seen = now;
+    publish(false);
+  };
+  publish(true);
+  const offKeel = useKeel.subscribe(onChange);
+  const offAssistant = useAssistant.subscribe(onChange);
+  const timer = setInterval(() => publish(true), BUSY_REFRESH_MS);
+  return () => {
+    offKeel();
+    offAssistant();
+    clearInterval(timer);
+  };
+}
+
 function focusedPaneOf(
   projects: Project[],
   activeProjectId: string | null,
@@ -144,6 +186,8 @@ export function useAgentUsage(): {
   const key = usageQueryKey(query);
   const queryRef = useRef(query);
   queryRef.current = query;
+
+  useEffect(() => watchRunningLogins(), []);
 
   useEffect(() => {
     const live = new Set(

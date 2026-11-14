@@ -10,9 +10,11 @@
 //! when it has expired:
 //!
 //! - if that login's CLI is running in Keel (`running` on the query, which the
-//!   main window works out from its panes and the Telegram assistant), Keel
-//!   waits: the CLI renews it on its next request, and spending the same
-//!   refresh token first would leave that CLI holding a dead one;
+//!   main window works out from its panes and the Telegram assistant, and the
+//!   same set it last sent; see `busy`) or in another Keel using the same
+//!   config folder, Keel waits: the CLI renews it on its next request, and
+//!   spending the same refresh token first would leave that CLI holding a
+//!   dead one. A CLI running outside any Keel cannot be seen;
 //! - if nothing is running it — the login you switch to in the morning — Keel
 //!   renews it the careful way described in `renew`: re-reading the file before
 //!   refreshing and before writing, letting a CLI that got there first win,
@@ -29,6 +31,7 @@
 //! itself a short-lived access token from it, in memory only; that file is
 //! never touched.
 
+mod busy;
 mod renew;
 
 use std::collections::HashMap;
@@ -1276,8 +1279,18 @@ fn fetch_one(client: &Client, app: &AppHandle, query: &UsageAgentQuery) -> Optio
     }
 }
 
-fn usage_fetch_blocking(app: AppHandle, agents: Vec<UsageAgentQuery>) -> UsageSnapshot {
+fn usage_fetch_blocking(app: AppHandle, mut agents: Vec<UsageAgentQuery>) -> UsageSnapshot {
     let fetched_at = now_ms();
+    // A login running in this Keel — whoever is asking, the Telegram agent's
+    // usage check included — or in another Keel using the same config folder
+    // is waited for, never renewed.
+    let config = app.path().app_config_dir().ok();
+    let running = busy::running(config.as_deref(), fetched_at);
+    for query in &mut agents {
+        if running.contains(&busy::key(&query.id, query.account_id.as_deref())) {
+            query.running = true;
+        }
+    }
     let proxy = app
         .try_state::<crate::vpn::VpnManager>()
         .and_then(|vpn| vpn.http_proxy_url());
@@ -1322,6 +1335,24 @@ pub async fn usage_fetch(
 ) -> Result<UsageSnapshot, String> {
     let app = app.clone();
     crate::blocking::run(move || Ok(usage_fetch_blocking(app, agents))).await
+}
+
+/// The logins this Keel's panes and Telegram agent are running, as `usageKey`s:
+/// sent by the main window whenever they change and every minute (see `busy`).
+#[tauri::command]
+pub async fn usage_busy(app: AppHandle, logins: Vec<String>) -> Result<(), String> {
+    crate::blocking::run(move || {
+        let config = app.path().app_config_dir().map_err(|err| err.to_string())?;
+        busy::publish(&config, logins, now_ms())
+    })
+    .await
+}
+
+/// Remove this Keel's heartbeat, on exit.
+pub(crate) fn forget_busy(app: &AppHandle) {
+    if let Ok(config) = app.path().app_config_dir() {
+        busy::forget(&config);
+    }
 }
 
 #[cfg(test)]

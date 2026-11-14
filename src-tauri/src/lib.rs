@@ -183,6 +183,7 @@ pub fn run() {
             checkpoint::checkpoint_rewind,
             checkpoint::checkpoint_undo,
             usage::usage_fetch,
+            usage::usage_busy,
             vpn::vpn_snapshot,
             vpn::vpn_connect,
             vpn::vpn_disconnect,
@@ -285,4 +286,5 @@ fn shutdown_managed(app: &tauri::AppHandle) {
     if let Some(assistant) = app.try_state::<AssistantManager>() {
         assistant.shutdown();
     }
+    usage::forget_busy(app);
 }
