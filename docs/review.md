@@ -136,7 +136,8 @@ until git's own gc collects them; Keel keeps only their ids, in memory, for the
 last 10 turns of each pane, so the list starts empty after a restart. A snapshot has 5
 seconds. A turn goes without one, and says why, when the folder isn't in a git
 work tree, a merge or rebase is in progress, git is too slow, or another
-snapshot of the repository was still running. Submodules are left out, and a
+snapshot of the repository was still being taken after a start had waited 2
+seconds for it. Submodules are left out, and a
 turn lists at most 1,000 files.
 
 A checkpoint is of the folder, not of the agent. Two agents working in one
@@ -146,14 +147,14 @@ agents' edits.
 | | |
 | --- | --- |
 | See what each turn changed | **Agent turns** in the git panel (the robot icon, after **Changes**). One row per turn, newest first: the agent, the pane, when, how long ("working 4m" while it runs), how many files and the lines added and removed. Open a row for its files; a running turn's list is read when you open it, then every 15 seconds while it stays open. |
-| Read one file's change | Click it. It opens as a read-only diff from the start of the turn to its end, tagged like **Claude Code turn · 14:02 – 14:09** (**… – now** while it runs). The tab stays a turn's diff when it is reopened or the layout restored; once git has collected the checkpoint it says "This turn's checkpoint is no longer in the repository." **Send to agent** from it reads like `(changes Claude Code made in one turn, 14:02 to 14:09)`. |
+| Read one file's change | Click it. It opens as a read-only diff from the start of the turn to its end, tagged like **Claude Code turn · 14:02 – 14:09** (**… – now** while it runs, or when its end has no checkpoint). The tab stays a turn's diff when it is reopened or the layout restored (after a restart it is tagged **Turn from** and the checkpoint's short id); once git has collected the checkpoint it says "This turn's checkpoint is no longer in the repository." **Send to agent** from it reads like `(changes Claude Code made in one turn, 14:02 to 14:09)`. |
 | Go to a pane's latest turn | **Changes this turn** (**Changes so far this turn** while it runs) in the pane's menu. |
 | Take a whole turn back | **Rewind this turn…** under the open turn, or in the pane's menu when its project is the one in front. |
 | Take one file back | **Restore to the start of the turn…** in the file's menu. |
 
 An open turn notes what to know before trusting it: that it has no checkpoint
 and why, that the agent is still working, that its end had no checkpoint so the
-list runs to the files as they are now, that another agent "was also working in
+list runs to the files as they are now and can't be rewound as a whole, that another agent "was also working in
 this repository during this turn, so its edits are in this list too", or that
 "It made commits along the way. Rewinding changes the files back and keeps the
 commits."
@@ -169,8 +170,9 @@ message names it. The notice that follows has **Undo** for 10 seconds, which
 keeps the same kind of copy first. If a file can't be written, the rest still
 go back and Undo still covers all of them. A file that turned up after the copy
 was taken is left alone ("has no copy to come back from, so it was left as it
-is"), and a file that can't go to the Recycle Bin stays where it is: a rewind
-never deletes anything for good.
+is"), as is a folder standing where a file goes or the other way round, and a
+file that can't go to the Recycle Bin stays where it is: a rewind never deletes
+anything for good. A rename that only changed a name's case is not binned.
 
 A whole-turn rewind is refused while that agent is working in the pane, while
 the turn's end is still being recorded, when the turn's end has no checkpoint
@@ -178,8 +180,8 @@ the turn's end is still being recorded, when the turn's end has no checkpoint
 later ones. Restore files one at a time instead."), and when another agent
 worked in the repository during the turn: "Another agent worked here during
 this turn, so rewinding it would undo that agent's edits too. Restore files one
-at a time instead." **Restore to the start of the turn…** is refused only while
-the agent works; it asks first in a dialog, **Restore _name_?**, which says
+at a time instead." **Restore to the start of the turn…** is refused only when
+the turn has no start checkpoint or while the agent works; it asks first in a dialog, **Restore _name_?**, which says
 whether the file changed again after the turn ended (or that it can't be told,
 when the end has no checkpoint), since those later changes go too.
 
@@ -190,19 +192,24 @@ when the end has no checkpoint), since those later changes go too.
 | Line endings kept on save | `src/lib/lineEndings.ts` |
 | Following a rewrite without moving the caret or entering undo | `src/lib/editorSync.ts`, `src/components/editor/CodeEditor.tsx` |
 | Changed-on-disk bar, compare, polling without a watcher | `src/components/editor/EditorPane.tsx`, `CompareView.tsx`, `src/state/workspace.ts` |
-| Recycle Bin | `src-tauri/src/trash.rs` |
+| Recycle Bin, and asking before a permanent delete | `src-tauri/src/trash.rs`, `src/state/workspace.ts` |
+| Asking about unsaved files on quit | `src/lib/closeGuard.ts` |
 | Discards, picked lines, conflicts | `src-tauri/src/git.rs`, `git_ops.rs`, `src/components/inspector/git/Changes.tsx`, `src/components/editor/DiffView.tsx` |
 | Taking checkpoints, diffing and rewinding them | `src-tauri/src/checkpoint.rs`, `src/lib/checkpoints.ts` |
 | Turns, overlaps and refusals | `src/lib/turns.ts`, `src/state/turns.ts` |
-| The Agent turns page, the pane-menu entries | `src/components/inspector/git/Turns.tsx`, `src/components/menu/turnEntries.ts` |
+| The Agent turns page, the pane-menu entries, turn diff tabs | `src/components/inspector/git/Turns.tsx`, `src/components/menu/turnEntries.ts`, `src/components/editor/TurnTag.tsx`, `src/lib/editorRefs.ts` |
 | Send to agent: references and targets | `src/components/steer/SendToAgentDialog.tsx`, `src/lib/agentMessage.ts`, `src/lib/agentTargets.ts` |
 | The follow-up queue | `src/lib/followUps.ts`, `src/state/followUps.ts`, `src/components/steer/FollowUpChip.tsx` |
 | Several panes, first prompts | `src/components/steer/BroadcastDialog.tsx`, `src/state/steer.ts` |
+| Drafts, agents Keel has seen, one typer per pane | `src/lib/composerDraft.ts`, `src/state/typing.ts`, `src/lib/typingLock.ts` |
 
 When a turn ends, its end checkpoint waits for any snapshot of the repository
 already running and takes the next one, so it never misses the turn's last
-edits; starts within a second of each other share one snapshot. Tests:
-`lineEndings.test.ts`, `editorSync.test.ts`, `textDiff.test.ts`,
-`turns.test.ts`, `turnTracking.test.ts`, `followUps.test.ts`,
-`agentMessage.test.ts`, `agentTargets.test.ts`, and the Rust tests in
+edits; starts within a second of each other share one snapshot. A running
+turn's live file list gives way to waiting checkpoints and reuses a snapshot up
+to 5 seconds old. Tests: `lineEndings.test.ts`, `editorSync.test.ts`,
+`textDiff.test.ts`, `turns.test.ts`, `turnTracking.test.ts`,
+`turnCheckpointsOff.test.ts`, `followUps.test.ts`, `agentMessage.test.ts`,
+`agentTargets.test.ts`, `composerDraft.test.ts`, `typingGuard.test.ts`,
+`typingLock.test.ts`, `closeGuard.test.ts`, and the Rust tests in
 `checkpoint.rs`, `git.rs`, `git_ops.rs` and `trash.rs`.
