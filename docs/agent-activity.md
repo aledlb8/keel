@@ -60,8 +60,17 @@ Installed versions inspected: Claude Code 2.1.283, Grok 1.0.41, OpenCode 1.18.32
 Version inspection is not a live conversation smoke test.
 
 Pi has no hooks. It documents an extension API that runs inside its own process,
-so Keel reports Pi through an extension instead (below). `piHooks.test.ts`
-executes the exact embedded extension; no live Pi conversation was driven.
+so Keel reports Pi through an extension instead (below), checked against Pi
+1.4.0's extension types and run loop. `piHooks.test.ts` executes the exact
+embedded extension; no live Pi conversation was driven.
+
+Claude Code `http` hooks (2.1.63 and later), which Keel can use instead of
+command hooks ([below](#claude-code-over-http)): Claude makes the POST itself.
+Header values may name environment variables listed in `allowedEnvVars`; the URL
+may not. SessionStart takes command hooks only. A refused connection, a timeout
+or a non-2xx status is a non-blocking error: the action goes ahead and the
+transcript shows a hook error. An empty 2xx is success with no output. What an
+older Claude does with an `http` hook is not documented.
 
 The installed Claude startup hook was also exercised against the built Keel
 executable using an isolated configuration, open loopback listener and the Windows
@@ -80,7 +89,7 @@ loopback capability. Process ancestry rejects imported hooks from the wrong prov
 and nested CLIs. The helper reads one JSON value without waiting for EOF, posts it
 over a plain loopback socket (no HTTP client, TLS roots or async runtime per hook)
 and returns neutral JSON. Prompts, tool arguments,
-transcripts and credentials are not forwarded. OpenCode and Grok use separate
+transcripts and credentials are not forwarded by the helper. OpenCode and Grok use separate
 Keel-owned files; Claude and Codex merge Keel's groups into settings.
 On Windows, Claude runs the hook command with Git Bash, or with PowerShell when Git
 Bash is missing, and neither accepts the other's quoting. Keel therefore writes its
@@ -106,9 +115,13 @@ never awaited by Pi, with a 2-second timeout and errors swallowed:
 | --- | --- |
 | `session_start` | SessionStart |
 | `agent_start` | UserPromptSubmit |
-| `tool_execution_end`, `ui_prompt_end` | PostToolUse |
-| `ui_prompt_start` (a blocking question or confirmation) | PermissionRequest |
-| `agent_settled` (nothing will continue on its own) | Stop, StopCancelled when the run was aborted, StopFailure when it errored |
+| `tool_execution_end` | PostToolUse |
+| `ui_prompt_start` (a blocking question or confirmation), during a run | PermissionRequest |
+| `ui_prompt_end`, during a run | PostToolUse |
+| `agent_settled` (nothing will continue on its own) | Stop; StopCancelled when the run was aborted (by the event's own `aborted` flag, since an abort skips `agent_before_settle`); StopFailure when it errored |
+
+A select or confirm shown outside a run, a command's dialog at an idle prompt,
+is not reported.
 | `session_shutdown` | SessionEnd |
 
 ## Activity
@@ -119,6 +132,7 @@ never awaited by Pi, with a 2-second timeout and errors swallowed:
 | Submission | Working; clear previous completion, cancellation or failure |
 | Progress | Working unless this turn failed, ended or was cancelled |
 | Permission/question wait | Waiting for input; alerts once it has held 1.5 seconds; first in F8 order |
+| Answer key (Enter, a digit, `y` or `n`) while a hook-reported wait is open, from the keyboard, a peek's answer bar or the main agent's `press_key` | Working again at once; the screen is sampled as after an interrupt until the next hook |
 | Stop after work | Done: one completion, suppressed when this terminal has focus |
 | Duplicate or unmatched Stop | No additional completion |
 | Failure during a live, uninterrupted turn (Claude StopFailure, OpenCode `session.error`, Grok StopFailure off Windows, Pi error) | Failed, shown as "Stopped on an error": one failure alert; kept until acknowledged; reached by F8 |
@@ -130,9 +144,11 @@ Only hook evidence produces `failed`; the screen never does. Acknowledgement
 (focusing, jumping to or typing into the pane) clears a pending completion or
 failure even before the attention timer paints it; neither the failure event
 itself nor tool teardown after it counts as one. A watched terminal goes
-straight to idle. A local interrupt temporarily enables fresh screen sampling. A
-stable live prompt can settle it to cancelled, never to done. This handles
-Claude's missing Stop-on-interrupt event. Ordinary protocol work never completes
+straight to idle. A local interrupt, or an answered permission, temporarily
+enables fresh screen sampling. A stable live prompt can settle it to cancelled,
+never to done. This handles Claude's missing Stop-on-interrupt event, and a
+refused permission that ends the turn without a hook. An answer given within the
+wait's 1.5-second hold plays no tone. Ordinary protocol work never completes
 from silence, a ready-looking composer or a timeout.
 
 Fallback reads xterm's parsed active buffer, not ANSI bytes or the scrollback
@@ -140,7 +156,10 @@ viewport. It requires local submission after a recognized composer, observed bus
 UI, then a stable ready prompt (2 seconds, with 1 second of visible quiet).
 Pending writes block completion. Paste, focus reports, resize redraws and restored
 history cannot manufacture a turn. Unsupported/custom/localized layouts may stay
-unknown. Screen inference never assigns conversation identity.
+unknown. Screen inference never assigns conversation identity. With Claude's
+`http` hooks switched on, a Claude pane's screen is also read until the first
+`http` event arrives from that shell generation, as evidence for the self-check
+below.
 
 ### Alerts
 
