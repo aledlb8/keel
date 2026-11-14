@@ -29,6 +29,7 @@ import {
 import { gitGutter, setGitBase } from "@/components/editor/gitGutter";
 import { languageFor } from "@/components/editor/language";
 import { keelEditorTheme } from "@/components/editor/theme";
+import { fromStore, syncTransaction } from "@/lib/editorSync";
 import { registerEditorView } from "@/lib/editorViews";
 import { gitBase } from "@/lib/workspace";
 import { useWorkspace } from "@/state/workspace";
@@ -92,10 +93,11 @@ export function CodeEditor({
           ]),
           lock.of(editorLock(readOnly)),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) {
-              known = update.state.doc.toString();
-              useWorkspace.getState().setBuffer(id, known);
-            }
+            if (!update.docChanged) return;
+            known = update.state.doc.toString();
+            // What the store pushed in is already the buffer.
+            if (update.transactions.some((tr) => tr.annotation(fromStore))) return;
+            useWorkspace.getState().setBuffer(id, known);
           }),
           ...(language ? [language] : []),
         ],
@@ -127,8 +129,9 @@ export function CodeEditor({
     };
     loadBase();
 
-    // Another pane showing this file typed into it.
-    const unsubscribe = useWorkspace.subscribe((next) => {
+    // Another pane showing this file typed into it, or the file was read from
+    // disk again. Only what differs is replaced (see editorSync.ts).
+    const unsubscribe = useWorkspace.subscribe((next, previous) => {
       const snap = next.snapshots[id];
       const nextReadOnly = Boolean(snap?.binary || snap?.truncated);
       if (nextReadOnly !== readOnly) {
@@ -142,8 +145,10 @@ export function CodeEditor({
       const text = next.buffers[id];
       if (text === undefined || text === known) return;
       known = text;
-      if (text === view.state.doc.toString()) return;
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+      // A read from disk sets the buffer and the original together.
+      const fromDisk = next.originals[id] === text && previous.originals[id] !== text;
+      const spec = syncTransaction(view.state.doc.toString(), text, fromDisk);
+      if (spec) view.dispatch(spec);
     });
 
     return () => {
