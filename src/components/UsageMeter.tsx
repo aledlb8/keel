@@ -109,7 +109,7 @@ export function UsageMeter() {
           <button
             type="button"
             aria-label={`Usage: ${summary}`}
-            className="flex h-[var(--keel-h-chip)] items-center rounded-chip px-0.5 outline-none transition-colors duration-100 hover:bg-veil-2 focus-visible:bg-veil-2 data-[state=open]:bg-veil-2"
+            className="flex h-[var(--keel-h-chip)] items-center rounded-chip px-0.5 transition-colors duration-100 hover:bg-veil-2 focus-visible:bg-veil-2 data-[state=open]:bg-veil-2"
           >
             {rows.map((row, index) => (
               <Fragment key={row.key}>
@@ -384,7 +384,7 @@ function Login({
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="flex h-11 w-full items-center gap-2.5 rounded-control px-3 outline-none transition-colors hover:bg-veil focus-visible:bg-veil-2"
+          className="flex h-11 w-full items-center gap-2.5 rounded-control px-3 transition-colors hover:bg-veil focus-visible:bg-veil-2"
         >
           {heading}
         </button>

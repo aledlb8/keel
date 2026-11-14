@@ -288,7 +288,7 @@ export function Island({ actions, onNavigate }: IslandProps) {
         <button
           type="button"
           onClick={actions.openVpn}
-          className="flex h-full items-center gap-2.5 px-3 outline-none"
+          className="k-focus-inset flex h-full items-center gap-2.5 rounded-full px-3"
         >
           <StatusLight tone="connecting" color="var(--keel-working)" size={7} />
           <span className="text-body text-dim">Connecting VPN</span>
@@ -307,7 +307,7 @@ export function Island({ actions, onNavigate }: IslandProps) {
         <button
           type="button"
           onClick={actions.openVpn}
-          className="flex h-full items-center gap-2 px-3 outline-none"
+          className="k-focus-inset flex h-full items-center gap-2 rounded-full px-3"
         >
           <ShieldCheck
             className="size-3.5"
@@ -352,7 +352,7 @@ export function Island({ actions, onNavigate }: IslandProps) {
             many ? "Go to the next one" : "Go to it",
             "nextWaiting",
           )}
-          className="flex h-full items-center gap-2.5 pl-1 pr-[3px] outline-none"
+          className="k-focus-inset flex h-full items-center gap-2.5 rounded-full pl-1 pr-[3px]"
         >
           {/* The one Jump goes to lies on top. */}
           <MarkStack panes={waiting.slice(0, 3)} agentById={agentById} />
@@ -385,7 +385,7 @@ export function Island({ actions, onNavigate }: IslandProps) {
             title={withShortcut("Go to…", "goTo")}
             aria-haspopup="dialog"
             aria-expanded={switcher}
-            className="group/rest flex h-full min-w-0 items-center gap-2.5 px-3 outline-none"
+            className="group/rest k-focus-inset flex h-full min-w-0 items-center gap-2.5 rounded-full px-3"
           >
             {project ? (
               <>
@@ -428,7 +428,7 @@ export function Island({ actions, onNavigate }: IslandProps) {
                 "nextWaiting",
               )}
               aria-label={`${waiting.length} agents waiting`}
-              className="-ml-1 mr-[3px] flex h-5 items-center gap-1.5 rounded-full pl-1.5 pr-2 text-small font-semibold tabular-nums outline-none transition-[filter] hover:brightness-125"
+              className="-ml-1 mr-[3px] flex h-5 items-center gap-1.5 rounded-full pl-1.5 pr-2 text-small font-semibold tabular-nums transition-[filter] hover:brightness-125"
               style={countPill(lead?.status ?? "done")}
             >
               <StatusDot status={lead?.status ?? "done"} />
@@ -591,7 +591,7 @@ function IslandChip({
     <button
       type="button"
       onClick={onClick}
-      className="flex h-5 items-center rounded-full bg-foreground px-2.5 text-small font-medium text-background outline-none transition-opacity hover:opacity-85"
+      className="flex h-5 items-center rounded-full bg-foreground px-2.5 text-small font-medium text-background transition-opacity hover:opacity-85"
     >
       {children}
     </button>

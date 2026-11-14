@@ -49,7 +49,7 @@ function SelectTrigger({
       data-slot="select-trigger"
       data-variant={variant}
       className={cn(
-        "group/select flex min-w-0 items-center gap-1.5 text-foreground outline-none transition-colors duration-100 select-none disabled:pointer-events-none disabled:opacity-60 data-placeholder:text-faint *:data-[slot=select-value]:truncate",
+        "group/select flex min-w-0 items-center gap-1.5 text-foreground transition-colors duration-100 select-none disabled:pointer-events-none disabled:opacity-60 data-placeholder:text-faint *:data-[slot=select-value]:truncate",
         TRIGGER[variant],
         className
       )}

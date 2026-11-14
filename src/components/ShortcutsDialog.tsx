@@ -438,11 +438,12 @@ function ShortcutRow({
           onKeyUp={recording ? onKeyUp : undefined}
           onBlur={recording ? onStopListening : undefined}
           className={cn(
-            "flex h-8 shrink-0 items-center justify-end rounded-control px-1.5 outline-none transition-[background-color,box-shadow] duration-150",
+            "flex h-8 shrink-0 items-center justify-end rounded-control px-1.5 transition-[background-color,box-shadow] duration-150",
             recording
               ? // Room for the prompt and a few held keys, only while listening,
-                // so a reset button otherwise sits right beside its keys.
-                "min-w-[148px] bg-[color:var(--keel-chrome-strong)] shadow-[inset_0_0_0_1px_var(--keel-text-faint)]"
+                // so a reset button otherwise sits right beside its keys. The
+                // listening ring stands in for the focus ring meanwhile.
+                "min-w-[148px] bg-[color:var(--keel-chrome-strong)] shadow-[inset_0_0_0_1px_var(--keel-text-faint)] outline-none"
               : "hover:bg-veil-2 focus-visible:bg-veil-2",
           )}
         >

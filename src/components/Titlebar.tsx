@@ -241,7 +241,9 @@ export function WindowButton({
       aria-label={label}
       onClick={onClick}
       className={cn(
-        "grid w-[46px] place-items-center text-dim transition-colors",
+        // The ring goes inside: these sit flush against the window's edges,
+        // where a ring outside would be cut off.
+        "k-focus-inset grid w-[46px] place-items-center text-dim transition-colors",
         danger
           ? "hover:bg-[color:var(--keel-dead)] hover:text-[color:var(--keel-void)]"
           : "hover:bg-veil-2 hover:text-foreground",

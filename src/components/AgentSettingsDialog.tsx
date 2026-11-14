@@ -1030,7 +1030,7 @@ function ColourPicker({
                 aria-pressed={active}
                 onClick={() => onChange(swatch)}
                 className={cn(
-                  "grid size-5 place-items-center rounded-full outline-none transition-transform duration-100 hover:scale-110 focus-visible:ring-2 focus-visible:ring-foreground/50",
+                  "grid size-5 place-items-center rounded-full transition-transform duration-100 hover:scale-110",
                   active && ring,
                 )}
                 style={{ background: swatch }}

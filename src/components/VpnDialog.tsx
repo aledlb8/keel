@@ -381,7 +381,7 @@ function SwitchRow({
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className="flex items-center gap-3 rounded-control text-left outline-none"
+      className="flex items-center gap-3 rounded-control text-left"
     >
       <span className="min-w-0 flex-1">
         <span className="block text-row font-medium text-foreground">

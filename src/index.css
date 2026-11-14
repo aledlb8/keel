@@ -142,8 +142,16 @@
      * `line-strong` measured 1.4:1 against the chrome — technically drawn,
      * practically invisible, in an app where most of the work is done from
      * the keyboard. At 45% it clears 4.5:1 and still has no hue.
+     *
+     * Measured where it lands: 4.50 on void, 4.53 on a terminal slab, 4.51 on
+     * the chrome, 4.46 on chrome-strong, and still 3.8:1 drawn inside the
+     * brightest veil (a lit menu row, the island). It is one ring for every
+     * control — `--keel-focus-ring` — and a control that cannot show it
+     * outside itself draws the same ring inset (`.k-focus-inset`).
      */
     --keel-focus: rgba(255, 255, 255, 0.45);
+    --keel-focus-ring: 1px solid var(--keel-focus);
+    --keel-focus-offset: 1px;
     /*
      * The 1px of light along the top of a panel. It is the single detail that
      * makes a flat fill read as a surface catching the light, and it costs one
@@ -422,10 +430,14 @@
         user-select: none;
     }
 
-    /* Keyboard focus is visible; a mouse never draws a ring. */
+    /*
+     * Keyboard focus is visible; a mouse never draws a ring. This is the only
+     * focus treatment in the app: a control that clears `outline` with a
+     * utility opts out of being findable from the keyboard, so don't.
+     */
     :focus-visible {
-        outline: 1px solid var(--keel-focus);
-        outline-offset: 1px;
+        outline: var(--keel-focus-ring);
+        outline-offset: var(--keel-focus-offset);
         border-radius: var(--keel-r-chip);
     }
 }
@@ -439,6 +451,15 @@
     .k-glass {
         background: var(--keel-chrome);
         box-shadow: inset 0 1px 0 0 var(--keel-sheen);
+    }
+
+    /*
+     * The focus ring, drawn just inside the edge instead of outside it, for a
+     * control that fills a clipped shape — the island's halves — where a ring
+     * outside would be cut off and nothing would show.
+     */
+    .k-focus-inset:focus-visible {
+        outline-offset: -2px;
     }
 
     /*
@@ -1350,6 +1371,13 @@
 
     .k-split > button:hover:not(:disabled) {
         background: rgba(0, 0, 0, 0.1);
+    }
+
+    /* The split clips its halves, so their ring goes inside — in the dark,
+     * since it lands on the light fill (16.9:1 against it). */
+    .k-split > button:focus-visible {
+        outline-color: var(--keel-void);
+        outline-offset: -3px;
     }
 
     .k-split-main {
