@@ -118,7 +118,11 @@ export function DiffView({ id }: { id: string }) {
   return <DiffBody id={id} diff={diff} tab={tab} editable={editable} />;
 }
 
-function DiffBody({
+/**
+ * A diff on screen. Also draws diffs git didn't make — unsaved edits against
+ * the disk (CompareView) — which are never `editable`.
+ */
+export function DiffBody({
   id,
   diff,
   tab,

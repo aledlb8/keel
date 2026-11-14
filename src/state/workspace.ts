@@ -163,6 +163,9 @@ function writeShowHidden(showHidden: boolean) {
 
 export type EditorKind = "file" | "diff";
 
+/** What happened on disk under a tab with unsaved edits. */
+export type ExternalChange = "changed" | "deleted";
+
 export interface EditorTab {
   id: string;
   kind: EditorKind;
@@ -242,8 +245,12 @@ interface WorkspaceState {
   diffs: Record<string, GitDiff>;
   editorLoading: Record<string, boolean>;
   editorErrors: Record<string, string | null>;
-  /** Dirty file tab whose disk copy changed; save will fail the mtime check. */
-  externalChange: Record<string, boolean>;
+  /**
+   * File tabs with unsaved edits whose file changed or vanished on disk. The
+   * editor offers a way out (reload, compare, keep mine); until one is picked
+   * a save would be refused by the mtime check.
+   */
+  externalChange: Record<string, ExternalChange>;
   busy: boolean;
 
   /**
@@ -328,6 +335,13 @@ interface WorkspaceState {
   setBuffer: (id: string, value: string) => void;
   saveActive: () => Promise<void>;
   saveTab: (id: string) => Promise<void>;
+  /** Take the file as it is on disk, asking first if that drops unsaved edits. */
+  reloadFromDisk: (id: string) => Promise<void>;
+  /**
+   * Keep the unsaved edits over a file that changed on disk: the flag clears,
+   * and the next save overwrites the disk on purpose.
+   */
+  keepMine: (id: string) => Promise<void>;
 
   setFsWatch: (on: boolean) => void;
   bumpRecent: () => void;
@@ -503,11 +517,13 @@ function settledDocs(state: WorkspaceState): EditorDocs {
     diffs: keep(state.diffs),
     editorLoading: keep(state.editorLoading),
     editorErrors: keep(state.editorErrors),
+    // A reload cut short under unsaved edits may have found a change. The
+    // flag is checked against the disk on the way back (see `setRoot`).
     externalChange: keep({
       ...state.externalChange,
       ...Object.fromEntries(state.editors
-        .filter((tab) => editorReloads.has(tab) && isDirty(state, tab.id))
-        .map((tab) => [tab.id, true])),
+        .filter((tab) => editorReloads.has(tab) && isDirty(state, tab.id) && !state.externalChange[tab.id])
+        .map((tab) => [tab.id, "changed" as const])),
     }),
   };
 }
@@ -674,11 +690,52 @@ function fileRelAffected(tabRel: string, rels: string[]): boolean {
   return false;
 }
 
-/** Re-read a clean open file. Does not remount the editor; the buffer subscription updates it. */
+/**
+ * Saves on their way to disk, by tab: the text being written. The watcher can
+ * report a save before the save call returns, and that is not someone else's
+ * change.
+ */
+const saving = new Map<string, string>();
+
+/** The tab's flag, set to `kind` or cleared, touching state only when it moves. */
+function flagExternal(
+  id: string,
+  kind: ExternalChange | null,
+  set: (partial: Partial<WorkspaceState>) => void,
+  get: () => WorkspaceState,
+) {
+  const current = get().externalChange;
+  if ((current[id] ?? null) === kind) return;
+  if (kind) {
+    set({ externalChange: { ...current, [id]: kind } });
+  } else {
+    const { [id]: _cleared, ...externalChange } = current;
+    set({ externalChange });
+  }
+}
+
+/** Disk and tab hold the same file: same bytes, read the same way. */
+function sameContents(a: FileContents | undefined, b: FileContents): boolean {
+  return Boolean(a) && a!.text === b.text && a!.binary === b.binary &&
+    a!.truncated === b.truncated && Boolean(a!.lossy) === Boolean(b.lossy);
+}
+
+/**
+ * Re-read an open file and settle what the disk says against what the tab
+ * holds. Does not remount the editor; the buffer subscription updates it.
+ *
+ * A clean tab takes the new text. A tab with unsaved edits keeps them and is
+ * flagged — but only when the disk really holds something other than the copy
+ * those edits started from. The watcher's event for your own save, or a touch
+ * that changed nothing, used to raise "changed on disk" too, and typing right
+ * after Ctrl+S did exactly that. `force` takes the disk's text even over
+ * unsaved edits ("Reload from disk").
+ */
 function reloadTab(
   id: string,
   set: (partial: Partial<WorkspaceState>) => void,
   get: () => WorkspaceState,
+  force = false,
 ): Promise<void> {
   const state = get();
   const root = state.root;
@@ -688,36 +745,60 @@ function reloadTab(
     const loading = editorLoads.get(tab);
     if (!loading) return Promise.resolve();
     return loading.then(() => {
-      if (get().root === root && get().editors.includes(tab)) return reloadTab(id, set, get);
+      if (get().root === root && get().editors.includes(tab)) return reloadTab(id, set, get, force);
     });
   }
   const request = reads.run(`reload:${id}`, async (isCurrent) => {
+    const open = () => isCurrent() && get().root === root && get().editors.includes(tab);
+    let contents: FileContents;
     try {
-      const contents = await api.workspaceRead(root, tab.rel);
-      if (!isCurrent() || get().root !== root) return;
-      if (!get().editors.includes(tab)) return;
-      const now = get();
-      if ((now.buffers[id] ?? "") !== (now.originals[id] ?? "")) {
-        if (!now.externalChange[id]) {
-          set({ externalChange: { ...now.externalChange, [id]: true } });
-          toast.error(`${tab.name} changed on disk.`);
-        }
+      contents = await api.workspaceRead(root, tab.rel);
+    } catch (error) {
+      if (!open()) return;
+      if (!force && isDirty(get(), id)) {
+        // Gone, or unreadable, under unsaved edits: they stay on screen.
+        if (!get().externalChange[id]) toast.error(`${tab.name} was deleted on disk.`);
+        flagExternal(id, "deleted", set, get);
         return;
       }
-      const { [id]: _cleared, ...externalChange } = get().externalChange;
-      const text = toEditorText(contents.text);
-      set({
-        buffers: { ...get().buffers, [id]: text },
-        originals: { ...get().originals, [id]: text },
-        snapshots: { ...get().snapshots, [id]: contents },
-        editorErrors: { ...get().editorErrors, [id]: null },
-        externalChange,
-      });
-    } catch (error) {
-      if (isCurrent() && get().editors.includes(tab)) {
-        set({ editorErrors: { ...get().editorErrors, [id]: errorMessage(error) } });
-      }
+      set({ editorErrors: { ...get().editorErrors, [id]: errorMessage(error) } });
+      return;
     }
+    if (!open()) return;
+    const now = get();
+    const snapshot = now.snapshots[id];
+    const unchanged = sameContents(snapshot, contents);
+    if (!force && isDirty(now, id)) {
+      if (unchanged || contents.text === saving.get(id)) {
+        // Nothing new: your own save landing, or a touch. A touch moves the
+        // mtime, and the next save is checked against it.
+        if (unchanged && snapshot && snapshot.mtimeMs !== contents.mtimeMs) {
+          set({ snapshots: { ...now.snapshots, [id]: { ...snapshot, mtimeMs: contents.mtimeMs } } });
+        }
+        flagExternal(id, null, set, get);
+        return;
+      }
+      if (!now.externalChange[id]) toast.error(`${tab.name} changed on disk.`);
+      flagExternal(id, "changed", set, get);
+      return;
+    }
+    if (unchanged && !force) {
+      if (snapshot && snapshot.mtimeMs !== contents.mtimeMs) {
+        set({ snapshots: { ...now.snapshots, [id]: { ...snapshot, mtimeMs: contents.mtimeMs } } });
+      }
+      if (now.editorErrors[id]) set({ editorErrors: { ...get().editorErrors, [id]: null } });
+      flagExternal(id, null, set, get);
+      return;
+    }
+    const { [id]: _cleared, ...externalChange } = get().externalChange;
+    const text = toEditorText(contents.text);
+    set({
+      buffers: { ...get().buffers, [id]: text },
+      originals: { ...get().originals, [id]: text },
+      snapshots: { ...get().snapshots, [id]: contents },
+      editorErrors: { ...get().editorErrors, [id]: null },
+      externalChange,
+    });
   }, true);
   editorReloads.set(tab, request);
   const settled = () => {
@@ -1066,6 +1147,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       for (const [rel, open] of Object.entries(browse.expanded)) {
         if (open && rel) void get().loadDir(rel);
       }
+      // Changes flagged while away were never read: see whether they hold.
+      for (const id of Object.keys(docs.externalChange)) void reloadTab(id, set, get);
       void get().refreshGit();
     }
   },
@@ -1087,7 +1170,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
         for (const tab of docs.editors) {
           if (!fileRelAffected(tab.rel, rels)) continue;
           if (tab.kind === "file" && (docs.buffers[tab.id] ?? "") !== (docs.originals[tab.id] ?? "")) {
-            externalChange[tab.id] = true;
+            // Not read now; checked against the disk when you come back.
+            externalChange[tab.id] ??= "changed";
           } else {
             invalid.add(tab.id);
           }
@@ -1111,19 +1195,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (full) void get().refreshTree();
     else if (rels.length > 0) void get().refreshTree(rels);
     if (git || full) refreshGitForFs(() => void get().refreshGit(true));
-    const open = get();
-    for (const tab of open.editors) {
+    // Clean tabs follow the disk; dirty ones are flagged if it really changed.
+    for (const tab of get().editors) {
       if (tab.kind !== "file") continue;
       if (!fileRelAffected(tab.rel, rels)) continue;
-      const dirty = (open.buffers[tab.id] ?? "") !== (open.originals[tab.id] ?? "");
-      if (dirty) {
-        if (!get().externalChange[tab.id]) {
-          set({ externalChange: { ...get().externalChange, [tab.id]: true } });
-          toast.error(`${tab.name} changed on disk.`);
-        }
-      } else {
-        void reloadTab(tab.id, set, get);
-      }
+      void reloadTab(tab.id, set, get);
     }
   },
   setShowHidden: async (showHidden) => {
@@ -1777,9 +1853,20 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (!snapshot || state.editorLoading[id] || state.editorErrors[id]) return;
     // Binary, cut short or not UTF-8: what the editor shows is not the file.
     if (api.readOnlyContents(snapshot)) return;
+    // The disk moved on: overwriting it has to be chosen, not stumbled into.
+    const external = state.externalChange[id];
+    if (external) {
+      toast.error(
+        external === "deleted"
+          ? `${tab.name} was deleted on disk. Choose Keep mine above the editor to save it again.`
+          : `${tab.name} changed on disk. Choose Reload or Keep mine above the editor first.`,
+      );
+      return;
+    }
     const edited = state.buffers[id] ?? "";
     // The file's own line endings go back on: the buffer only ever has "\n".
     const written = restoreLineEndings(edited, snapshot.text);
+    saving.set(id, written);
     try {
       const mtimeMs = await api.workspaceWrite(root, tab.rel, written, snapshot.mtimeMs);
       const { [id]: _cleared, ...externalChange } = get().externalChange;
@@ -1797,7 +1884,55 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       void get().refreshGit();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
+      // Most likely the file changed underneath: find out, so the editor can
+      // offer what to do about it.
+      void reloadTab(id, set, get);
+    } finally {
+      if (saving.get(id) === written) saving.delete(id);
     }
+  },
+
+  reloadFromDisk: async (id) => {
+    const state = get();
+    const tab = state.editors.find((item) => item.id === id);
+    if (!tab || tab.kind !== "file") return;
+    if (isDirty(state, id)) {
+      const ok = await ask(`Your unsaved changes to ${tab.name} will be lost.`, {
+        title: `Reload ${tab.name} from disk?`,
+        confirm: "Reload",
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    await reloadTab(id, set, get, true);
+  },
+
+  keepMine: async (id) => {
+    const root = get().root;
+    const tab = get().editors.find((item) => item.id === id);
+    if (!root || !tab || tab.kind !== "file") return;
+    const version = projectVersion;
+    let disk: FileContents | null = null;
+    try {
+      disk = await api.workspaceRead(root, tab.rel);
+    } catch {
+      // Deleted: the next save writes it again; nothing to measure against.
+    }
+    if (version !== projectVersion || !get().editors.includes(tab)) return;
+    const snapshot = get().snapshots[id];
+    if (disk && snapshot) {
+      // The disk's copy becomes the one these edits are measured against, so
+      // the save's mtime check passes and the tab stays dirty against it.
+      // One the editor couldn't hold keeps the old text for line endings.
+      const base = api.readOnlyContents(disk) ? { ...snapshot, mtimeMs: disk.mtimeMs } : disk;
+      set({
+        snapshots: { ...get().snapshots, [id]: base },
+        originals: base === disk
+          ? { ...get().originals, [id]: toEditorText(disk.text) }
+          : get().originals,
+      });
+    }
+    flagExternal(id, null, set, get);
   },
 
   startCreate: (parent, kind) => {

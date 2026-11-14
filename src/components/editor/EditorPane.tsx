@@ -31,6 +31,7 @@ import {
   FileText,
   Maximize2,
   Minimize2,
+  RotateCcw,
   SplitSquareHorizontal,
   SplitSquareVertical,
   SquareArrowOutUpRight,
@@ -39,6 +40,8 @@ import {
 import { toast } from "sonner";
 
 import { DockNotice } from "@/components/Dock";
+import { ContextMenuEntries, type MenuEntry } from "@/components/menu/MenuEntries";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -47,6 +50,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { CodeEditor } from "@/components/editor/CodeEditor";
+import { CompareView } from "@/components/editor/CompareView";
 import { DiffView } from "@/components/editor/DiffView";
 import { FilePreview } from "@/components/editor/FilePreview";
 import { languageName } from "@/components/editor/language";
@@ -66,7 +70,7 @@ import {
 } from "@/lib/preview";
 import type { Direction, EditorRef, Pane } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { useWorkspace } from "@/state/workspace";
+import { useWorkspace, type ExternalChange } from "@/state/workspace";
 
 /** The tab a pane has on screen: its active one, or its first. */
 function shownTab(pane: Pane): EditorRef | null {
@@ -346,60 +350,86 @@ function TabChip({
   }, [active]);
 
   return (
-    <div
-      ref={chip}
-      role="tab"
-      aria-selected={active}
-      data-active={active}
-      title={
-        tab.kind === "diff"
-          ? `Changes in ${tab.rel}${tab.rev ? ` at ${tab.rev.slice(0, 7)}` : ""}`
-          : tab.rel
-      }
-      className="k-tab group/tab"
-      onClick={(event) => {
-        if ((event.target as HTMLElement).closest("button")) return;
-        showEditorTab(projectId, paneId, id);
-      }}
-      onAuxClick={(event) => {
-        if (event.button !== 1) return;
-        event.preventDefault();
-        close();
-      }}
-    >
-      <span className="flex min-w-0 flex-1 items-center gap-1.5">
-        {tab.kind === "diff" ? (
-          <FileDiff aria-hidden className="size-3.5 shrink-0 text-faint" />
-        ) : (
-          <FileIcon name={name} />
-        )}
-        <span className="min-w-0 truncate">{name}</span>
-      </span>
-
-      <span className="relative grid size-[18px] shrink-0 place-items-center">
-        {dirty ? (
-          <span
-            aria-hidden
-            className="size-[7px] rounded-full bg-foreground/60 group-hover/tab:opacity-0"
-          />
-        ) : null}
-        <button
-          type="button"
-          title="Close"
-          aria-label={`Close ${name}`}
-          onClick={close}
-          className={cn(
-            "k-icon-btn absolute inset-0",
-            active && !dirty
-              ? ""
-              : "opacity-0 focus-visible:opacity-100 group-hover/tab:opacity-100",
-          )}
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div
+          ref={chip}
+          role="tab"
+          aria-selected={active}
+          data-active={active}
+          title={
+            tab.kind === "diff"
+              ? `Changes in ${tab.rel}${tab.rev ? ` at ${tab.rev.slice(0, 7)}` : ""}`
+              : tab.rel
+          }
+          className="k-tab group/tab"
+          onClick={(event) => {
+            if ((event.target as HTMLElement).closest("button")) return;
+            showEditorTab(projectId, paneId, id);
+          }}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            close();
+          }}
         >
-          <X className="size-3" />
-        </button>
-      </span>
-    </div>
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            {tab.kind === "diff" ? (
+              <FileDiff aria-hidden className="size-3.5 shrink-0 text-faint" />
+            ) : (
+              <FileIcon name={name} />
+            )}
+            <span className="min-w-0 truncate">{name}</span>
+          </span>
+
+          <span className="relative grid size-[18px] shrink-0 place-items-center">
+            {dirty ? (
+              <span
+                aria-hidden
+                className="size-[7px] rounded-full bg-foreground/60 group-hover/tab:opacity-0"
+              />
+            ) : null}
+            <button
+              type="button"
+              title="Close"
+              aria-label={`Close ${name}`}
+              onClick={close}
+              className={cn(
+                "k-icon-btn absolute inset-0",
+                active && !dirty
+                  ? ""
+                  : "opacity-0 focus-visible:opacity-100 group-hover/tab:opacity-100",
+              )}
+            >
+              <X className="size-3" />
+            </button>
+          </span>
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuEntries entries={() => tabMenu(tab, close)} />
+      </ContextMenuContent>
+    </ContextMenu>
   );
+}
+
+/** A tab's right-click menu. */
+function tabMenu(tab: EditorRef, close: () => void): MenuEntry[] {
+  const id = editorRefId(tab);
+  return [
+    ...(tab.kind === "file"
+      ? [
+          {
+            kind: "item" as const,
+            label: "Reload from disk",
+            icon: RotateCcw,
+            onSelect: () => void useWorkspace.getState().reloadFromDisk(id),
+          },
+          { kind: "separator" as const },
+        ]
+      : []),
+    { kind: "item", label: "Close", icon: X, onSelect: close },
+  ];
 }
 
 export interface EditorBodyProps {
@@ -432,9 +462,14 @@ export function EditorBody({
   const error = useWorkspace((state) => (id ? (state.editorErrors[id] ?? null) : null));
   const snapshot = useWorkspace((state) => (id ? state.snapshots[id] : undefined));
   const diff = useWorkspace((state) => (id ? state.diffs[id] : undefined));
+  const external = useWorkspace((state) => (id ? (state.externalChange[id] ?? null) : null));
   // Tabs whose viewer was swapped for their bytes. Not saved: a reopened
   // file gets its viewer back.
   const [asBytes, setAsBytes] = useState<Record<string, boolean>>({});
+  // Tabs comparing their unsaved edits with the disk. Settling the change
+  // (reload, keep mine) ends the comparison with it.
+  const [comparing, setComparing] = useState<Record<string, boolean>>({});
+  const showCompare = Boolean(id && comparing[id] && external === "changed");
   const preview: PreviewState | null =
     active?.kind === "file" && snapshot?.binary && id && root
       ? (() => {
@@ -487,6 +522,17 @@ export function EditorBody({
             stats={active.kind === "diff" && diff ? diffStats(diff) : null}
             preview={known && !loading && !error ? preview : null}
           />
+          {active.kind === "file" && external && known && !loading && !error ? (
+            <ExternalChangeBar
+              id={id}
+              name={editorRefName(active)}
+              kind={external}
+              comparing={showCompare}
+              onCompare={() =>
+                setComparing((current) => ({ ...current, [id]: !showCompare }))
+              }
+            />
+          ) : null}
           <div className="relative min-h-0 flex-1">
             {!known || loading ? (
               <LoadingRows
@@ -516,11 +562,92 @@ export function EditorBody({
             ) : active.kind === "diff" ? (
               <DiffView id={id} />
             ) : (
-              <CodeEditor key={id} id={id} rel={active.rel} focused={focused} />
+              <>
+                <CodeEditor key={id} id={id} rel={active.rel} focused={focused && !showCompare} />
+                {/* Over the editor rather than instead of it, so going back
+                    finds the caret, the scroll and the undo history as left. */}
+                {showCompare ? (
+                  <div className="absolute inset-0 bg-[color:var(--keel-term-solid)]">
+                    <CompareView id={id} rel={active.rel} name={editorRefName(active)} />
+                  </div>
+                ) : null}
+              </>
             )}
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * The way out when a file you have unsaved edits in changes or vanishes on
+ * disk: take the disk's version, look at the two side by side, or keep yours
+ * — then the next save overwrites the disk, because you chose that.
+ */
+function ExternalChangeBar({
+  id,
+  name,
+  kind,
+  comparing,
+  onCompare,
+}: {
+  id: string;
+  name: string;
+  kind: ExternalChange;
+  comparing: boolean;
+  onCompare: () => void;
+}) {
+  const workspace = useWorkspace.getState;
+  return (
+    <div
+      role="status"
+      className="flex min-h-[var(--keel-h-row)] shrink-0 flex-wrap items-center gap-x-3 gap-y-1 bg-veil px-3 py-1 text-small"
+    >
+      <span className="min-w-0 flex-1 text-dim">
+        {kind === "deleted"
+          ? `${name} was deleted on disk. Your unsaved edits are still here.`
+          : comparing
+            ? "The file on disk (−) against your unsaved edits (+)."
+            : `${name} changed on disk while you had unsaved edits.`}
+      </span>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {kind === "changed" ? (
+          <>
+            <button
+              type="button"
+              className="k-tag"
+              title="Drop your edits and take the file as it is on disk"
+              onClick={() => void workspace().reloadFromDisk(id)}
+            >
+              Reload from disk
+            </button>
+            <button type="button" className="k-tag" onClick={onCompare}>
+              {comparing ? "Back to editing" : "Compare"}
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="k-tag"
+            onClick={() => void workspace().closeEditor(id)}
+          >
+            Close
+          </button>
+        )}
+        <button
+          type="button"
+          className="k-tag"
+          title={
+            kind === "deleted"
+              ? "Keep your edits; saving writes the file again"
+              : "Keep your edits; the next save overwrites the file on disk"
+          }
+          onClick={() => void workspace().keepMine(id)}
+        >
+          Keep mine
+        </button>
+      </div>
     </div>
   );
 }

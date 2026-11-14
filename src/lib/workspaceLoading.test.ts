@@ -323,14 +323,111 @@ it("reloads a clean tab when the file changes on disk", async () => {
 });
 
 it("marks a dirty tab when the file changes on disk and does not clobber it", async () => {
-  ipc({ workspace_read: () => contents });
+  let disk = contents;
+  ipc({ workspace_read: () => disk });
   await state().openFile("a.ts");
   const id = fileTabId("a.ts");
   state().setBuffer(id, "mine");
+  disk = { ...contents, text: "theirs", mtimeMs: 2 };
   state().applyFsChange("project-a", ["a.ts"], false);
-  assert.equal(state().externalChange[id], true);
+  await tick();
+  await tick();
+  assert.equal(state().externalChange[id], "changed");
   assert.equal(state().buffers[id], "mine");
   assert.equal(state().originals[id], "hello");
+});
+
+it("does not take your own save for a change on disk, even while typing on", async () => {
+  let disk = contents;
+  const write = deferred<number>();
+  ipc({
+    workspace_read: () => disk,
+    workspace_write: (args) => {
+      // The watcher can see the file before the save call returns.
+      disk = { ...contents, text: String(args.contents), mtimeMs: 5 };
+      return write.promise;
+    },
+  });
+  await state().openFile("a.ts");
+  const id = fileTabId("a.ts");
+  state().setBuffer(id, "saved");
+  const saving = state().saveTab(id);
+  await tick();
+  state().setBuffer(id, "saved, then more");
+  state().applyFsChange("project-a", ["a.ts"], false);
+  await tick();
+  await tick();
+  assert.equal(state().externalChange[id], undefined);
+  write.resolve(5);
+  await saving;
+  // And once it has landed.
+  state().applyFsChange("project-a", ["a.ts"], false);
+  await tick();
+  await tick();
+  assert.equal(state().externalChange[id], undefined);
+  assert.equal(state().buffers[id], "saved, then more");
+});
+
+it("keeps unsaved edits on screen when their file is deleted", async () => {
+  let gone = false;
+  ipc({ workspace_read: () => (gone ? Promise.reject("not found") : contents) });
+  await state().openFile("a.ts");
+  const id = fileTabId("a.ts");
+  state().setBuffer(id, "mine");
+  gone = true;
+  state().applyFsChange("project-a", ["a.ts"], false);
+  await tick();
+  await tick();
+  assert.equal(state().externalChange[id], "deleted");
+  assert.equal(state().editorErrors[id], null);
+  assert.equal(state().buffers[id], "mine");
+});
+
+it("refuses a save over a changed file until you pick, and keep mine then overwrites", async () => {
+  let disk = { ...contents, mtimeMs: 1 };
+  const writes: Record<string, unknown>[] = [];
+  ipc({
+    workspace_read: () => disk,
+    workspace_write: (args) => {
+      writes.push(args);
+      return 9;
+    },
+  });
+  await state().openFile("a.ts");
+  const id = fileTabId("a.ts");
+  state().setBuffer(id, "mine");
+  disk = { ...contents, text: "theirs", mtimeMs: 4 };
+  state().applyFsChange("project-a", ["a.ts"], false);
+  await tick();
+  await tick();
+  await state().saveTab(id);
+  assert.equal(writes.length, 0);
+
+  await state().keepMine(id);
+  assert.equal(state().externalChange[id], undefined);
+  assert.equal(state().buffers[id], "mine");
+  await state().saveTab(id);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0]?.expectedMtimeMs, 4);
+  assert.equal(writes[0]?.contents, "mine");
+});
+
+it("reloads from disk over unsaved edits once you agree", async () => {
+  let disk = contents;
+  ipc({ workspace_read: () => disk });
+  // On the window the IPC mock lives on, not a new one.
+  Object.assign((globalThis as unknown as { window: object }).window, { confirm: () => true });
+  await state().openFile("a.ts");
+  const id = fileTabId("a.ts");
+  state().setBuffer(id, "mine");
+  disk = { ...contents, text: "theirs", mtimeMs: 3 };
+  state().applyFsChange("project-a", ["a.ts"], false);
+  await tick();
+  await tick();
+  await state().reloadFromDisk(id);
+  assert.equal(state().buffers[id], "theirs");
+  assert.equal(state().originals[id], "theirs");
+  assert.equal(state().externalChange[id], undefined);
 });
 
 it("lists unsaved files in this project and in stashed ones", async () => {
@@ -540,14 +637,32 @@ it("reloads a stashed clean document changed by an agent in a background project
 });
 
 it("preserves dirty background documents and marks their external changes", async () => {
+  let disk = contents;
+  ipc({ workspace_read: () => disk });
+  await state().openFile("a.ts");
+  state().setBuffer(fileTabId("a.ts"), "my unsaved edits");
+  state().setRoot("project-b");
+  disk = { ...contents, text: "an agent's edit", mtimeMs: 2 };
+  state().applyFsChange("project-a", ["a.ts"], false);
+  state().setRoot("project-a");
+  assert.equal(state().buffers[fileTabId("a.ts")], "my unsaved edits");
+  assert.equal(state().externalChange[fileTabId("a.ts")], "changed");
+  await tick();
+  await tick();
+  assert.equal(state().externalChange[fileTabId("a.ts")], "changed");
+});
+
+it("drops a background change flag on return when the disk turns out unchanged", async () => {
   ipc({ workspace_read: () => contents });
   await state().openFile("a.ts");
   state().setBuffer(fileTabId("a.ts"), "my unsaved edits");
   state().setRoot("project-b");
   state().applyFsChange("project-a", ["a.ts"], false);
   state().setRoot("project-a");
+  await tick();
+  await tick();
+  assert.equal(state().externalChange[fileTabId("a.ts")], undefined);
   assert.equal(state().buffers[fileTabId("a.ts")], "my unsaved edits");
-  assert.equal(state().externalChange[fileTabId("a.ts")], true);
 });
 
 it("does not stash a stale clean buffer when leaving during its reload", async () => {
