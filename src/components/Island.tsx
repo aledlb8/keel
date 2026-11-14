@@ -36,9 +36,11 @@ import { Popover } from "radix-ui";
 import {
   ArrowUpRight,
   FileSearch,
+  FileText,
   FolderOpen,
   FolderPlus,
   Keyboard,
+  Layers,
   LayoutGrid,
   LoaderCircle,
   PanelLeft,
@@ -57,6 +59,7 @@ import type { TitlebarActions } from "@/components/Titlebar";
 import { StatusLight } from "@/components/VpnDialog";
 import { WorkspaceGlyph, WorkspaceMark } from "@/components/WorkspaceMark";
 import * as backend from "@/lib/backend";
+import { freshAgents, paneCount } from "@/lib/closedPanes";
 import {
   lookingAt,
   paneRefs,
@@ -77,6 +80,7 @@ import { useForegroundNow } from "@/lib/useForegroundNow";
 import { cn } from "@/lib/utils";
 import type { Agent } from "@/lib/types";
 import { orderedProjects, workspaceOf } from "@/lib/workspaces";
+import { reopenClosed } from "@/state/navigation";
 import { useKeel } from "@/state/store";
 
 /** How long each kind of news keeps the island grown, once you stop hovering. */
@@ -643,6 +647,7 @@ const GROUPS = [
   "Decks",
   "Workspaces",
   "Projects",
+  "Recently closed",
   "Actions",
 ] as const;
 
@@ -667,6 +672,7 @@ const RESTING_LIMIT: Record<Group, number> = {
   Decks: 9,
   Workspaces: 6,
   Projects: 6,
+  "Recently closed": 3,
   Actions: 99,
 };
 
@@ -696,6 +702,7 @@ function Switcher({
   const sidebar = useKeel((state) => state.sidebar);
   const turnStart = useKeel((state) => state.turnStart);
   const quietSince = useKeel((state) => state.quietSince);
+  const closed = useKeel((state) => state.closed);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const now = useForegroundNow();
@@ -872,6 +879,62 @@ function Switcher({
       });
     }
 
+    for (const entry of closed) {
+      const project = projects.find((item) => item.id === entry.projectId);
+      if (!project) continue;
+      const where =
+        entry.kind === "pane" && project.decks.length > 1
+          ? `${project.name} / ${entry.deckName}`
+          : project.name;
+      const count = paneCount(entry);
+      const fresh = freshAgents(entry);
+      const pane = entry.kind === "pane" ? entry.pane : null;
+      const agent = pane?.agentId ? agentById.get(pane.agentId) : undefined;
+      result.push({
+        id: `closed:${entry.id}`,
+        group: "Recently closed",
+        label: pane ? pane.title : entry.deckName,
+        detail: pane
+          ? `${where}${fresh ? " · starts a new conversation" : ""}`
+          : `${where} · ${count} ${count === 1 ? "terminal" : "terminals"}`,
+        search: [
+          pane ? pane.title : entry.deckName,
+          agent?.name ?? "",
+          project.name,
+          entry.deckName,
+          "closed reopen",
+        ],
+        leading: pane?.editor ? (
+          <Tile>
+            <FileText className="size-3.5" />
+          </Tile>
+        ) : pane ? (
+          <AgentMark
+            agentId={pane.agentId}
+            name={agent?.name}
+            accent={agentAccent(agent?.accent)}
+            size={24}
+          />
+        ) : (
+          <Tile>
+            <Layers className="size-3.5" />
+          </Tile>
+        ),
+        trailing: (
+          <span className="text-small text-faint">
+            {sinceLabel(entry.closedAt, now)}
+          </span>
+        ),
+        run: () => {
+          onClose();
+          const paneId = reopenClosed(entry.id);
+          if (!paneId) return;
+          onNavigate();
+          focusTerminal(paneId);
+        },
+      });
+    }
+
     const action = (
       id: string,
       label: string,
@@ -920,6 +983,7 @@ function Switcher({
     projects,
     workspaces,
     sidebar,
+    closed,
     activeProjectId,
     hasProject,
     actions,

@@ -21,6 +21,20 @@ import {
 } from "../lib/agentNotify.ts";
 
 import * as backend from "../lib/backend.ts";
+import {
+  besideOf,
+  closedPaneOf,
+  freshAgents,
+  keepProjects,
+  paneFromClosed,
+  placeReopened,
+  pushClosed,
+  readClosed,
+  renameLeaves,
+  restoreTarget,
+  type ClosedEntry,
+  type ClosedPane,
+} from "../lib/closedPanes.ts";
 import type { DropZone } from "../lib/dock.ts";
 import { lookingAt, waitingPanes } from "../lib/island.ts";
 import { louder, type Attention } from "../lib/paneStatus.ts";
@@ -428,6 +442,13 @@ export interface KeelState {
    * removes it. Anything off screen closes at once.
    */
   dismissPane: (projectId: string, paneId: string) => void;
+  /** Panes and decks that closed, most recent first. See `lib/closedPanes.ts`. */
+  closed: ClosedEntry[];
+  /**
+   * Bring back a closed pane or deck — the most recent, or `entryId` — and go
+   * to it. Null when there was nothing to reopen.
+   */
+  reopenClosed: (entryId?: string) => Reopened | null;
   /**
    * Show a file or diff on the active deck: in the editor pane already holding
    * it, else the focused editor pane, else any editor pane — or a new one
@@ -551,6 +572,15 @@ export interface KeelState {
   noteActivity: (paneId: string, kind: PaneActivity, data?: string) => void;
   noteScreen: (paneId: string, generation: number, screen: AgentScreen) => void;
   notePaneExit: (paneId: string, generation?: number) => void;
+}
+
+/** What reopening a closed pane or deck brought back. */
+export interface Reopened {
+  projectId: string;
+  deckId: string;
+  paneIds: string[];
+  /** Agent panes that start a new conversation: theirs was never captured. */
+  fresh: number;
 }
 
 /** How long a closing pane takes to shrink away. Matches `k-pane-out`. */
@@ -952,6 +982,7 @@ export const useKeel = create<KeelState>((set, get) => {
         mainBounds,
         arrangements,
         board,
+        closed,
       } = get();
       const projectIds = new Set(projects.map((project) => project.id));
       const cleaned = normalizeWorkspaces(workspaces, projectIds);
@@ -972,6 +1003,7 @@ export const useKeel = create<KeelState>((set, get) => {
         mainBounds,
         arrangements,
         board,
+        ...(closed.length > 0 ? { closed } : {}),
       };
       const saving = saves.enqueue(document).then(
         () => { set({ persistError: null }); },
@@ -1276,6 +1308,7 @@ export const useKeel = create<KeelState>((set, get) => {
     windowFocus: null,
     spawned: {},
     board: null,
+    closed: [],
 
     async flushPersist() {
       await persist(true);
@@ -1366,6 +1399,7 @@ export const useKeel = create<KeelState>((set, get) => {
         mainBounds: readBounds(document?.mainBounds),
         board: readBoard(document?.board),
         arrangements: readArrangements(document?.arrangements, projects),
+        closed: readClosed(document?.closed, projectIds),
         ready: true,
         restoreStatus: paneCount > 0 ? "restoring" : "idle",
         restoreLeft: paneCount,
@@ -1414,6 +1448,7 @@ export const useKeel = create<KeelState>((set, get) => {
         quietSince: {},
         restoreLeft: 0,
         restorePanes: {},
+        closed: [],
         ready: true,
       });
       persist();
@@ -2193,6 +2228,8 @@ export const useKeel = create<KeelState>((set, get) => {
         workspaces: forgotten.workspaces,
         sidebar: forgotten.sidebar,
         activeProjectId: nextActive,
+        // Nothing of it can reopen without the project to reopen into.
+        closed: keepProjects(get().closed, new Set(projects.map((item) => item.id))),
       });
       persist();
     },
@@ -2303,6 +2340,30 @@ export const useKeel = create<KeelState>((set, get) => {
       if (!project || !deck) return;
       const screen = screenOfDeck(get().screens, deckId);
       if (screen) get().closeScreen(screen.id);
+
+      const kept: Record<string, ClosedPane> = {};
+      for (const paneId of listPanes(deck.tree)) {
+        const pane = deck.panes[paneId];
+        const closed = pane ? closedPaneOf(pane) : null;
+        if (closed) kept[paneId] = closed;
+      }
+      if (Object.keys(kept).length > 0) {
+        const tree = listPanes(deck.tree).every((paneId) => paneId in kept)
+          ? deck.tree
+          : gridOf(Object.keys(kept));
+        set((state) => ({
+          closed: pushClosed(state.closed, {
+            kind: "deck",
+            id: `deck:${deckId}`,
+            projectId,
+            deckId,
+            deckName: deck.name,
+            closedAt: Date.now(),
+            panes: kept,
+            tree,
+          }),
+        }));
+      }
 
       for (const paneId of Object.keys(deck.panes)) {
         get().settleRestore(paneId, true);
@@ -2503,6 +2564,24 @@ export const useKeel = create<KeelState>((set, get) => {
     },
 
     closePane(projectId, paneId) {
+      const owner = get().projects.find((item) => item.id === projectId);
+      const from = owner ? deckOfPane(owner, paneId) : null;
+      const kept = from?.panes[paneId] ? closedPaneOf(from.panes[paneId]) : null;
+      if (from && kept) {
+        const beside = besideOf(from.tree, paneId);
+        set((state) => ({
+          closed: pushClosed(state.closed, {
+            kind: "pane",
+            id: `pane:${paneId}`,
+            projectId,
+            deckId: from.id,
+            deckName: from.name,
+            closedAt: Date.now(),
+            pane: kept,
+            ...(beside ? { beside } : {}),
+          }),
+        }));
+      }
       // Closing a waiting pane cancels its restore obligation.
       get().settleRestore(paneId, true);
       void killPty(paneId).catch(() => {});
@@ -2555,6 +2634,54 @@ export const useKeel = create<KeelState>((set, get) => {
         });
         get().closePane(projectId, paneId);
       }, PANE_EXIT_MS);
+    },
+
+    reopenClosed(entryId) {
+      const state = get();
+      const entry = entryId
+        ? state.closed.find((item) => item.id === entryId)
+        : state.closed[0];
+      if (!entry) return null;
+      set({ closed: state.closed.filter((item) => item !== entry) });
+      persist();
+      const target = restoreTarget(entry, state.projects);
+      const project = state.projects.find((item) => item.id === target?.projectId);
+      if (!target || !project) return null;
+      const accountIds = new Set(state.accounts.map((account) => account.id));
+
+      if (entry.kind === "pane") {
+        const deck = targetDeck(project, target.deckId ?? undefined);
+        if (!deck) return null;
+        const paneId = makeId("pane");
+        updateDeck(project.id, deck.id, (current) => ({
+          ...current,
+          tree: placeReopened(current.tree, paneId, entry.beside),
+          panes: { ...current.panes, [paneId]: paneFromClosed(entry.pane, paneId, accountIds) },
+          focused: paneId,
+          zoomed: null,
+        }));
+        get().jumpToPane(paneId);
+        return { projectId: project.id, deckId: deck.id, paneIds: [paneId], fresh: freshAgents(entry) };
+      }
+
+      // A deck comes back whole, as a new deck with its old name and layout.
+      const ids = new Map(Object.keys(entry.panes).map((old) => [old, makeId("pane")]));
+      const panes: Record<string, Pane> = {};
+      for (const [old, closed] of Object.entries(entry.panes)) {
+        const paneId = ids.get(old)!;
+        panes[paneId] = paneFromClosed(closed, paneId, accountIds);
+      }
+      const tree = renameLeaves(entry.tree, ids) ?? gridOf([...ids.values()]);
+      const paneIds = listPanes(tree);
+      const deckId = createDeck(project.id, entry.deckName);
+      updateDeck(project.id, deckId, (current) => ({
+        ...current,
+        tree,
+        panes,
+        focused: paneIds[0] ?? null,
+      }));
+      if (paneIds[0]) get().jumpToPane(paneIds[0]);
+      return { projectId: project.id, deckId, paneIds, fresh: freshAgents(entry) };
     },
 
     openInEditor(projectId, ref) {

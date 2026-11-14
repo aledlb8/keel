@@ -335,6 +335,11 @@ function useScreenShortcuts(label: string, screenId: string) {
           claim();
           state.jumpToNextWaiting();
           return;
+        case "reopenClosed":
+          // Runs in the main window, which brings the pane forward wherever it lands.
+          claim();
+          state.reopenClosed();
+          return;
         case "nextPane":
         case "prevPane":
           claim();

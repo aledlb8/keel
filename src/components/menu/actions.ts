@@ -47,6 +47,7 @@ import {
   SplitSquareVertical,
   TextSelect,
   Trash2,
+  Undo2,
   Ungroup,
   UserRound,
   UsersRound,
@@ -382,6 +383,14 @@ export function viewBarMenu(
       shortcut: shortcutKeys("closePane"),
       disabled: !focused,
       onSelect: actions.closePane,
+    },
+    {
+      kind: "item",
+      label: "Reopen the closed pane",
+      icon: Undo2,
+      shortcut: shortcutKeys("reopenClosed"),
+      disabled: useKeel.getState().closed.length === 0,
+      onSelect: actions.reopenClosed,
     },
   ];
 }

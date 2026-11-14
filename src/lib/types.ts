@@ -223,6 +223,7 @@ export interface Agent extends AgentSpec {
   builtin: boolean;
 }
 
+import type { ClosedEntry } from "./closedPanes";
 import type { KeybindingOverrides } from "./keymap";
 
 /**
@@ -374,4 +375,6 @@ export interface PersistedState {
   arrangements?: Record<string, Arrangement> | undefined;
   /** Present while the agent board is open. */
   board?: BoardSettings | null | undefined;
+  /** Panes and decks closed lately, most recent first, so they can reopen. */
+  closed?: ClosedEntry[] | undefined;
 }

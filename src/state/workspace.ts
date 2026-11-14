@@ -11,7 +11,9 @@
 import { create } from "zustand";
 import { toast } from "sonner";
 
+import { closePaneWarning } from "../lib/closedPanes.ts";
 import { diffTabId, editorRefId, fileTabId } from "../lib/editorRefs.ts";
+import { shortcutKeys } from "../lib/keymap.ts";
 import { clearEditorReveals, revealInEditor } from "../lib/editorViews.ts";
 import { changesTruncated, fileName, joinRel, parentRel } from "../lib/git.ts";
 import { restoreLineEndings, toEditorText } from "../lib/lineEndings.ts";
@@ -1836,9 +1838,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     }
     const live = !(paneId in keel.exited) && !(paneId in keel.closing);
     if (pane.agentId && live) {
-      const ok = await ask(
-        `Closing ${pane.title || "this terminal"} stops the agent. There is no undo.`,
-      );
+      const ok = await ask(closePaneWarning(pane, shortcutKeys("reopenClosed")));
       if (!ok) return;
     } else if (live && !pane.editor && (await ptyBusy(paneId).catch(() => false))) {
       // A plain shell is only worth asking about while it runs something: a

@@ -30,6 +30,7 @@ export interface ShortcutGuard {
  */
 export const WINDOW_MANAGEMENT_ACTIONS = new Set<string>([
   "closePane",
+  "reopenClosed",
   "splitRight",
   "splitDown",
   "movePane",

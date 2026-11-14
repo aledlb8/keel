@@ -53,6 +53,8 @@ export interface TitlebarActions {
   splitRight: () => void;
   splitDown: () => void;
   closePane: () => void;
+  /** Bring back the pane or deck closed most recently. */
+  reopenClosed: () => void;
   balance: () => void;
   nextPane: () => void;
   prevPane: () => void;

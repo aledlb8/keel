@@ -79,6 +79,7 @@ import {
   reconcileWorkspaceWatches,
 } from "@/lib/workspaceWatch";
 import { startAssistant, useAssistant } from "@/state/assistant";
+import { reopenClosed } from "@/state/navigation";
 import {
   deckOfPane,
   startAttentionTracking,
@@ -438,6 +439,15 @@ export default function App() {
           claim();
           state.focusToward(MAIN_WINDOW, matched.direction);
           return;
+        case "reopenClosed": {
+          claim();
+          const paneId = reopenClosed();
+          if (paneId) {
+            setOverview(false);
+            focusTerminal(paneId);
+          }
+          return;
+        }
         default:
           break;
       }
@@ -597,6 +607,12 @@ export default function App() {
       project &&
       deck?.focused &&
       useWorkspace.getState().closePaneSafely(project.id, deck.focused),
+    reopenClosed: () => {
+      const paneId = reopenClosed();
+      if (!paneId) return;
+      setOverview(false);
+      focusTerminal(paneId);
+    },
     goTo: () => useKeel.getState().setSwitcher(true),
     findInFiles: () => {
       setInspector(true);

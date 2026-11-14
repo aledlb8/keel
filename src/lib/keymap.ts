@@ -41,6 +41,7 @@ export type ShortcutId =
   | "jumpDeck"
   | "addTerminals"
   | "closePane"
+  | "reopenClosed"
   | "splitRight"
   | "splitDown"
   | "fullscreen"
@@ -170,6 +171,14 @@ export const SHORTCUTS: Shortcut[] = [
     group: "Panes",
     family: "single",
     defaults: bind("KeyW", { ctrl: true }),
+  },
+  {
+    // The browser's "reopen closed tab", for the same reason it exists there.
+    id: "reopenClosed",
+    label: "Reopen the closed pane",
+    group: "Panes",
+    family: "single",
+    defaults: bind("KeyT", { ctrl: true, shift: true }),
   },
   {
     id: "splitRight",
@@ -537,6 +546,7 @@ export type ShortcutMatch =
   | { action: "jumpDeck"; index: number }
   | { action: "addTerminals" }
   | { action: "closePane" }
+  | { action: "reopenClosed" }
   | { action: "splitRight" }
   | { action: "splitDown" }
   | { action: "fullscreen" }
