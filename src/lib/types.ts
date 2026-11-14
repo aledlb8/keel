@@ -143,12 +143,19 @@ export interface Project {
    * terminals has a process (see `lib/parking.ts`). Absent in older files.
    */
   parked?: ParkedState | undefined;
+  /**
+   * When you were last in this project, epoch ms: what a launch judges it
+   * unopened by. Absent until it has been recorded once.
+   */
+  openedAt?: number | undefined;
 }
 
-/** When a project was parked. */
+/** When, and how, a project was parked. */
 export interface ParkedState {
   /** Epoch ms. */
   at: number;
+  /** Left asleep at launch, for not having been opened in a long time. */
+  auto?: true | undefined;
 }
 
 /**

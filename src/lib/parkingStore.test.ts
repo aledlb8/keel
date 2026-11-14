@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import { mockIPC } from "@tauri-apps/api/mocks";
 
 import { applySession } from "./launch.ts";
-import { isParked } from "./parking.ts";
+import { AUTO_PARK_AFTER_MS, isParked } from "./parking.ts";
 import { startSupervisor } from "./supervisor.ts";
 import type { Pane, PersistedState, Project } from "./types.ts";
 import { startAttentionTracking, useKeel } from "../state/store.ts";
 import { askToPark } from "../state/parking.ts";
 
 const state = useKeel.getState;
+const DAY = 24 * 60 * 60 * 1000;
 
 function agent(id: string, extra: Partial<Pane> = {}): Pane {
   return {
@@ -229,6 +230,7 @@ describe("parking a project", () => {
     const api = state().projects[1]!;
     assert.equal(isParked(api), false);
     assert.ok(!("parked" in api));
+    assert.ok(typeof api.openedAt === "number");
     const pane = api.decks[0]!.panes.b!;
     assert.equal(
       applySession("claude", { resume: "--resume {id}" }, pane),
@@ -334,9 +336,56 @@ describe("parking across a restart", () => {
     await state().init();
     const api = state().projects.find((item) => item.id === "api");
     assert.ok(isParked(api));
+    assert.equal(api.parked.auto, undefined);
     assert.equal(api.decks[0]!.panes.b!.sessionId, "chat-b");
     assert.deepEqual(Object.keys(state().restorePanes), ["a"]);
     assert.equal(state().restoreLeft, 1);
+    assert.deepEqual(state().launchParked, []);
+  });
+
+  it("loads a file from before parking: nothing parked, every project's clock started", async () => {
+    disk = {
+      version: 5,
+      projects: [project("web", [agent("a")]), project("api", [agent("b")])],
+      workspaces: [],
+      sidebar: [],
+      activeProjectId: "web",
+      accounts: [],
+    };
+    const before = Date.now();
+    await state().init();
+    assert.equal(state().projects.some(isParked), false);
+    assert.deepEqual(state().launchParked, []);
+    assert.equal(state().restoreLeft, 2);
+    await state().flushPersist();
+    for (const item of saved.at(-1)!.projects) {
+      assert.ok(typeof item.openedAt === "number" && item.openedAt >= before);
+      assert.equal(item.parked, undefined);
+    }
+  });
+
+  it("leaves a project untouched for two weeks asleep, but never the one in front", async () => {
+    const now = Date.now();
+    disk = {
+      version: 5,
+      projects: [
+        project("web", [agent("a")], { openedAt: now - 40 * DAY }),
+        project("api", [agent("b")], { openedAt: now - AUTO_PARK_AFTER_MS - DAY }),
+        project("docs", [agent("c")], { openedAt: now - DAY }),
+      ],
+      workspaces: [],
+      sidebar: [],
+      activeProjectId: "web",
+      accounts: [],
+      screens: [],
+    };
+    await state().init();
+    assert.deepEqual(state().launchParked, ["api"]);
+    const api = state().projects.find((item) => item.id === "api");
+    assert.ok(isParked(api));
+    assert.equal(api.parked.auto, true);
+    assert.equal(isParked(state().projects.find((item) => item.id === "web")), false);
+    assert.deepEqual(Object.keys(state().restorePanes).sort(), ["a", "c"]);
   });
 
   it("brings a parked project's saved windows home rather than opening them", async () => {
@@ -344,7 +393,7 @@ describe("parking across a restart", () => {
       version: 5,
       projects: [
         project("web", [agent("a")]),
-        project("api", [agent("b")], { parked: { at: 1 } }),
+        project("api", [agent("b")], { parked: { at: 1 }, openedAt: 1 }),
       ],
       workspaces: [],
       sidebar: [],
@@ -357,3 +406,12 @@ describe("parking across a restart", () => {
   });
 });
 
+describe("last opened", () => {
+  it("is kept, but not rewritten on every visit", () => {
+    useKeel.setState({ ready: true, projects: [project("web", [agent("a")], { openedAt: 1_000 })] });
+    state().noteProjectOpened("web", 2_000);
+    assert.equal(state().projects[0]!.openedAt, 1_000);
+    state().noteProjectOpened("web", 1_000 + 2 * 60 * 60 * 1000);
+    assert.equal(state().projects[0]!.openedAt, 1_000 + 2 * 60 * 60 * 1000);
+  });
+});

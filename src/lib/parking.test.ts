@@ -5,8 +5,12 @@ import { describeWorkspace } from "./assistantView.ts";
 import { boardGroups } from "./board.ts";
 import { paneRefs, waitingPanes, workingPanes } from "./island.ts";
 import {
+  AUTO_PARK_AFTER_MS,
   asleepView,
+  atLaunch,
+  autoParkIds,
   isAwakePane,
+  leftAsleepNote,
   parkWarning,
   parkedCounts,
   parkedSummary,
@@ -131,6 +135,71 @@ describe("what the Telegram agent is told", () => {
   });
 });
 
+describe("autoParkIds", () => {
+  const old = NOW - AUTO_PARK_AFTER_MS;
+
+  it("parks a project whose recorded last visit is 14 days old or more", () => {
+    const projects = [
+      project("stale", [agent("a")], { openedAt: old }),
+      project("older", [agent("b")], { openedAt: old - 30 * DAY }),
+      project("recent", [agent("c")], { openedAt: old + 1 }),
+    ];
+    assert.deepEqual(autoParkIds(projects, { now: NOW, activeProjectId: null }), ["stale", "older"]);
+  });
+
+  it("never parks a project whose last visit was never recorded", () => {
+    const projects = [project("unknown", [agent("a")])];
+    assert.deepEqual(autoParkIds(projects, { now: NOW, activeProjectId: null }), []);
+  });
+
+  it("never parks the project in front at quit, or one with a window of its own", () => {
+    const projects = [
+      project("front", [agent("a")], { openedAt: old - DAY }),
+      project("windowed", [agent("b")], { openedAt: old - DAY }),
+    ];
+    assert.deepEqual(
+      autoParkIds(projects, { now: NOW, activeProjectId: "front", onScreen: new Set(["windowed"]) }),
+      [],
+    );
+  });
+
+  it("leaves out projects already parked, with nothing to start, or stamped in the future", () => {
+    const projects = [
+      project("asleep", [agent("a")], { openedAt: old - DAY, ...parked }),
+      project("empty", [], { openedAt: old - DAY }),
+      project("editors", [editor("e")], { openedAt: old - DAY }),
+      project("skewed", [agent("b")], { openedAt: NOW + DAY }),
+    ];
+    assert.deepEqual(autoParkIds(projects, { now: NOW, activeProjectId: null }), []);
+  });
+});
+
+describe("atLaunch", () => {
+  it("stamps an older file's projects with now and parks none of them", () => {
+    const projects = [project("web", [agent("a")]), project("api", [agent("b")])];
+    const launch = atLaunch(projects, { now: NOW, activeProjectId: "web" });
+    assert.deepEqual(launch.parked, []);
+    for (const item of launch.projects) {
+      assert.equal(item.openedAt, NOW);
+      assert.equal(item.parked, undefined);
+    }
+  });
+
+  it("parks the stale ones, marked as left asleep, and keeps recorded times", () => {
+    const stale = NOW - 20 * DAY;
+    const projects = [
+      project("web", [agent("a")], { openedAt: NOW - DAY }),
+      project("api", [agent("b")], { openedAt: stale }),
+    ];
+    const launch = atLaunch(projects, { now: NOW, activeProjectId: "web" });
+    assert.deepEqual(launch.parked, ["api"]);
+    const api = launch.projects.find((item) => item.id === "api")!;
+    assert.deepEqual(api.parked, { at: NOW, auto: true });
+    assert.equal(api.openedAt, stale);
+    assert.equal(launch.projects[0]!.parked, undefined);
+  });
+});
+
 describe("parkWarning", () => {
   it("asks nothing when nothing in the project runs", () => {
     const item = project("web", [agent("a"), editor("e")]);
@@ -184,21 +253,36 @@ describe("parkedSummary", () => {
   });
 });
 
+describe("leftAsleepNote", () => {
+  it("names what the launch left asleep and how to wake it", () => {
+    assert.equal(leftAsleepNote([]), null);
+    assert.equal(leftAsleepNote(["api"])?.title, "Left api asleep");
+    const many = leftAsleepNote(["api", "docs", "site", "infra"]);
+    assert.equal(many?.title, "Left 4 projects asleep");
+    assert.match(many?.description ?? "", /^api, docs, site and 1 more hadn't been opened in 14 days/);
+    assert.match(many?.description ?? "", /press Enter to wake it\.$/);
+  });
+});
+
 describe("withParking", () => {
   it("adds nothing to a project saved before parking existed", () => {
     const item = project("web", [agent("a")]);
     assert.deepEqual(withParking(item), item);
     assert.ok(!("parked" in withParking(item)));
+    assert.ok(!("openedAt" in withParking(item)));
   });
 
   it("keeps sound fields and drops broken ones", () => {
-    const good = withParking(project("web", [], { parked: { at: 5 } }));
-    assert.deepEqual(good.parked, { at: 5 });
+    const good = withParking(project("web", [], { parked: { at: 5, auto: true }, openedAt: 7 }));
+    assert.deepEqual(good.parked, { at: 5, auto: true });
+    assert.equal(good.openedAt, 7);
     const bad = withParking({
       ...project("web", []),
       parked: true as unknown as Project["parked"],
+      openedAt: "yesterday" as unknown as number,
     });
     assert.ok(!("parked" in bad));
+    assert.ok(!("openedAt" in bad));
   });
 });
 

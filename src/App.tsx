@@ -99,6 +99,7 @@ import {
   reopenClosed,
   startRecencyTracking,
 } from "@/state/navigation";
+import { startParking } from "@/state/parking";
 import {
   deckOfPane,
   startAttentionTracking,
@@ -249,6 +250,7 @@ export default function App() {
     const stopAssistant = startAssistant();
     const stopPanes = startPaneEvents();
     const stopRecency = startRecencyTracking();
+    const stopParking = startParking();
     const stopPaneMenu = startPaneMenuKey();
     // Another window went to one of this window's terminals.
     const stopFocusRequests = onFocusPaneRequest((paneId) => focusTerminal(paneId));
@@ -269,6 +271,7 @@ export default function App() {
       stopAssistant();
       stopPanes();
       stopRecency();
+      stopParking();
       stopPaneMenu();
       void stopFocusRequests.then((stop) => stop());
       stopHost();

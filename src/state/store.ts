@@ -57,7 +57,14 @@ import {
   type TitleSource,
 } from "../lib/paneTitle.ts";
 import { editorRefId, editorRefName, isRev } from "../lib/editorRefs.ts";
-import { awakeProjects, isParked, terminalIds, withParking } from "../lib/parking.ts";
+import {
+  atLaunch,
+  awakeProjects,
+  isParked,
+  OPENED_RESOLUTION_MS,
+  terminalIds,
+  withParking,
+} from "../lib/parking.ts";
 import { moveTo, swapAt } from "../lib/order.ts";
 import { killPty } from "../lib/pty.ts";
 import { pathWithin } from "../lib/terminalCwd.ts";
@@ -410,6 +417,10 @@ export interface KeelState {
    */
   parkProject: (projectId: string) => void;
   wakeProject: (projectId: string) => void;
+  /** You are in this project: keep its last-opened time (`Project.openedAt`). */
+  noteProjectOpened: (projectId: string, at?: number) => void;
+  /** Projects the last launch left asleep for going unopened. Not persisted. */
+  launchParked: string[];
 
   /**
    * Create a workspace. Pass a project to start with that member inside it.
@@ -1326,6 +1337,7 @@ export const useKeel = create<KeelState>((set, get) => {
     spawned: {},
     board: null,
     closed: [],
+    launchParked: [],
 
     async flushPersist() {
       await persist(true);
@@ -1380,14 +1392,14 @@ export const useKeel = create<KeelState>((set, get) => {
       }
 
       const document = saved as unknown as Record<string, unknown> | null;
-      const projects = normalizeProjects(
+      const loaded = normalizeProjects(
         document && isDocumentVersion(document.version)
           ? ((document.projects as Project[]) ?? [])
           : migrate(document),
       );
-      const projectIds = new Set(projects.map((project) => project.id));
+      const projectIds = new Set(loaded.map((project) => project.id));
       const workspaces = normalizeWorkspaces(document?.workspaces, projectIds);
-      const sidebar = repairSidebar(projects, workspaces, document?.sidebar);
+      const sidebar = repairSidebar(loaded, workspaces, document?.sidebar);
       const accounts = readAccounts(document);
       const vpnSettings = readVpn(document);
       // Before anything renders a label or a key reaches a terminal.
@@ -1396,9 +1408,17 @@ export const useKeel = create<KeelState>((set, get) => {
 
       const wanted = document?.activeProjectId as string | null | undefined;
       const activeProjectId =
-        wanted && projects.some((project) => project.id === wanted)
+        wanted && loaded.some((project) => project.id === wanted)
           ? wanted
-          : (projects[0]?.id ?? null);
+          : (loaded[0]?.id ?? null);
+      // A project nobody has opened for two weeks is left asleep rather than
+      // resumed blindly. One on screen when Keel quit never is.
+      const launch = atLaunch(loaded, {
+        now: Date.now(),
+        activeProjectId,
+        onScreen: new Set(readScreens(document?.screens, loaded).map((screen) => screen.projectId)),
+      });
+      const projects = launch.projects;
 
       const restorePanes = paneIdsOf(projects);
       const paneCount = Object.keys(restorePanes).length;
@@ -1425,6 +1445,7 @@ export const useKeel = create<KeelState>((set, get) => {
         exited: {},
         vpn: emptyVpn(vpnSettings),
         keybindings,
+        launchParked: launch.parked,
       });
       persist(true);
       if (vpnSettings.autoConnect) {
@@ -2393,8 +2414,16 @@ export const useKeel = create<KeelState>((set, get) => {
       // conversation it had, the way a launch does.
       updateProject(projectId, (current) => {
         const { parked: _parked, ...rest } = current;
-        return rest;
+        return { ...rest, openedAt: Date.now() };
       });
+    },
+
+    noteProjectOpened(projectId, at = Date.now()) {
+      const project = get().projects.find((item) => item.id === projectId);
+      if (!project) return;
+      const last = project.openedAt;
+      if (last !== undefined && at >= last && at - last < OPENED_RESOLUTION_MS) return;
+      updateProject(projectId, (current) => ({ ...current, openedAt: at }));
     },
 
     addDeck(projectId, name) {

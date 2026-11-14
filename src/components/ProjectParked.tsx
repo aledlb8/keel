@@ -15,9 +15,11 @@ import { focusTerminal } from "@/components/Island";
 import { Button } from "@/components/ui/button";
 import { isEditableTarget } from "@/lib/keymap";
 import { lookingAt, sinceLabel } from "@/lib/island";
-import { parkedCounts, parkedSummary } from "@/lib/parking";
+import { AUTO_PARK_AFTER_MS, parkedCounts, parkedSummary } from "@/lib/parking";
 import type { Project } from "@/lib/types";
 import { useKeel } from "@/state/store";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function wake(projectId: string) {
   useKeel.getState().wakeProject(projectId);
@@ -25,9 +27,14 @@ function wake(projectId: string) {
   focusTerminal(lookingAt(state.projects, state.activeProjectId));
 }
 
-/** When it was parked. */
+/** When it was parked, and by whom. */
 function parkedWhen(project: Project, now: number): string {
-  return project.parked ? `Parked ${sinceLabel(project.parked.at, now)}.` : "";
+  const parked = project.parked;
+  if (!parked) return "";
+  const since = sinceLabel(parked.at, now);
+  return parked.auto
+    ? `Keel left it asleep ${since}: it hadn't been opened in ${Math.round(AUTO_PARK_AFTER_MS / DAY_MS)} days.`
+    : `Parked ${since}.`;
 }
 
 export function ProjectParked({
