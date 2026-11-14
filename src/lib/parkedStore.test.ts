@@ -64,10 +64,14 @@ describe("the agent in a parked pane", () => {
       activeProjectId: "api",
     });
     state().noteActivity("b", "spawn");
+    // The process watcher has seen the CLI: only then is there an agent to type into.
+    state().noteRunningAgent("b", state().generations.b ?? 0, "claude", "100:1000");
     assert.notEqual(agentOwner("b"), null);
     state().parkProject("api");
-    // A spawn already under way when it was parked lands afterwards.
+    // A spawn already under way when it was parked lands afterwards, and so
+    // does the watcher's sighting of its CLI.
     state().noteActivity("b", "spawn");
+    state().noteRunningAgent("b", state().generations.b ?? 0, "claude", "100:1000");
     assert.equal(agentOwner("b"), null);
   });
 });
