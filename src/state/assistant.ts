@@ -38,6 +38,7 @@ import {
   ANSWER_KEYS,
   INTERRUPT_KEYS,
   PANE_KEYS,
+  conversationSource,
   describeUsage,
   describeWindows,
   describeWorkspace,
@@ -274,6 +275,15 @@ async function runTool(call: AssistantToolCall): Promise<string> {
       const screen = await terminalText(paneId, lines);
       if (screen === null) throw new Error(`${paneId} has no terminal yet.`);
       return screen.trim() ? screen : "(the screen is empty)";
+    }
+
+    case "read_conversation": {
+      const paneId = text(args, "pane_id");
+      const { project, pane } = terminalPane(paneId);
+      const source = conversationSource(paneId, pane, project, keel.agents);
+      if (typeof source === "string") throw new Error(source);
+      const last = Math.min(20, Math.max(1, Number(args.last_n) || 3));
+      return invoke<string>("assistant_conversation", { source, last });
     }
 
     case "start_agent": {

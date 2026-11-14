@@ -535,6 +535,7 @@ fn tool_label(name: &str, input: Option<&Value>) -> String {
         "tell_user" => Some("messaging you"),
         "list_projects" => Some("looking at Keel"),
         "read_pane" => Some("reading a pane"),
+        "read_conversation" => Some("reading a pane's conversation"),
         "start_agent" => Some("starting an agent"),
         "send_to_pane" => Some("typing into a pane"),
         "open_project" => Some("opening a project"),

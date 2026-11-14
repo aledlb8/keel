@@ -2,6 +2,7 @@ mod agent_hooks;
 mod agents;
 mod assistant;
 mod assistant_agents;
+mod assistant_conversation;
 mod assistant_mcp;
 mod assistant_media;
 mod assistant_persist;
@@ -191,6 +192,7 @@ pub fn run() {
             assistant::assistant_pane_status,
             assistant::assistant_panes,
             assistant::assistant_set_panes,
+            assistant_conversation::assistant_conversation,
             handoff::handoff_begin,
             handoff::handoff_notes_ready,
             handoff::handoff_write,

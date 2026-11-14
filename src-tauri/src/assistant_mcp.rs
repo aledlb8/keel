@@ -443,6 +443,15 @@ fn tools() -> Vec<Value> {
             &["pane_id"],
         ),
         tool(
+            "read_conversation",
+            "What was said in a pane's agent conversation, from the CLI's own record rather than the screen: the user's messages and the agent's replies in full, each tool call as one line, newest last. Use it for \"what did it do / say\". Works for Claude Code, Codex, Grok and opencode panes with a linked conversation; for anything else, or for what's on screen now (a menu, a prompt), use read_pane.",
+            json!({
+                "pane_id": pane,
+                "last_n": { "type": "integer", "minimum": 1, "maximum": 20, "description": "How many recent exchanges (a user message and what followed it). Default 3." },
+            }),
+            &["pane_id"],
+        ),
+        tool(
             "start_agent",
             "Open a new terminal pane in a project and start a coding agent in it, optionally typing a first prompt once it is ready. The user can watch it in Keel. When it finishes you will be told and can report back.",
             json!({
@@ -543,10 +552,12 @@ mod tests {
             .collect();
         assert!(names.contains(&"list_projects"));
         assert!(names.contains(&"start_agent"));
-        for name in LOCAL_TOOLS
-            .iter()
-            .chain(&["press_key", "check_usage", "send_to_pane"])
-        {
+        for name in LOCAL_TOOLS.iter().chain(&[
+            "press_key",
+            "check_usage",
+            "send_to_pane",
+            "read_conversation",
+        ]) {
             assert!(names.contains(name), "{name} isn't listed");
         }
     }

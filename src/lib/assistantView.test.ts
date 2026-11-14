@@ -5,6 +5,7 @@ import {
   ANSWER_KEYS,
   INTERRUPT_KEYS,
   PANE_KEYS,
+  conversationSource,
   describeUsage,
   describeWindows,
   describeWorkspace,
@@ -302,5 +303,39 @@ describe("PANE_KEYS", () => {
       assert.ok(!ANSWER_KEYS.has(key) && !INTERRUPT_KEYS.has(key), key);
     }
     for (const key of [...ANSWER_KEYS, ...INTERRUPT_KEYS]) assert.ok(key in PANE_KEYS, key);
+  });
+});
+
+describe("conversationSource", () => {
+  const agents = [agent("claude", "Claude Code"), agent("codex", "Codex"), agent("pi", "Pi")];
+  const linked = { sessionId: "0f8e2a1c-1111-4222-8333-944455556666", sessionReady: true };
+
+  it("reads a pane whose CLI reported its conversation", () => {
+    const docs = pane("c", "claude", "Docs", { ...linked, cwd: "C:\\code\\keel\\docs" });
+    assert.deepEqual(conversationSource("c", docs, keel, agents), {
+      agentId: "claude",
+      agentName: "Claude Code",
+      accountId: null,
+      sessionId: linked.sessionId,
+      cwd: "C:\\code\\keel\\docs",
+      title: "Docs",
+    });
+    const atRoot = conversationSource("a", pane("a", "codex", "Fix login", linked), keel, agents);
+    assert.equal(typeof atRoot === "string" ? atRoot : atRoot.cwd, "C:\\code\\keel");
+  });
+
+  it("points at read_pane for everything else", () => {
+    assert.match(
+      String(conversationSource("b", pane("b", null, "Shell"), keel, agents)),
+      /shell.*read_pane/,
+    );
+    assert.match(
+      String(conversationSource("p", pane("p", "pi", "Pi", linked), keel, agents)),
+      /can't read Pi's conversations\. Use read_pane/,
+    );
+    assert.match(
+      String(conversationSource("a", pane("a", "codex", "Fix login"), keel, agents)),
+      /no conversation linked to it yet\. Use read_pane/,
+    );
   });
 });

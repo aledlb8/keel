@@ -8,12 +8,14 @@
  */
 
 import { isParked, parkedCounts, parkedSummary } from "./parking.ts";
+import { HANDOFF_SOURCES, canHandOff } from "./handoff.ts";
 import { listPanes } from "./tree.ts";
 import { displayAt, displaysInOrder, MAIN_WINDOW, screenIdOf, sameDisplay } from "./screens.ts";
 import type {
   Agent,
   AgentAccount,
   Display,
+  Pane,
   PaneStatus,
   Project,
   Screen,
@@ -261,6 +263,45 @@ export function restoredPaneSets(
     [...saved.handed.filter(exists), ...current.handed].filter((id) => !delegated.has(id)),
   );
   return { delegated, handed };
+}
+
+/** What Rust needs to find a pane's conversation (`handoff::Source`). */
+export interface ConversationSource {
+  agentId: string;
+  agentName: string;
+  accountId: string | null;
+  sessionId: string;
+  cwd: string;
+  title: string;
+}
+
+/**
+ * Where `read_conversation` reads a pane's conversation from, or why it
+ * can't, pointing the agent at `read_pane` instead. The same panes a handoff
+ * can start from: the CLI reported which conversation is the pane's.
+ */
+export function conversationSource(
+  paneId: string,
+  pane: Pane,
+  project: Project,
+  agents: Agent[],
+): ConversationSource | string {
+  if (pane.agentId === null) return `${paneId} is a shell, not an agent. Use read_pane.`;
+  const name = agentName(agents, pane.agentId);
+  if (!HANDOFF_SOURCES.includes(pane.agentId)) {
+    return `Keel can't read ${name}'s conversations. Use read_pane for its screen.`;
+  }
+  if (!canHandOff(pane) || pane.sessionId === null) {
+    return `${paneId} has no conversation linked to it yet. Use read_pane for its screen.`;
+  }
+  return {
+    agentId: pane.agentId,
+    agentName: name,
+    accountId: pane.accountId,
+    sessionId: pane.sessionId,
+    cwd: pane.cwd ?? project.path,
+    title: pane.title,
+  };
 }
 
 const DIGITS = Array.from({ length: 9 }, (_, index) => `${index + 1}`);

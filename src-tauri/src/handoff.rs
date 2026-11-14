@@ -441,6 +441,25 @@ fn write_handoff(
     })
 }
 
+/// A pane's conversation as the CLI saved it, for the main agent's
+/// `read_conversation`. Checked the way a handoff is.
+pub fn read_conversation(app: &AppHandle, source: &Source) -> Result<Conversation, String> {
+    if !SOURCES.contains(&source.agent_id.as_str()) {
+        return Err(format!(
+            "Keel can't read {}'s conversations. Use read_pane for its screen.",
+            source.agent_name
+        ));
+    }
+    if !crate::sessions::is_session_id(&source.session_id) {
+        return Err(
+            "This pane has no conversation linked to it yet. Use read_pane for its screen.".into(),
+        );
+    }
+    let cwd = working_dir(&source.cwd)?;
+    let places = Places::of(app, source)?;
+    read_source(&places, source, &cwd).map(|(conversation, _)| conversation)
+}
+
 /// The conversation, and the memory and instruction files on disk that went
 /// with it.
 fn read_source(
