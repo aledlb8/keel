@@ -260,8 +260,25 @@
      * no one colour jumps out of a diff; black and white are neutral greys.
      * Red, green, yellow and blue reuse the status colours, so a green check
      * in a TUI and a green dot in the sidebar are the same green.
+     *
+     * The two darkest greys are set by measurement rather than by eye, because
+     * they carry the most text nobody picked the colour of:
+     *
+     *   bright-black  what CLIs print hints, timestamps and "esc to interrupt"
+     *                 in, all day. #5c5c5c was 2.8:1 on the slab. #858585 is
+     *                 5.1:1 on the slab and 4.8:1 on a black bar, and still a
+     *                 clear step under white (2.2:1) and plain text (3.0:1).
+     *   black         Radix Gray 2, one step up from the slab (1.07:1 — more
+     *                 than the slab's own step off the ground) instead of the
+     *                 slab itself, so a bar a TUI paints black shows as a bar.
+     *                 Black text on the slab stays unreadable, as it should.
+     *
+     * xterm's contrast correction stays off (`minimumContrastRatio: 1` in
+     * TerminalSurface): it would recolour backgrounds programs chose. The
+     * palette carries the contrast instead. The editor's syntax colours are
+     * these same tokens (`editor/theme.ts`), comments in bright-black.
      */
-    --keel-ansi-black: #111111;
+    --keel-ansi-black: #191919;
     --keel-ansi-red: #ec5d5e;
     --keel-ansi-green: #4cc38a;
     --keel-ansi-yellow: #e9a23b;
@@ -269,7 +286,7 @@
     --keel-ansi-magenta: #b48cf2;
     --keel-ansi-cyan: #3fc1b0;
     --keel-ansi-white: #c7c7c7;
-    --keel-ansi-bright-black: #5c5c5c;
+    --keel-ansi-bright-black: #858585;
     --keel-ansi-bright-red: #ff8589;
     --keel-ansi-bright-green: #70dba6;
     --keel-ansi-bright-yellow: #ffc466;
