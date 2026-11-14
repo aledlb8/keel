@@ -6,6 +6,9 @@ first one knew. Use the **Hand off** button in the pane's header (it turns into
 a labelled chip once the agent is back at its prompt) or **Hand off to** in the
 pane's right-click menu, and pick an agent, or a profile of it. The same agent
 is offered too, as a new chat, for when a conversation has grown too long.
+From the phone, ask the [main agent](telegram.md): its `hand_off` tool does the
+same, with or without notes, and reports back how the new pane got on. A pane
+in a parked project can't hand off until the project is woken.
 
 ## What is passed on
 
@@ -32,13 +35,19 @@ asked of an agent sitting at its prompt; the progress toast has **Skip**.
 
 - `HANDOFF.md` — read first: each of your requests in your own words, where the
   work stopped, the notes, compaction summaries, memory files, the repository.
+  **Where it stopped** lists the latest 40 steps after your last request, and
+  always the agent's last message even when a run of tool calls came after it;
+  what it leaves out is counted and is in the transcript.
 - `TRANSCRIPT.md` — the full record.
 - `NOTES.md` — the first agent's notes, when asked for.
 
 The folder is inside the workspace because Gemini and opencode refuse to read
 outside it, and `.keel/handoffs/.gitignore` (`*`) keeps it out of git without
-touching the project's own `.gitignore`. Folders older than 30 days are cleared
-when the next handoff is made. The new agent is told in one line to read
+touching the project's own `.gitignore`. Handoffs older than 30 days are
+cleared once at startup, off the main thread, from every folder Keel has made
+one in (listed in `handoff-folders.json` in Keel's config folder) and from every
+project and pane folder in the saved layout, and again when the next handoff is
+made from the same folder. The new agent is told in one line to read
 `HANDOFF.md`, check the repository, and either finish your last request or say
 where things stand.
 
@@ -53,18 +62,22 @@ where things stand.
 
 `<config>` and `<home>` are the CLI's own (`~/.claude`, `~/.codex`, `~/.grok`)
 or the profile's folder under Keel's `accounts/`. A pane is tied to one
-conversation by the id its CLI reported through hooks, so only Claude Code,
-Codex, Grok Build and opencode can hand off; any installed agent can receive.
+conversation by the id its CLI reported through hooks or, for Codex and Grok
+Build on Windows, that Keel read from the CLI's own files after Enter (see
+[agent activity](agent-activity.md#persistence)). So Claude Code, Codex, Grok
+Build and opencode panes can hand off once their conversation is linked,
+Codex on Windows included; any installed agent can receive.
 
 ## How it works
 
 | Part | File |
 | --- | --- |
-| The commands, finding sessions and memory, git state | `src-tauri/src/handoff.rs` |
+| The commands, finding sessions and memory, git state, clearing old folders | `src-tauri/src/handoff.rs` |
 | One reader per CLI, into a shared conversation model | `src-tauri/src/handoff_read.rs` |
 | `HANDOFF.md`, `TRANSCRIPT.md` and the prompts | `src-tauri/src/handoff_write.rs` |
 | Asking for notes, opening the new pane, the toasts | `src/state/handoff.ts` |
 | Which panes can hand off, to whom | `src/lib/handoff.ts`, `handoffEntries` in `src/components/menu/actions.ts` |
+| Handing off from the phone | `hand_off` in `src/state/assistant.ts` |
 
 Keel's own prompts start with `[Keel handoff]`, so the notes request is never
 mistaken for your last request.
