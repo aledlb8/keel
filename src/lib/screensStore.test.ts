@@ -234,6 +234,37 @@ describe("sending a deck to a monitor that has a screen on it", () => {
     assert.equal(state().projects[0]!.decks.some((item) => item.id === "pop"), false);
   });
 
+  it("never puts a parked project's deck on a screen", async () => {
+    useKeel.setState({
+      ready: true,
+      projects: [
+        project("web", [deck("one", ["b"]), deck("two", ["c"])]),
+        project("api", [deck("sleepy", ["z"])], { parked: { at: 1 } }),
+      ],
+      activeProjectId: "api",
+      screens: [{ id: "s1", projectId: "web", deckId: "two" }],
+    });
+    places = [["main", on(0)], ["screen-s1", on(1920)]];
+    const before = structuredClone(state().screens);
+
+    // The send-deck shortcut and the switcher, toward the screen and toward a free monitor.
+    state().sendDeckToward("main", "sleepy", "right");
+    state().showDeckOn("sleepy", "C");
+    // A screen's own deck menu.
+    state().showOnScreen("s1", "sleepy");
+    await settle();
+    assert.deepEqual(state().screens, before);
+    assert.deepEqual(called("screen_open"), []);
+    assert.deepEqual(closedWindows(), []);
+
+    // Toward the main window's monitor it is simply the deck in front there.
+    useKeel.setState({ activeProjectId: "web" });
+    state().showDeckOn("sleepy", "A");
+    await settle();
+    assert.equal(state().activeProjectId, "api");
+    assert.deepEqual(state().screens, before);
+  });
+
   it("from the main window, puts it on that screen and the main window moves on", async () => {
     twoScreens();
     state().showDeckOn("one", "C");

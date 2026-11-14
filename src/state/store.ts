@@ -1216,7 +1216,9 @@ export const useKeel = create<KeelState>((set, get) => {
       return;
     }
     const project = state.projects.find((item) => item.decks.some((deck) => deck.id === deckId));
-    if (!project || own.id === screenId || !state.screens.some((item) => item.id === screenId)) return;
+    if (!project || isParked(project) || own.id === screenId || !state.screens.some((item) => item.id === screenId)) {
+      return;
+    }
     set({
       screens: state.screens.flatMap((item) => {
         if (item.id === own.id) return [];
@@ -1248,7 +1250,10 @@ export const useKeel = create<KeelState>((set, get) => {
       .map(([label]) => state.screens.find((screen) => screenLabel(screen.id) === label))
       .find((screen) => screen !== undefined);
     const own = screenOfDeck(state.screens, deckId);
-    if (screenThere) {
+    // A parked deck has nothing running for a screen to show: at most the
+    // main window shows it, asleep.
+    const parked = isParked(project);
+    if (screenThere && !parked) {
       if (own?.id === screenThere.id) return;
       moveDeckToScreen(screenThere.id, deckId);
       await focusWindow(screenLabel(screenThere.id));
@@ -1262,6 +1267,7 @@ export const useKeel = create<KeelState>((set, get) => {
       }
       return;
     }
+    if (parked) return;
     // Nothing of Keel's on that monitor yet: the deck's window goes there.
     if (own) await openScreenWindow(own.id, { monitor: target.name });
     else get().openScreen(project.id, deckId, { monitor: target.name });
@@ -3187,7 +3193,8 @@ export const useKeel = create<KeelState>((set, get) => {
       const state = get();
       const screen = state.screens.find((item) => item.id === screenId);
       const project = state.projects.find((item) => item.decks.some((deck) => deck.id === deckId));
-      if (!screen || !project || screen.deckId === deckId) return;
+      // As in `openScreen`: a parked deck has nothing running to show there.
+      if (!screen || !project || screen.deckId === deckId || isParked(project)) return;
       const elsewhere = screenOfDeck(state.screens, deckId);
       if (elsewhere) {
         void focusWindow(screenLabel(elsewhere.id)).catch(() => {});

@@ -31,6 +31,7 @@ import {
   type MenuCommand,
   type MenuNode,
 } from "@/lib/menuCommands";
+import { isParked } from "@/lib/parking";
 import { mainDeckOf } from "@/lib/screens";
 import { listPanes } from "@/lib/tree";
 import { sendDeckToNextScreen } from "@/state/navigation";
@@ -156,8 +157,10 @@ export function switcherCommands(
       destructive: false,
       run: () => void sendDeckToNextScreen(deck.id).catch(() => {}),
     };
+    // A parked deck has nothing running to put on a screen.
+    const deckCommands = flat(deckMenu(project.id, deck.id));
     groups.push({
-      commands: tag([...flat(deckMenu(project.id, deck.id)), send], "deck", `Deck · ${deck.name}`),
+      commands: tag(isParked(project) ? deckCommands : [...deckCommands, send], "deck", `Deck · ${deck.name}`),
     });
   }
   if (project) {

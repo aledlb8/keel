@@ -53,6 +53,7 @@ import {
   withShortcut,
 } from "@/lib/keymap";
 import { needsYouPhrase } from "@/lib/paneStatus";
+import { asleepView } from "@/lib/parking";
 import { screenLabel, screenOfDeck } from "@/lib/screens";
 import { cn } from "@/lib/utils";
 import { startWindowFocusTracking } from "@/lib/windowFocus";
@@ -149,6 +150,10 @@ export default function ScreenApp({ screenId }: { screenId: string }) {
   useScreenShortcuts(label, screenId);
 
   const owns = useCallback((deckId: string) => deckId === screen?.deckId, [screen?.deckId]);
+  // What the main window draws: a parked project's terminals have no process
+  // to attach to. No screen opens for a parked deck, but this window must not
+  // draw one in the moment before it closes either.
+  const drawnProjects = useMemo(() => asleepView(projects), [projects]);
 
   return (
     <div className="flex h-full flex-col text-foreground">
@@ -156,7 +161,7 @@ export default function ScreenApp({ screenId }: { screenId: string }) {
       <main className="relative flex min-h-0 flex-1 p-[6px]">
         <div className="relative min-h-0 min-w-0 flex-1">
           <Canvas
-            projects={projects}
+            projects={drawnProjects}
             shown={project && deck ? { projectId: project.id, deckId: deck.id } : null}
             owns={owns}
             onAddTerminals={() => setLaunching(true)}
