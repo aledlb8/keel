@@ -1180,8 +1180,11 @@ fn git_diff_blocking(
     // what is shown has credentials in URLs hidden.
     let exact = String::from_utf8_lossy(&output.stdout).into_owned();
     let raw = output_ok(output, &args)?;
-    if raw.trim().is_empty() && !staged {
-        // Untracked: show the whole file as added, with size/line caps.
+    // Git says nothing about an untracked file, so it shows whole, as added.
+    // A tracked file with nothing unstaged — all of it staged, say — says
+    // nothing too, and it used to show the same way, with Stage and Discard
+    // buttons that had nothing to act on. Empty means nothing differs.
+    if raw.trim().is_empty() && !staged && !in_index(&root, &rel) {
         if let Ok(path) = resolve_existing(&root, &rel) {
             if path.is_file() {
                 return Ok(untracked_file_diff(rel, &path));
@@ -1197,6 +1200,15 @@ fn git_diff_blocking(
         hunk.fingerprint = fingerprint;
     }
     Ok(diff)
+}
+
+/// Whether git tracks `rel`: it has an entry in the index. When git can't
+/// say, the answer is yes, so nothing is shown as new that might not be.
+fn in_index(root: &Path, rel: &str) -> bool {
+    match git_ok(root, &["ls-files", "--cached", "-z", "--", rel]) {
+        Ok(listed) => !listed.trim_matches('\0').is_empty(),
+        Err(_) => true,
+    }
 }
 
 /// The committed copy of a file, for the editor's change gutter.
@@ -2633,6 +2645,29 @@ mod tests {
         assert!(git_status_blocking(root).unwrap().files.is_empty());
         let restored = std::fs::read_to_string(scratch.0.join(&paths[0])).unwrap();
         assert_eq!(restored.trim_end(), "one");
+    }
+
+    #[test]
+    fn a_fully_staged_file_has_no_working_changes_and_a_new_one_shows_whole() {
+        let scratch = Scratch::new("staged-diff");
+        crate::roots::register(&scratch.0).expect("register");
+        let root = scratch.0.to_string_lossy().into_owned();
+        git(&scratch.0, &["init", "--quiet"]).expect("git init");
+        std::fs::write(scratch.0.join("a.txt"), "one\n").unwrap();
+        commit_all(&scratch.0);
+        std::fs::write(scratch.0.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&scratch.0, &["add", "a.txt"]).expect("stage");
+        std::fs::write(scratch.0.join("new.txt"), "fresh\n").unwrap();
+
+        let working = git_diff_blocking(root.clone(), "a.txt".into(), false, None).unwrap();
+        assert!(working.hunks.is_empty(), "{working:?}");
+        assert!(!working.binary);
+        let staged = git_diff_blocking(root.clone(), "a.txt".into(), true, None).unwrap();
+        assert_eq!(staged.hunks.len(), 1);
+        assert!(!staged.hunks[0].fingerprint.is_empty());
+        let untracked = git_diff_blocking(root, "new.txt".into(), false, None).unwrap();
+        assert_eq!(untracked.hunks.len(), 1);
+        assert_eq!(untracked.hunks[0].lines[0].text, "fresh");
     }
 
     #[test]
