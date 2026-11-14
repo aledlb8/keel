@@ -9,12 +9,13 @@
  * and the terminals.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Check, ChevronDown, Minus, PanelLeftClose, Pin, PinOff, Square, X } from "lucide-react";
+import { Popover } from "radix-ui";
+import { Check, ChevronDown, Minus, PanelLeftClose, Pin, PinOff, Search, Square, X } from "lucide-react";
 
 import { Canvas } from "@/components/Canvas";
-import { focusTerminal } from "@/components/Island";
+import { focusTerminal, Switcher } from "@/components/Island";
 import { LaunchDialog } from "@/components/LaunchDialog";
 import { StatusDot } from "@/components/StatusDot";
 import {
@@ -40,16 +41,29 @@ import {
   nativeReloadGuard,
 } from "@/lib/appShortcuts";
 import { armPassKey, takePassKey } from "@/lib/passKey";
-import { waitingPanes } from "@/lib/island";
-import { bindingFor, isEditableTarget, matchesBinding, matchShortcut } from "@/lib/keymap";
+import { waitingPanes, workingPanes } from "@/lib/island";
+import {
+  bindingFor,
+  isEditableTarget,
+  matchesBinding,
+  matchShortcut,
+  withShortcut,
+} from "@/lib/keymap";
 import { needsYouPhrase } from "@/lib/paneStatus";
-import { askMain } from "@/lib/mirror";
 import { screenLabel, screenOfDeck } from "@/lib/screens";
+import { cn } from "@/lib/utils";
 import { startWindowFocusTracking } from "@/lib/windowFocus";
 import { onAddTerminalsRequest, onFocusPaneRequest } from "@/lib/windows";
 import { onWorkspaceChanged } from "@/lib/workspaceWatch";
 import { cycleEditorTab } from "@/lib/editorTabs";
-import { goBack, goForward } from "@/state/navigation";
+import {
+  goBack,
+  goForward,
+  jumpTo,
+  jumpToNextWaiting,
+  reopenClosed,
+  startRecencyTracking,
+} from "@/state/navigation";
 import { useKeel } from "@/state/store";
 import { useWorkspace } from "@/state/workspace";
 
@@ -87,8 +101,10 @@ export default function ScreenApp({ screenId }: { screenId: string }) {
     const stopFocus = onFocusPaneRequest((paneId) => focusTerminal(paneId));
     const stopAdd = onAddTerminalsRequest(() => useKeel.getState().setLauncher(true));
     const stopPaneMenu = startPaneMenuKey();
+    const stopRecency = startRecencyTracking();
     return () => {
       stopPaneMenu();
+      stopRecency();
       void stopAdd.then((stop) => stop());
       window.removeEventListener("focus", report);
       window.removeEventListener("blur", report);
@@ -230,21 +246,32 @@ function ScreenBar({ screenId }: { screenId: string }) {
         ) : null}
       </div>
 
-      <div data-tauri-drag-region className="flex min-w-0 items-center justify-center px-4">
-        {waiting.length > 0 ? (
+      <ScreenSwitcher screenId={screenId}>
+        <div data-tauri-drag-region className="flex min-w-0 items-center justify-center gap-1.5 px-4">
           <button
             type="button"
-            className="k-tag flex items-center gap-1.5"
-            title="Go to the next agent waiting on you"
-            onClick={() => askMain("jumpTo", [waiting[0]!.paneId])}
+            className="k-icon-btn size-6"
+            title={withShortcut("Go to…", "goTo")}
+            aria-label="Go to"
+            onClick={() => keel().setSwitcher(!keel().switcher)}
           >
-            <StatusDot status={waiting[0]!.status} />
-            {waiting.length === 1
-              ? `${waiting[0]!.title} ${needsYouPhrase(waiting[0]!.status)}`
-              : `${waiting.length} agents waiting`}
+            <Search className="size-3.5" />
           </button>
-        ) : null}
-      </div>
+          {waiting.length > 0 ? (
+            <button
+              type="button"
+              className="k-tag flex items-center gap-1.5"
+              title="Go to the next agent waiting on you"
+              onClick={() => jumpTo(waiting[0]!.paneId)}
+            >
+              <StatusDot status={waiting[0]!.status} />
+              {waiting.length === 1
+                ? `${waiting[0]!.title} ${needsYouPhrase(waiting[0]!.status)}`
+                : `${waiting.length} agents waiting`}
+            </button>
+          ) : null}
+        </div>
+      </ScreenSwitcher>
 
       <div data-tauri-drag-region className="relative z-10 flex min-w-0 items-stretch justify-end">
         {screen ? (
@@ -278,6 +305,88 @@ function ScreenBar({ screenId }: { screenId: string }) {
 }
 
 const NATIVE_RELOAD_GUARD = nativeReloadGuard(navigator.userAgent);
+
+/**
+ * The switcher, under this window's bar. Its pane, deck and project actions
+ * are this window's deck's; jumps go through the main window, which brings
+ * whichever window holds the place forward. Files are left out: they open on
+ * the main window's deck.
+ */
+function ScreenSwitcher({ screenId, children }: { screenId: string; children: ReactNode }) {
+  const open = useKeel((state) => state.switcher);
+  const setOpen = useKeel((state) => state.setSwitcher);
+  const screen = useKeel((state) => state.screens.find((item) => item.id === screenId) ?? null);
+  const projects = useKeel((state) => state.projects);
+  const status = useKeel((state) => state.status);
+  const doneAt = useKeel((state) => state.doneAt);
+  const agents = useKeel((state) => state.agents);
+  const deck =
+    projects.find((item) => item.id === screen?.projectId)?.decks.find(
+      (item) => item.id === screen?.deckId,
+    ) ?? null;
+  const focused = deck?.focused ?? null;
+  const waiting = useMemo(
+    () => waitingPanes(projects, status, doneAt, focused),
+    [projects, status, doneAt, focused],
+  );
+  const working = useMemo(() => workingPanes(projects, status), [projects, status]);
+  const agentById = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
+  const scope = useMemo(
+    () => ({
+      projectId: screen?.projectId ?? null,
+      deckId: screen?.deckId ?? null,
+      paneId: focused,
+    }),
+    [screen?.projectId, screen?.deckId, focused],
+  );
+  const close = useCallback(() => setOpen(false), [setOpen]);
+  const jump = useCallback(
+    (paneId: string) => {
+      setOpen(false);
+      jumpTo(paneId);
+    },
+    [setOpen],
+  );
+  const stay = useCallback(() => {}, []);
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Anchor asChild>{children}</Popover.Anchor>
+      <Popover.Portal>
+        <Popover.Content
+          side="bottom"
+          align="center"
+          sideOffset={8}
+          collisionPadding={12}
+          onCloseAutoFocus={(event) => {
+            // Back to the terminal you were in, not to the bar.
+            event.preventDefault();
+            focusTerminal(focused);
+          }}
+          className={cn(
+            "z-50 origin-(--radix-popover-content-transform-origin) outline-none",
+            "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:slide-in-from-top-2",
+            "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95",
+            "duration-150",
+          )}
+        >
+          <Switcher
+            waiting={waiting}
+            working={working}
+            agentById={agentById}
+            actions={null}
+            scope={scope}
+            searchFiles={false}
+            activeProjectId={screen?.projectId ?? null}
+            onJump={jump}
+            onClose={close}
+            onNavigate={stay}
+          />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
 
 /** The shortcuts that mean something in a window with one deck in it. */
 function useScreenShortcuts(label: string, screenId: string) {
@@ -351,10 +460,14 @@ function useScreenShortcuts(label: string, screenId: string) {
           claim();
           state.setLauncher(true);
           return;
+        case "goTo":
+          claim();
+          state.setSwitcher(!state.switcher);
+          return;
         case "nextWaiting":
           // In the main window, so the jump goes into the one history Back reads.
           claim();
-          askMain("jumpToNextWaiting", []);
+          jumpToNextWaiting();
           return;
         case "goBack":
           claim();
@@ -367,7 +480,7 @@ function useScreenShortcuts(label: string, screenId: string) {
         case "reopenClosed":
           // Runs in the main window, which brings the pane forward wherever it lands.
           claim();
-          state.reopenClosed();
+          reopenClosed();
           return;
         case "nextPane":
         case "prevPane":

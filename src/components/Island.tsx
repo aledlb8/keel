@@ -562,7 +562,7 @@ export function Island({ actions, view, onNavigate }: IslandProps) {
             agentById={agentById}
             actions={actions}
             view={view}
-            hasProject={project !== null}
+            searchFiles={project !== null}
             activeProjectId={activeProjectId}
             onJump={jump}
             onClose={() => setSwitcher(false)}
@@ -697,14 +697,18 @@ const RESTING_LIMIT: Record<Group, number> = {
   Actions: 99,
 };
 
-function Switcher({
+/**
+ * The switcher's list: the island drops it out of the top bar, and a window
+ * of its own shows it under its bar, scoped to its deck.
+ */
+export function Switcher({
   waiting,
   working,
   agentById,
   actions,
   view,
   scope,
-  hasProject,
+  searchFiles,
   activeProjectId,
   onJump,
   onClose,
@@ -718,7 +722,9 @@ function Switcher({
   view?: ViewState | undefined;
   /** Which pane, deck and project the actions are for; the main window's by default. */
   scope?: SwitcherScope | undefined;
-  hasProject: boolean;
+  /** List the project's files too. They open on the main window's deck. */
+  searchFiles: boolean;
+  /** The project in front: its decks show before you type. */
   activeProjectId: string | null;
   onJump: (paneId: string) => void;
   onClose: () => void;
@@ -735,7 +741,7 @@ function Switcher({
   const now = useForegroundNow();
   const list = useRef<HTMLDivElement | null>(null);
   // Files are the main window's: an editor opens on the deck it shows.
-  const files = useFileMatches(query, hasProject);
+  const files = useFileMatches(query, searchFiles);
   const fileEntries = useMemo<Entry[]>(
     () =>
       files.matches.map((match) => ({

@@ -6,8 +6,8 @@
  * at each one, for the switcher (`lib/recency.ts`); and the toast that says a
  * reopened agent could not get its conversation back.
  *
- * History lives in the main window. A window of its own asks the main window
- * to record its jumps and to step back or forward, so there is one history.
+ * History lives in the main window. A window of its own hands its jumps, and
+ * Back and Forward, to the main window, so there is one history.
  */
 
 import { toast } from "sonner";
@@ -29,10 +29,11 @@ import {
   displaysInOrder,
   mainDeckOf,
   sameDisplay,
+  screenOfDeck,
   windowOfDeck,
 } from "../lib/screens.ts";
 import { listPanes } from "../lib/tree.ts";
-import { displays, windowBounds } from "../lib/windows.ts";
+import { displays, focusWindow, windowBounds } from "../lib/windows.ts";
 import { deckOfPane, useKeel, type KeelState } from "./store.ts";
 
 /** When you were last at each pane, deck and project, this session. */
@@ -103,8 +104,7 @@ function placeOfPane(paneId: string): Place | null {
 
 function record(from: Place | null, to: Place | null) {
   if (!to || samePlace(from, to)) return;
-  if (inScreen()) askMain("noteJump", [from, to]);
-  else history = visit(history, from, to);
+  history = visit(history, from, to);
 }
 
 /**
@@ -117,8 +117,20 @@ function travel(go: () => void, arrived: () => Place | null = here): void {
   record(from, arrived());
 }
 
+/**
+ * In a window of its own, have the main window make the jump `name` instead:
+ * it keeps the history, and the actions a mirror sends it return nothing to
+ * tell where they landed. True when it was handed over.
+ */
+function handedToMain(name: string, args: unknown[]): boolean {
+  if (!inScreen()) return false;
+  askMain(name, args);
+  return true;
+}
+
 /** Go to a pane wherever it lives — its project, its deck, its window. */
 export function jumpTo(paneId: string): boolean {
+  if (handedToMain("jumpTo", [paneId])) return true;
   let moved = false;
   travel(
     () => {
@@ -131,6 +143,7 @@ export function jumpTo(paneId: string): boolean {
 
 /** Go to the agent that has waited longest. Returns its pane, if any. */
 export function jumpToNextWaiting(): string | null {
+  if (handedToMain("jumpToNextWaiting", [])) return null;
   let paneId: string | null = null;
   travel(
     () => {
@@ -143,6 +156,7 @@ export function jumpToNextWaiting(): string | null {
 
 /** A pane, the way a sidebar row reaches it: its project, then focus on it. */
 export function goToPane(projectId: string, paneId: string): void {
+  if (handedToMain("jumpTo", [paneId])) return;
   travel(
     () => {
       const state = useKeel.getState();
@@ -154,6 +168,7 @@ export function goToPane(projectId: string, paneId: string): void {
 }
 
 export function goToDeck(projectId: string, deckId: string): void {
+  if (handedToMain("goToDeck", [projectId, deckId])) return;
   travel(
     () => {
       const state = useKeel.getState();
@@ -171,10 +186,12 @@ export function goToDeck(projectId: string, deckId: string): void {
 }
 
 export function goToProject(projectId: string): void {
+  if (handedToMain("goToProject", [projectId])) return;
   travel(() => useKeel.getState().selectProject(projectId));
 }
 
 export function goToWorkspace(workspaceId: string): void {
+  if (handedToMain("goToWorkspace", [workspaceId])) return;
   travel(() => useKeel.getState().selectWorkspace(workspaceId));
 }
 
@@ -214,26 +231,40 @@ export function canGoForward(): boolean {
 }
 
 export function goBack(): string | null {
-  if (inScreen()) {
-    askMain("goBack", []);
-    return null;
-  }
-  return walk(-1);
+  return handedToMain("goBack", []) ? null : walk(-1);
 }
 
 export function goForward(): string | null {
-  if (inScreen()) {
-    askMain("goForward", []);
-    return null;
-  }
-  return walk(1);
+  return handedToMain("goForward", []) ? null : walk(1);
 }
 
-runsInMain("noteJump", (from: Place | null, to: Place | null) => record(from, to));
+/**
+ * Asked from another window: whichever window now shows the place comes
+ * forward. A deck on a screen brings its own window forward already; anything
+ * else is in the main window.
+ */
+function comeForward(deckId?: string) {
+  if (deckId && screenOfDeck(useKeel.getState().screens, deckId)) return;
+  void focusWindow(MAIN_WINDOW).catch(() => {});
+}
+
 runsInMain("goBack", () => walk(-1));
 runsInMain("goForward", () => walk(1));
 runsInMain("jumpTo", (paneId: string) => jumpTo(paneId));
 runsInMain("jumpToNextWaiting", () => jumpToNextWaiting());
+runsInMain("goToDeck", (projectId: string, deckId: string) => {
+  goToDeck(projectId, deckId);
+  comeForward(deckId);
+});
+runsInMain("goToProject", (projectId: string) => {
+  goToProject(projectId);
+  comeForward();
+});
+runsInMain("goToWorkspace", (workspaceId: string) => {
+  goToWorkspace(workspaceId);
+  comeForward();
+});
+runsInMain("reopenClosed", (entryId: string | null) => reopenClosed(entryId ?? undefined));
 
 /**
  * Send a deck to the next monitor along, left to right and wrapping: onto the
@@ -260,6 +291,7 @@ export async function sendDeckToNextScreen(deckId: string): Promise<void> {
  * to it. Returns the pane to put the caret in, or null when nothing reopened.
  */
 export function reopenClosed(entryId?: string): string | null {
+  if (handedToMain("reopenClosed", [entryId ?? null])) return null;
   const from = here();
   const reopened = useKeel.getState().reopenClosed(entryId);
   if (!reopened) {
