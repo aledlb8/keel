@@ -18,10 +18,13 @@ defaults** once something in it differs.
 | | **Sound when an agent finishes** (also when its process exits), **Sound when an agent needs input**, **Sound when an agent stops on an error**, each with **Play**. | All on |
 | | **Volume**: Soft, Normal, Loud or Louder. | Normal |
 | Window | **Fade while in the background**, **Fade after** 5 s to 5 min, **Fade to** 50% to 95%. | On, after 30 s, to 80% |
+| Performance | **Run agents at lower priority**: **In the background**, **Always** or **Never** (Windows only), with **See what each terminal is using**, which opens the Load view. | In the background |
+| | **Take a checkpoint of each agent turn**. | On |
+| | **Hear from Claude Code without starting a process** (needs Claude Code 2.1.63 or later; saved in `claude-hooks.json` rather than `keel.json`, so **Reset to defaults** leaves it alone). | Off |
 
 **More settings** links to **Keyboard shortcuts**, **Agents & profiles**,
 **Private VPN**, **Telegram**, **Open the config folder** and **Restore a
-backup**.
+backup**. What the Performance settings do is in [performance](performance.md).
 
 ## Quiet mode
 
