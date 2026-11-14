@@ -36,6 +36,7 @@ import {
   ListFilter,
   ListPlus,
   Maximize2,
+  MessagesSquare,
   Minimize2,
   Moon,
   Pencil,
@@ -92,7 +93,7 @@ import { handOff, useHandoff } from "@/state/handoff";
 import { canGoBack, canGoForward } from "@/state/navigation";
 import { askToPark } from "@/state/parking";
 import { setQuiet } from "@/state/settings";
-import { openFollowUp } from "@/state/steer";
+import { openBroadcast, openFollowUp } from "@/state/steer";
 import { useWorkspace } from "@/state/workspace";
 
 const DEFAULT_PROFILE = "__default__";
@@ -182,6 +183,14 @@ export function projectBarMenu(actions: TitlebarActions): MenuEntry[] {
       shortcut: shortcutKeys("newDeck"),
       disabled: !project,
       onSelect: actions.newDeck,
+    },
+    {
+      kind: "item",
+      label: "Send to several panes…",
+      icon: MessagesSquare,
+      shortcut: shortcutKeys("sendToMany"),
+      disabled: !project,
+      onSelect: () => openBroadcast(),
     },
     ...(project ? [parkEntry(project.id, isParked(project))] : []),
     { kind: "separator" },
@@ -586,6 +595,13 @@ export function projectMenu(projectId: string): MenuEntry[] {
         state.addDeck(projectId);
       },
     },
+    {
+      kind: "item",
+      label: "Send to several panes…",
+      icon: MessagesSquare,
+      shortcut: shortcutKeys("sendToMany"),
+      onSelect: () => openBroadcast(projectId),
+    },
     parkEntry(projectId, isParked(project)),
     { kind: "separator" },
     {
@@ -778,6 +794,12 @@ export function deckMenu(projectId: string, deckId: string): MenuEntry[] {
       icon: Plus,
       shortcut: shortcutKeys("addTerminals"),
       onSelect: () => state.addTerminalsTo(projectId, deckId),
+    },
+    {
+      kind: "item",
+      label: "Send to several panes…",
+      icon: MessagesSquare,
+      onSelect: () => openBroadcast(projectId, deckId),
     },
     ...(away
       ? ([

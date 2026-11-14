@@ -107,7 +107,7 @@ import {
 } from "@/state/navigation";
 import { startParking } from "@/state/parking";
 import { startFollowUps } from "@/state/followUps";
-import { openFollowUp } from "@/state/steer";
+import { openBroadcast, openFollowUp } from "@/state/steer";
 import {
   deckOfPane,
   startAttentionTracking,
@@ -539,6 +539,10 @@ export default function App() {
           focusTerminal(lookingAt(after.projects, after.activeProjectId));
           return;
         }
+        case "sendToMany":
+          claim();
+          openBroadcast();
+          return;
         default:
           break;
       }

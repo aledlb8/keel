@@ -66,6 +66,7 @@ export type ShortcutId =
   | "sendDeck"
   | "sendToAgent"
   | "followUp"
+  | "sendToMany"
   | "openPreferences"
   | "quietMode";
 
@@ -313,6 +314,13 @@ export const SHORTCUTS: Shortcut[] = [
     group: "Panes",
     family: "single",
     defaults: bind("KeyL", { ctrl: true, shift: true }),
+  },
+  {
+    id: "sendToMany",
+    label: "Send one prompt to several panes",
+    group: "Panes",
+    family: "single",
+    defaults: bind("KeyM", { ctrl: true, shift: true }),
   },
   {
     id: "newDeck",
@@ -667,6 +675,7 @@ export type ShortcutMatch =
   | { action: "sendDeck"; direction: MoveDirection }
   | { action: "sendToAgent" }
   | { action: "followUp" }
+  | { action: "sendToMany" }
   | { action: "openPreferences" }
   | { action: "quietMode" };
 

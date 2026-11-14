@@ -40,6 +40,7 @@ import { gridRows, listPanes } from "@/lib/tree";
 import { cn } from "@/lib/utils";
 import type { Agent, Pane, Project } from "@/lib/types";
 import { mainDeckOf } from "@/lib/screens";
+import { openWithFirstPrompt } from "@/state/steer";
 import { activeDeck, useKeel, type PaneSpec } from "@/state/store";
 
 /** Stands in for "no agent, just a shell" wherever an agent id is expected. */
@@ -93,6 +94,8 @@ export function LaunchDialog({
   const [growing, setGrowing] = useState<number | null>(null);
   const [folder, setFolder] = useState(ROOT);
   const [folders, setFolders] = useState<{ name: string; path: string }[]>([]);
+  /** Typed into every agent opened here once it is at its prompt. */
+  const [prompt, setPrompt] = useState("");
   const nextUid = useRef(0);
 
   useEffect(() => {
@@ -100,6 +103,7 @@ export function LaunchDialog({
     setPicks([]);
     setGrowing(null);
     setFolder(ROOT);
+    setPrompt("");
   }, [open]);
 
   // Subdirectories of the project root, so a pane can start inside a package.
@@ -206,7 +210,11 @@ export function LaunchDialog({
       agentId: key.agentId,
       cwd,
     }));
-    useKeel.getState().addPanes(project.id, specs, deck?.id);
+    if (prompt.trim() && specs.some((spec) => spec.agentId !== null)) {
+      openWithFirstPrompt(project.id, specs, deck?.id, prompt);
+    } else {
+      useKeel.getState().addPanes(project.id, specs, deck?.id);
+    }
     onOpenChange(false);
   }
 
@@ -219,6 +227,8 @@ export function LaunchDialog({
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     // The folder list is portalled, but its keys still bubble up through here.
     if ((event.target as HTMLElement).closest("[data-slot^=select]")) return;
+    // Typing the first prompt is typing, not picking agents.
+    if ((event.target as HTMLElement).closest("textarea")) return;
 
     if (event.key === "Enter") {
       event.preventDefault();
@@ -330,6 +340,29 @@ export function LaunchDialog({
           onRescan={() => void useKeel.getState().refreshAgents()}
           onCustomize={editCatalogue}
         />
+
+        <label className="flex flex-col gap-1.5 px-3 pt-3">
+          <span className="px-0.5 text-small font-medium text-faint">
+            First prompt<span className="font-normal"> · optional</span>
+          </span>
+          <div className="k-composer">
+            <textarea
+              rows={1}
+              value={prompt}
+              spellCheck
+              disabled={!project}
+              aria-label="First prompt"
+              placeholder="Typed into each agent once it's ready. Shells don't get it."
+              onChange={(event) => setPrompt(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+                event.preventDefault();
+                openTerminals();
+              }}
+              className="max-h-28 min-h-[34px] pb-2 [field-sizing:content]"
+            />
+          </div>
+        </label>
 
         <footer className="mt-3 flex h-14 items-center gap-2 border-t border-line pl-5 pr-3">
           <p className="flex items-center gap-1.5 text-body text-faint">

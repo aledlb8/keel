@@ -52,8 +52,9 @@ export const WINDOW_MANAGEMENT_ACTIONS = new Set<string>([
   "passKey",
   // A dialog over a dialog; the one already open is closed first.
   "openPreferences",
-  // A composer of its own; one dialog at a time.
+  // Composers of their own; one dialog at a time.
   "followUp",
+  "sendToMany",
 ]);
 
 export function isWindowManagementAction(action: string): boolean {

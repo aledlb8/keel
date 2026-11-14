@@ -117,12 +117,15 @@ describe("matchShortcut", () => {
     assert.equal(matchShortcut(chord("KeyF")), null);
   });
 
-  it("sends words to agents on Ctrl+Shift+A and L, never on an AltGr chord", () => {
+  it("sends words to agents on Ctrl+Shift+A, L and M, never on an AltGr chord", () => {
     assert.deepEqual(matchShortcut(chord("KeyA", { ctrlKey: true, shiftKey: true })), {
       action: "sendToAgent",
     });
     assert.deepEqual(matchShortcut(chord("KeyL", { ctrlKey: true, shiftKey: true })), {
       action: "followUp",
+    });
+    assert.deepEqual(matchShortcut(chord("KeyM", { ctrlKey: true, shiftKey: true })), {
+      action: "sendToMany",
     });
     // Ctrl+Alt is AltGr on Spanish and other layouts, which types characters.
     assert.equal(matchShortcut(chord("KeyL", { ctrlKey: true, altKey: true })), null);

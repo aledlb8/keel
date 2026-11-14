@@ -70,7 +70,7 @@ import {
 import { openPreferencesInMain, stepTerminalFont, toggleQuiet } from "@/state/settings";
 import { runsAgent } from "@/lib/terminalKeys";
 import { useKeel } from "@/state/store";
-import { openFollowUp } from "@/state/steer";
+import { openBroadcast, openFollowUp } from "@/state/steer";
 import { useWorkspace } from "@/state/workspace";
 
 /** The terminal that has the keyboard in this window, if one does. */
@@ -527,6 +527,10 @@ function useScreenShortcuts(label: string, screenId: string) {
         case "quietMode":
           claim();
           toggleQuiet();
+          return;
+        case "sendToMany":
+          claim();
+          openBroadcast(project.id, deck.id);
           return;
         default:
           break;
