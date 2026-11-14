@@ -18,6 +18,7 @@ import { Minus, Pin, PinOff, X } from "lucide-react";
 
 import { AgentHistory, BoardTabs } from "@/components/AgentHistory";
 import { AgentMark } from "@/components/AgentMark";
+import { AskHost } from "@/components/AskHost";
 import { PeekHost, PeekItem } from "@/components/peek/PeekPopover";
 import { StatusDot } from "@/components/StatusDot";
 import { KeelMark, WindowButton } from "@/components/Titlebar";
@@ -181,6 +182,8 @@ export default function BoardApp() {
           ))
         )}
       </main>
+      {/* Every window can ask (see `ask`), so nothing here is a silent "no". */}
+      <AskHost />
     </div>
   );
 }

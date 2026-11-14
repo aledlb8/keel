@@ -14,6 +14,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Popover } from "radix-ui";
 import { Check, ChevronDown, Minus, PanelLeftClose, Pin, PinOff, Search, Square, X } from "lucide-react";
 
+import { AskHost } from "@/components/AskHost";
 import { Canvas } from "@/components/Canvas";
 import { focusTerminal, Switcher } from "@/components/Island";
 import { LaunchDialog } from "@/components/LaunchDialog";
@@ -176,6 +177,8 @@ export default function ScreenApp({ screenId }: { screenId: string }) {
       />
       <ZoomHint />
       <SteerHost />
+      {/* Closing a busy pane, or an editor with unsaved changes, asks here. */}
+      <AskHost />
       <Toaster />
     </div>
   );
