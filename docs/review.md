@@ -70,7 +70,13 @@ it now**.
 A file tab's right-click menu has **Reload from disk** and **Close**. **Delete**
 in the file tree moves the file or folder to the Recycle Bin on Windows (and
 removes it outright elsewhere), and asks first when open files inside it have
-unsaved edits.
+unsaved edits. Something Windows can't recycle (on a network drive, or too big
+for the bin) is never destroyed without a word: deleting it from the file tree
+or discarding it as an untracked file asks "Delete _name_ permanently?" ("It
+can't go to the Recycle Bin, so deleting it can't be undone.") and goes only on
+**Delete permanently**. Quitting Keel, and removing a project, ask about the
+unsaved files of every project, not just the one in front ("Discard unsaved
+changes?").
 
 In the git panel:
 
@@ -81,9 +87,10 @@ In the git panel:
   unstaged and sent to the Recycle Bin. **Discard everything** in the ⋯ menu
   asks "Discard every change, staged too? This can't be undone". Untracked files
   go to the Recycle Bin on Windows.
-- Staging, unstaging or discarding a hunk or picked lines of a file that changed
-  since its diff was drawn is refused: "This file changed since the diff was
-  drawn. Look at it again and retry."
+- Staging, unstaging or discarding picked lines acts on the diff they were
+  picked from, as it was when you picked them. A hunk or lines of a file that
+  changed since its diff was drawn are refused: "This file changed since the
+  diff was drawn. Look at it again and retry."
 - A fully staged file's working diff says "All of this file's changes are
   staged."
 - Conflicted files are listed under **Merge conflicts**. Their diff says "This
@@ -97,7 +104,9 @@ In the git panel:
 Every agent turn, in every CLI Keel tracks the status of, gets a checkpoint of
 its folder's work tree when it begins and another when it ends. A turn begins
 when the pane goes from idle, done or failed to working or waiting. Plain shells
-get none.
+get none. **Take a checkpoint of each agent turn** under Performance in
+[Preferences](preferences.md) turns this off: a turn that begins then records
+nothing, and one already running still gets its end.
 
 A checkpoint is a commit object that no ref points to, with HEAD as its parent.
 It is written through a temporary copy of the index: `git add --all` (which
@@ -117,11 +126,11 @@ agents' edits.
 
 | | |
 | --- | --- |
-| See what each turn changed | **Agent turns** in the git panel (the robot icon, after **Changes**). One row per turn, newest first: the agent, the pane, when, how long ("working 4m" while it runs), how many files and the lines added and removed. Open a row for its files. |
-| Read one file's change | Click it. It opens as a read-only diff from the start of the turn to its end, tagged like **Claude Code turn · 14:02 – 14:09** (**… – now** while it runs). |
+| See what each turn changed | **Agent turns** in the git panel (the robot icon, after **Changes**). One row per turn, newest first: the agent, the pane, when, how long ("working 4m" while it runs), how many files and the lines added and removed. Open a row for its files; a running turn's list is read when you open it, then every 15 seconds while it stays open. |
+| Read one file's change | Click it. It opens as a read-only diff from the start of the turn to its end, tagged like **Claude Code turn · 14:02 – 14:09** (**… – now** while it runs). The tab stays a turn's diff when it is reopened or the layout restored; once git has collected the checkpoint it says "This turn's checkpoint is no longer in the repository." **Send to agent** from it reads like `(changes Claude Code made in one turn, 14:02 to 14:09)`. |
 | Go to a pane's latest turn | **Changes this turn** (**Changes so far this turn** while it runs) in the pane's menu. |
 | Take a whole turn back | **Rewind this turn…** under the open turn, or in the pane's menu when its project is the one in front. |
-| Take one file back | **Restore to the start of the turn** in the file's menu. |
+| Take one file back | **Restore to the start of the turn…** in the file's menu. |
 
 An open turn notes what to know before trusting it: that it has no checkpoint
 and why, that the agent is still working, that its end had no checkpoint so the
@@ -133,15 +142,27 @@ commits."
 **Rewind this turn?** lists what will happen: the files the turn changed or
 deleted are written back as they were when it started, files it created go to
 the Recycle Bin, later changes to the same files go too, and commits it made
-stay. Only working-tree files change; HEAD and the index do not. Keel takes a
-checkpoint first, so the notice that follows has **Undo** for 10 seconds; if a
-file can't be written (another program holds it), the rest still go back and
-Undo still covers all of them. A rewind is refused while that agent is working
-in the pane, while the turn's end is still being recorded, and when another
-agent worked in the repository during the turn: "Another agent worked here
-during this turn, so rewinding it would undo that agent's edits too. Restore
-files one at a time instead." Restoring one file is refused only while the agent
-works.
+stay. Only working-tree files change; HEAD and the index do not. Before
+writing anything Keel takes a checkpoint and adds to it every file it is about
+to write over or take away, as it is on disk, ignored files included; if one of
+them can't be read (another program holds it open), nothing changes and the
+message names it. The notice that follows has **Undo** for 10 seconds, which
+keeps the same kind of copy first. If a file can't be written, the rest still
+go back and Undo still covers all of them. A file that turned up after the copy
+was taken is left alone ("has no copy to come back from, so it was left as it
+is"), and a file that can't go to the Recycle Bin stays where it is: a rewind
+never deletes anything for good.
+
+A whole-turn rewind is refused while that agent is working in the pane, while
+the turn's end is still being recorded, when the turn's end has no checkpoint
+("This turn's end has no checkpoint, so its changes can't be told apart from
+later ones. Restore files one at a time instead."), and when another agent
+worked in the repository during the turn: "Another agent worked here during
+this turn, so rewinding it would undo that agent's edits too. Restore files one
+at a time instead." **Restore to the start of the turn…** is refused only while
+the agent works; it asks first in a dialog, **Restore _name_?**, which says
+whether the file changed again after the turn ended (or that it can't be told,
+when the end has no checkpoint), since those later changes go too.
 
 ## How it works
 
