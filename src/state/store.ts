@@ -40,7 +40,7 @@ import { lookingAt, waitingPanes } from "../lib/island.ts";
 import type { FollowUpView, TurnEnd } from "../lib/followUps.ts";
 import { louder, type Attention } from "../lib/paneStatus.ts";
 import { nextTurnStart, quietSince } from "../lib/turnClock.ts";
-import { codexPeers } from "../lib/sessionCapture.ts";
+import { codexPeers, SubmitLog, SUBMITS_KEPT_MS } from "../lib/sessionCapture.ts";
 import { typingFor } from "../lib/typingLock.ts";
 import type { PaneTrail } from "../lib/trail.ts";
 import {
@@ -191,6 +191,8 @@ const activity = new Map<string, AgentRuntime>();
  * agent whose variable was set.
  */
 const shellSpawn = new Map<string, { agentId: string | null; accountId: string | null }>();
+/** When Enter was pressed in each pane lately: which Codex could have begun a conversation. */
+const submits = new SubmitLog();
 
 /** Pane ids that already reported a post-reopen spawn settle. */
 const restoreSettled = new Set<string>();
@@ -1308,20 +1310,38 @@ export const useKeel = create<KeelState>((set, get) => {
   /**
    * Grok's and Codex's hooks cannot run on Windows without flashing a
    * console, so ask which chat this pane's process has open: Grok's own
-   * registry says, and a Codex rollout is matched by folder and start time.
-   * That also follows `/new`.
+   * registry says, and a Codex rollout is matched to the Enter at
+   * `enteredAt` by folder and time. That also follows `/new`. `last` is the
+   * final look after that Enter.
    */
-  async function captureSession(paneId: string) {
+  async function captureSession(paneId: string, enteredAt: number, last: boolean) {
     const pane = findPane(paneId);
     if (!pane?.agentId || !pane.resumeAgent) return;
     const agent = get().agents.find((entry) => entry.id === pane.agentId);
     const store = agent?.session?.store;
-    const peers = store === "codex" ? codexPeers(get().projects, paneId) : null;
+    const peers = store === "codex" ? codexPeers(get().projects, paneId, get().closed) : null;
     if (!agent || (store !== "grok" && !peers)) return;
-    const sessionId = await (peers
-      ? backend.codexPaneSession(paneId, pane.accountId, peers)
-      : backend.grokPaneSession(paneId, pane.accountId)
-    ).catch(() => null);
+    if (peers) {
+      const rivals = peers.rivals.map((id) => ({
+        paneId: id,
+        submits: submits.since(id, enteredAt - SUBMITS_KEPT_MS),
+      }));
+      const capture = await backend
+        .codexPaneSession(paneId, pane.accountId, { ...peers, rivals }, enteredAt)
+        .catch(() => null);
+      const now = findPane(paneId);
+      if (!capture || now?.agentId !== agent.id) return;
+      if (capture.kind === "bind") {
+        get().bindSession(paneId, capture.id);
+      } else if (last && now.sessionReady && now.sessionId === peers.linked) {
+        // Its conversation is no longer the one it is in, and which one it
+        // is in can't be told: the next launch starts fresh rather than
+        // resume the wrong one, and no trail or hand-off reads the old one.
+        patchPane(paneId, (current) => ({ ...current, sessionReady: false }), true);
+      }
+      return;
+    }
+    const sessionId = await backend.grokPaneSession(paneId, pane.accountId).catch(() => null);
     if (sessionId && findPane(paneId)?.agentId === agent.id) {
       get().bindSession(paneId, sessionId);
     }
@@ -3533,8 +3553,10 @@ export const useKeel = create<KeelState>((set, get) => {
       if (data === "\r" || data === "\r\n") {
         // Grok registers a chat, and Codex writes its rollout, once the first
         // message is sent.
+        const enteredAt = Date.now();
+        submits.note(paneId, enteredAt);
         for (const delay of [2_000, 10_000]) {
-          setTimeout(() => void captureSession(paneId), delay);
+          setTimeout(() => void captureSession(paneId, enteredAt, delay === 10_000), delay);
         }
       }
       if (signal === "report") return;

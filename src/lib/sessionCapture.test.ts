@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { codexPeers } from "./sessionCapture.ts";
+import type { ClosedEntry } from "./closedPanes.ts";
+import { codexPeers, SubmitLog, SUBMITS_KEPT_MS } from "./sessionCapture.ts";
 import type { Pane, Project } from "./types.ts";
 
 function pane(id: string, patch: Partial<Pane> = {}): Pane {
@@ -62,10 +63,48 @@ describe("codexPeers", () => {
       cwd: "C:\\code\\app",
       rivals: ["same-folder"],
       taken: ["claude-chat", "parked-chat", "other-chat"],
+      linked: null,
     });
+  });
+
+  it("counts conversations on the recently-closed list as taken, and says what this pane has", () => {
+    const closedPane = (sessionId: string | null) => ({
+      agentId: "codex", accountId: null, sessionId, title: "Codex", cwd: null,
+    });
+    const closed: ClosedEntry[] = [
+      { kind: "pane", id: "pane:p2", projectId: "app", deckId: "d", deckName: "Deck", closedAt: 1,
+        pane: closedPane("closed-chat") },
+      { kind: "deck", id: "deck:d2", projectId: "app", deckId: "d2", deckName: "Two", closedAt: 2,
+        panes: { a: closedPane("deck-chat"), b: closedPane(null) }, tree: null },
+    ];
+    const projects = [project("app", "C:\\code\\app", [
+      pane("mine", { sessionId: "mine-chat", sessionReady: true }),
+    ])];
+    assert.deepEqual(codexPeers(projects, "mine", closed), {
+      cwd: "C:\\code\\app",
+      rivals: [],
+      taken: ["closed-chat", "deck-chat"],
+      linked: "mine-chat",
+    });
+    // An id it has not linked is not its conversation.
+    const unlinked = [project("app", "C:\\code\\app", [pane("mine", { sessionId: "old", sessionReady: false })])];
+    assert.equal(codexPeers(unlinked, "mine")?.linked, null);
   });
 
   it("is nothing for a pane that is gone", () => {
     assert.equal(codexPeers([], "missing"), null);
+  });
+});
+
+describe("SubmitLog", () => {
+  it("keeps a pane's recent Enters, and lets old ones go", () => {
+    const log = new SubmitLog();
+    log.note("p", 1_000);
+    log.note("p", 5_000);
+    log.note("q", 6_000);
+    assert.deepEqual(log.since("p", 2_000), [5_000]);
+    log.note("p", 5_000 + SUBMITS_KEPT_MS);
+    assert.deepEqual(log.since("p", 0), [5_000, 5_000 + SUBMITS_KEPT_MS]);
+    assert.deepEqual(log.since("nobody", 0), []);
   });
 });

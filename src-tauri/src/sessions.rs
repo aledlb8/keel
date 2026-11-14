@@ -162,6 +162,11 @@ fn pane_session(
 /// Clocks read by different processes, and a timestamp written a moment
 /// after the process that wrote it started.
 const SLACK_MS: u64 = 1_000;
+/// How long after an Enter Codex may take to write the first line of the
+/// conversation that Enter began. It writes it as the turn starts, which is
+/// at once unless the CLI is still starting up; Keel looks 2 and 10 seconds
+/// after the Enter.
+const WRITE_WINDOW_MS: u64 = 12_000;
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 /// A rollout's first line carries Codex's whole system prompt.
 const META_BYTES: u64 = 1024 * 1024;
@@ -171,25 +176,78 @@ const META_BYTES: u64 = 1024 * 1024;
 struct CodexSession {
     id: String,
     cwd: String,
+    /// When Codex opened the conversation: at its start, or at `/new`.
     started_ms: u64,
+    /// When that first line was written. Codex (0.166) writes nothing until
+    /// the conversation's first message is sent, so this is that Enter's
+    /// moment, often long after `started_ms`.
+    written_ms: u64,
+}
+
+/// Another pane running Codex on the same login in the same folder, and when
+/// Enter was pressed in it lately (epoch ms, the window's clock).
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RivalPane {
+    pane_id: String,
+    #[serde(default)]
+    submits: Vec<u64>,
+}
+
+/// The Codex in a rival pane, as the pick needs it.
+#[derive(Debug, Clone)]
+struct Rival {
+    started_ms: u64,
+    submits: Vec<u64>,
+}
+
+impl Rival {
+    /// It was running, and an Enter was pressed in it, early enough to have
+    /// written this conversation's first line.
+    fn could_have_begun(&self, session: &CodexSession) -> bool {
+        self.started_ms <= session.written_ms + SLACK_MS
+            && self.submits.iter().any(|at| {
+                *at <= session.written_ms + SLACK_MS
+                    && at + WRITE_WINDOW_MS + SLACK_MS >= session.written_ms
+            })
+    }
+}
+
+/// What a capture concluded about a pane's conversation.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", content = "id", rename_all = "camelCase")]
+pub enum CodexCapture {
+    /// This conversation is the pane's.
+    Bind(String),
+    /// The conversation the pane has linked is no longer the one it is in,
+    /// and which one it is in now cannot be told: better to start fresh than
+    /// to resume the wrong one.
+    Unlink,
 }
 
 /// The conversation this pane's Codex has open. On Windows no Codex hook can
 /// report it without a console window per event, so after Enter the window
-/// asks here: the newest rollout recorded in this pane's folder since this
-/// pane's Codex started, that no other pane holds (`taken`). If another
-/// pane's Codex in the same folder (`rivals`) was already running when that
-/// session began, either could have begun it, and nothing is bound. Codex
-/// started outside Keel in the same folder is not seen.
+/// asks here (`entered_ms` is that Enter). A conversation is this pane's only
+/// when its first line was written in this pane's folder right after that
+/// Enter — never one begun before it, nor one another pane holds (`taken`,
+/// open panes and recently closed ones). If the conversation the pane has
+/// linked (`linked`) was written to since, the Enter went there, and nothing
+/// changes. If another pane's Codex in the folder (`rivals`) had an Enter
+/// pressed then too, or two began at once, it cannot be told which is whose:
+/// nothing is bound, and a linked pane is unlinked. Codex started outside Keel
+/// is not seen, which the window after the Enter keeps narrow.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn codex_pane_session(
     app: AppHandle,
     pane_id: String,
     account_id: Option<String>,
     cwd: String,
-    rivals: Vec<String>,
+    rivals: Vec<RivalPane>,
     taken: Vec<String>,
-) -> Result<Option<String>, String> {
+    entered_ms: u64,
+    linked: Option<String>,
+) -> Result<Option<CodexCapture>, String> {
     // Elsewhere Codex's hooks report it.
     if !cfg!(windows) {
         return Ok(None);
@@ -198,11 +256,12 @@ pub async fn codex_pane_session(
     let Some(shell) = manager.shell_pid(&pane_id) else {
         return Ok(None);
     };
-    let rival_shells: Vec<u32> = rivals
-        .iter()
-        .filter(|id| **id != pane_id)
-        .filter_map(|id| manager.shell_pid(id))
+    let rival_shells: Vec<(u32, Vec<u64>)> = rivals
+        .into_iter()
+        .filter(|rival| rival.pane_id != pane_id)
+        .filter_map(|rival| Some((manager.shell_pid(&rival.pane_id)?, rival.submits)))
         .collect();
+    let linked = linked.filter(|id| is_session_id(id));
     crate::blocking::run(move || {
         let Some(home) = crate::usage::config_home(&app, "codex", account_id.as_deref()) else {
             return Ok(None);
@@ -226,35 +285,84 @@ pub async fn codex_pane_session(
         let Some(mine) = started(shell) else {
             return Ok(None);
         };
-        let rivals: Vec<u64> = rival_shells.into_iter().filter_map(started).collect();
-        let sessions = codex_sessions(&home.join("sessions"), mine.saturating_sub(SLACK_MS));
-        Ok(pick_codex_session(&sessions, &cwd, mine, &rivals, &taken))
+        let rivals: Vec<Rival> = rival_shells
+            .into_iter()
+            .filter_map(|(shell, submits)| {
+                Some(Rival {
+                    started_ms: started(shell)?,
+                    submits,
+                })
+            })
+            .collect();
+        let floor = mine.max(entered_ms).saturating_sub(SLACK_MS);
+        let sessions = codex_sessions(&home.join("sessions"), mine.saturating_sub(SLACK_MS), floor);
+        let written_since = |id: &str, since: u64| {
+            crate::handoff::codex_rollout(&home, id)
+                .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
+                .is_some_and(|modified| {
+                    modified >= std::time::UNIX_EPOCH + std::time::Duration::from_millis(since)
+                })
+        };
+        Ok(pick_codex_session(
+            &sessions,
+            &PickContext {
+                cwd: &cwd,
+                mine,
+                entered: entered_ms,
+                rivals: &rivals,
+                taken: &taken,
+                linked: linked.as_deref(),
+            },
+            written_since,
+        ))
     })
     .await
 }
 
-/// The newest session begun in `cwd` since `mine` started, unless a rival
-/// Codex in that folder was already running then.
+/// Everything a pick weighs besides the rollouts themselves.
+struct PickContext<'a> {
+    cwd: &'a str,
+    /// When this pane's Codex started.
+    mine: u64,
+    /// The Enter that asked.
+    entered: u64,
+    rivals: &'a [Rival],
+    taken: &'a [String],
+    linked: Option<&'a str>,
+}
+
+/// What the rollouts say about this pane's conversation: see
+/// `codex_pane_session`. `written_since(id, ms)` says whether a conversation's
+/// file was written to at or after `ms`. `None` leaves the pane as it is.
 fn pick_codex_session(
     sessions: &[CodexSession],
-    cwd: &str,
-    mine: u64,
-    rivals: &[u64],
-    taken: &[String],
-) -> Option<String> {
-    let newest = sessions
+    at: &PickContext,
+    written_since: impl FnOnce(&str, u64) -> bool,
+) -> Option<CodexCapture> {
+    let floor = at.mine.max(at.entered).saturating_sub(SLACK_MS);
+    let latest = at.entered + WRITE_WINDOW_MS;
+    let candidates: Vec<&CodexSession> = sessions
         .iter()
-        .filter(|session| same_folder(&session.cwd, cwd))
-        .filter(|session| session.started_ms + SLACK_MS >= mine)
-        .filter(|session| !taken.contains(&session.id))
-        .max_by_key(|session| session.started_ms)?;
-    if rivals
-        .iter()
-        .any(|rival| *rival <= newest.started_ms + SLACK_MS)
-    {
+        .filter(|session| same_folder(&session.cwd, at.cwd))
+        .filter(|session| session.started_ms + SLACK_MS >= at.mine)
+        .filter(|session| (floor..=latest).contains(&session.written_ms))
+        .filter(|session| !at.taken.contains(&session.id))
+        .filter(|session| Some(session.id.as_str()) != at.linked)
+        .collect();
+    if candidates.is_empty() {
         return None;
     }
-    Some(newest.id.clone())
+    // The Enter went on in the conversation the pane has: whatever began
+    // elsewhere in the folder at that moment is not this pane's.
+    if at.linked.is_some_and(|id| written_since(id, floor)) {
+        return None;
+    }
+    if let [only] = candidates.as_slice() {
+        if !at.rivals.iter().any(|rival| rival.could_have_begun(only)) {
+            return Some(CodexCapture::Bind(only.id.clone()));
+        }
+    }
+    at.linked.map(|_| CodexCapture::Unlink)
 }
 
 fn same_folder(a: &str, b: &str) -> bool {
@@ -274,13 +382,14 @@ fn same_folder(a: &str, b: &str) -> bool {
     !a.trim().is_empty() && key(a) == key(b)
 }
 
-/// Rollouts begun since `since_ms`, from Codex's `sessions/YYYY/MM/DD`. Day
-/// folders are named for the local date, so a day before the UTC date covers
-/// every time zone; within them only files written to since then are opened,
-/// and only their first line is read.
-fn codex_sessions(root: &Path, since_ms: u64) -> Vec<CodexSession> {
-    let first_day = day_number(since_ms.saturating_sub(DAY_MS));
-    let since = std::time::UNIX_EPOCH + std::time::Duration::from_millis(since_ms);
+/// Rollouts opened since `opened_ms` whose first line was written since
+/// `written_ms`, from Codex's `sessions/YYYY/MM/DD`. A rollout sits in the
+/// folder of the day it was opened, named for the local date, so a day before
+/// the UTC date covers every time zone; within them only files written to
+/// since `written_ms` are opened, and only their first line is read.
+fn codex_sessions(root: &Path, opened_ms: u64, written_ms: u64) -> Vec<CodexSession> {
+    let first_day = day_number(opened_ms.saturating_sub(DAY_MS));
+    let since = std::time::UNIX_EPOCH + std::time::Duration::from_millis(written_ms);
     let numbered = |dir: &Path| -> Vec<(u32, std::path::PathBuf)> {
         std::fs::read_dir(dir)
             .into_iter()
@@ -310,7 +419,7 @@ fn codex_sessions(root: &Path, since_ms: u64) -> Vec<CodexSession> {
                         .and_then(|meta| meta.modified())
                         .is_ok_and(|modified| modified >= since);
                     if let Some(session) = fresh.then(|| codex_meta(&entry.path())).flatten() {
-                        if session.started_ms >= since_ms {
+                        if session.started_ms >= opened_ms && session.written_ms >= written_ms {
                             out.push(session);
                         }
                     }
@@ -354,15 +463,26 @@ fn codex_meta(path: &Path) -> Option<CodexSession> {
         return None;
     }
     let id = text("id").or_else(|| text("session_id"))?;
-    let at = time::OffsetDateTime::parse(
-        text("timestamp")?,
-        &time::format_description::well_known::Rfc3339,
-    )
-    .ok()?;
+    let ms = |text: &str| {
+        let at =
+            time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+                .ok()?;
+        u64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()
+    };
+    let started_ms = ms(text("timestamp")?)?;
+    // The line's own stamp is when it was written. Without one, the opening
+    // time stands in: it can only be earlier, so it never lets an older
+    // conversation pass for one begun after an Enter.
+    let written_ms = record
+        .get("timestamp")
+        .and_then(|v| v.as_str())
+        .and_then(ms)
+        .map_or(started_ms, |written| written.max(started_ms));
     Some(CodexSession {
         id: is_session_id(id).then(|| id.to_string())?,
         cwd: text("cwd")?.to_string(),
-        started_ms: u64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()?,
+        started_ms,
+        written_ms,
     })
 }
 
@@ -522,46 +642,127 @@ mod tests {
         assert_eq!(super::pane_session(&entries, &rows, 30, started), None);
     }
 
-    #[test]
-    fn codex_session_is_the_one_begun_in_this_folder_since_this_codex_started() {
-        let session = |id: &str, cwd: &str, started_ms: u64| super::CodexSession {
+    const MINE: u64 = 1_760_000_000_000;
+    const APP: &str = r"C:\code\app";
+
+    fn session(id: &str, cwd: &str, started_ms: u64, written_ms: u64) -> super::CodexSession {
+        super::CodexSession {
             id: id.into(),
             cwd: cwd.into(),
             started_ms,
+            written_ms,
+        }
+    }
+
+    fn rival(started_ms: u64, submits: &[u64]) -> super::Rival {
+        super::Rival {
+            started_ms,
+            submits: submits.to_vec(),
+        }
+    }
+
+    /// A pick for a pane whose Codex started at `MINE`, in `APP`, asked by
+    /// an Enter at `entered`; `live` lists the conversations written to since.
+    fn pick(
+        sessions: &[super::CodexSession],
+        entered: u64,
+        rivals: &[super::Rival],
+        taken: &[&str],
+        linked: Option<&str>,
+        live: &[&str],
+    ) -> Option<super::CodexCapture> {
+        let taken: Vec<String> = taken.iter().map(|id| id.to_string()).collect();
+        let at = super::PickContext {
+            cwd: APP,
+            mine: MINE,
+            entered,
+            rivals,
+            taken: &taken,
+            linked,
         };
-        let mine = 1_760_000_000_000;
+        super::pick_codex_session(sessions, &at, |id, _| live.contains(&id))
+    }
+
+    fn bind(id: &str) -> Option<super::CodexCapture> {
+        Some(super::CodexCapture::Bind(id.into()))
+    }
+
+    #[test]
+    fn codex_session_is_the_one_whose_first_line_follows_this_enter() {
+        let enter = MINE + 90_000;
         let sessions = [
             // Left by a Codex that ran here before this one.
-            session("before", r"C:\code\app", mine - 60_000),
-            session("first", r"C:\code\app", mine + 3_000),
-            // `/new`, recorded with a trailing separator.
-            session("after-new", r"C:\code\app\", mine + 90_000),
-            session("elsewhere", r"C:\code\other", mine + 120_000),
+            session("before", APP, MINE - 60_000, MINE - 50_000),
+            // Opened at start, first message long ago.
+            session("first", APP, MINE + 1_000, MINE + 3_000),
+            // `/new`, opened a while before its first message; recorded with
+            // a trailing separator.
+            session("after-new", r"C:\code\app\", MINE + 40_000, enter + 400),
+            session("elsewhere", r"C:\code\other", MINE + 40_000, enter + 500),
         ];
-        let pick = |sessions: &[super::CodexSession], rivals: &[u64], taken: &[&str]| {
-            let taken: Vec<String> = taken.iter().map(|id| id.to_string()).collect();
-            super::pick_codex_session(sessions, r"C:\code\app", mine, rivals, &taken)
-        };
-        assert_eq!(pick(&sessions, &[], &[]).as_deref(), Some("after-new"));
+        assert_eq!(pick(&sessions, enter, &[], &[], None, &[]), bind("after-new"));
         assert_eq!(
-            pick(&sessions, &[], &["after-new"]).as_deref(),
-            Some("first"),
-            "a session another pane holds is not this one"
+            pick(&sessions, enter, &[], &["after-new"], None, &[]),
+            None,
+            "a conversation another pane holds, open or closed, is not this one"
         );
-        // Another pane's Codex in this folder was running when it began.
-        assert_eq!(pick(&sessions, &[mine + 10_000], &[]), None);
-        // One that started after it began cannot have begun it.
-        assert_eq!(
-            pick(&sessions, &[mine + 100_000], &[]).as_deref(),
-            Some("after-new")
-        );
-        // Nothing begun since this Codex started: a resumed pane keeps its id.
-        assert_eq!(pick(&sessions[..1], &[], &[]), None);
+        // An Enter later on: nothing begins after it, nothing changes.
+        assert_eq!(pick(&sessions, enter + 60_000, &[], &[], None, &[]), None);
+        // An Enter before the first line, by more than Codex takes to write it.
+        assert_eq!(pick(&sessions, enter - 30_000, &[], &[], None, &[]), None);
+        // Its own conversation, once linked, is not news.
+        assert_eq!(pick(&sessions, enter, &[], &[], Some("after-new"), &["after-new"]), None);
         if cfg!(windows) {
             assert!(super::same_folder(r"c:\CODE\App", r"C:\code\app"));
             assert!(super::same_folder(r"\\?\C:\code\app", r"C:\code\app"));
         }
         assert!(!super::same_folder("", ""));
+    }
+
+    #[test]
+    fn a_pane_never_takes_a_conversation_another_codex_began_before_its_enter() {
+        // P1 and P2 resumed S1 and S2 here. P2 ran `/new` and sent S3's
+        // first message at `t3`; P1, started first, was a rival then.
+        let t3 = MINE + 300_000;
+        let sessions = [session("S3", APP, t3 - 20_000, t3 + 300)];
+        let p1 = rival(MINE - 10_000, &[MINE + 120_000]);
+        // P2 asks: P1 had no Enter near then, so S3 is P2's.
+        assert_eq!(pick(&sessions, t3, &[p1.clone()], &[], Some("S2"), &[]), bind("S3"));
+        // P2 is then closed without S3 bound. P1's next Enter, minutes later,
+        // must not take S3 — nor must a lone pane's, after a Codex started
+        // outside Keel began it.
+        assert_eq!(pick(&sessions, t3 + 120_000, &[], &[], Some("S1"), &[]), None);
+        assert_eq!(pick(&sessions, t3 + 120_000, &[], &[], None, &[]), None);
+    }
+
+    #[test]
+    fn when_it_cannot_be_told_whose_new_conversation_it_is_a_linked_pane_lets_go() {
+        let enter = MINE + 300_000;
+        let sessions = [session("S3", APP, enter - 20_000, enter + 300)];
+        // Another pane here had Enter pressed at the same moment.
+        let busy = rival(MINE - 10_000, &[enter - 200]);
+        // This pane went on in its own conversation: the new one is not its.
+        assert_eq!(pick(&sessions, enter, &[busy.clone()], &[], Some("S1"), &["S1"]), None);
+        // Its own conversation was not written to: it left it, for S3 or
+        // another, and resuming S1 next time would be wrong.
+        assert_eq!(
+            pick(&sessions, enter, &[busy.clone()], &[], Some("S1"), &[]),
+            Some(super::CodexCapture::Unlink)
+        );
+        // Unlinked, it stays unlinked.
+        assert_eq!(pick(&sessions, enter, &[busy], &[], None, &[]), None);
+        // A rival that started after the line was written could not have.
+        let late = rival(enter + 5_000, &[enter + 6_000]);
+        assert_eq!(pick(&sessions, enter, &[late], &[], Some("S1"), &[]), bind("S3"));
+        // Two begun at once, with no pane to blame: the same doubt.
+        let two = [sessions[0].clone(), session("S4", APP, enter - 5_000, enter + 900)];
+        assert_eq!(pick(&two, enter, &[], &[], None, &[]), None);
+        assert_eq!(
+            pick(&two, enter, &[], &[], Some("S1"), &[]),
+            Some(super::CodexCapture::Unlink)
+        );
+        // A Codex outside Keel began one while this pane went on in its own.
+        assert_eq!(pick(&sessions, enter, &[], &[], Some("S1"), &["S1"]), None);
     }
 
     #[test]
@@ -582,9 +783,11 @@ mod tests {
             .join(format!("{:02}", now.month() as u8))
             .join(format!("{:02}", now.day()));
         std::fs::create_dir_all(&today).unwrap();
+        // Opened at `started`, its first line written at `written`.
         let meta = |id: &str, started: u64, thread: &str| {
+            let written = started + 30_000;
             serde_json::json!({
-                "timestamp": stamp(started),
+                "timestamp": stamp(written),
                 "type": "session_meta",
                 "payload": {
                     "id": id, "timestamp": stamp(started), "cwd": r"C:\code\app",
@@ -622,15 +825,15 @@ mod tests {
             &meta("z", since_ms + 80_000, "user"),
         );
 
-        let sessions = super::codex_sessions(&root, since_ms);
-        assert_eq!(
-            sessions,
-            vec![super::CodexSession {
-                id: "a1".into(),
-                cwd: r"C:\code\app".into(),
-                started_ms: since_ms + 60_000,
-            }]
-        );
+        let a1 = super::CodexSession {
+            id: "a1".into(),
+            cwd: r"C:\code\app".into(),
+            started_ms: since_ms + 60_000,
+            written_ms: since_ms + 90_000,
+        };
+        assert_eq!(super::codex_sessions(&root, since_ms, since_ms), vec![a1]);
+        // Written before the Enter that asks: not a candidate.
+        assert_eq!(super::codex_sessions(&root, since_ms, since_ms + 95_000), vec![]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
