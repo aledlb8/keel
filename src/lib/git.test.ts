@@ -15,6 +15,7 @@ import {
   gitLetter,
   gitStatusLabel,
   groupGitFiles,
+  gutterBaseKey,
   joinRel,
   parseRef,
   parentRel,
@@ -281,5 +282,29 @@ describe("discardPlan", () => {
       ]),
       { paths: [], everything: ["both.ts"] },
     );
+  });
+});
+
+describe("gutterBaseKey", () => {
+  const status = (files: GitFile[], head = "abc1234"): GitStatus => ({
+    git: true, repo: true, branch: "main", detached: false, upstream: null,
+    ahead: 0, behind: 0, files, head,
+  });
+
+  it("stays put while an agent keeps writing the file", () => {
+    const before = status([file({ path: "a.ts", unstaged: true, stat: { added: 1, removed: 0, binary: false } })]);
+    const after = status([
+      file({ path: "a.ts", unstaged: true, stat: { added: 9, removed: 4, binary: false } }),
+      file({ path: "other.ts", unstaged: true }),
+    ]);
+    assert.equal(gutterBaseKey(before, "a.ts"), gutterBaseKey(after, "a.ts"));
+  });
+
+  it("moves with HEAD and with how git sees the file", () => {
+    const base = gutterBaseKey(status([file({ path: "a.ts", unstaged: true })]), "a.ts");
+    assert.notEqual(gutterBaseKey(status([file({ path: "a.ts", unstaged: true })], "def5678"), "a.ts"), base);
+    assert.notEqual(gutterBaseKey(status([file({ path: "a.ts", staged: true })]), "a.ts"), base);
+    assert.notEqual(gutterBaseKey(status([]), "a.ts"), base);
+    assert.notEqual(gutterBaseKey({ ...status([]), repo: false }, "a.ts"), gutterBaseKey(status([]), "a.ts"));
   });
 });

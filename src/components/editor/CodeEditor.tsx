@@ -31,6 +31,7 @@ import { languageFor } from "@/components/editor/language";
 import { keelEditorTheme } from "@/components/editor/theme";
 import { fromStore, syncTransaction } from "@/lib/editorSync";
 import { registerEditorView } from "@/lib/editorViews";
+import { gutterBaseKey } from "@/lib/git";
 import { gitBase, readOnlyContents } from "@/lib/workspace";
 import { useWorkspace } from "@/state/workspace";
 
@@ -105,13 +106,14 @@ export function CodeEditor({
     viewRef.current = view;
     const unregister = registerEditorView(id, view);
 
-    // The committed copy the change gutter measures against. Read again
-    // whenever git status moves: a commit or checkout changes what counts as
-    // unchanged.
+    // The committed copy the change gutter measures against. Read again when
+    // HEAD moves or git's view of this file does — a commit or checkout
+    // changes what counts as unchanged — and not on every status refresh,
+    // which agents cause every couple of seconds (see `gutterBaseKey`).
     let destroyed = false;
     let base: string | null = null;
     let baseRequest = 0;
-    let gitSeen = state.git;
+    let gitSeen = gutterBaseKey(state.git, rel);
     const loadBase = () => {
       const request = ++baseRequest;
       const show = (next: string | null) => {
@@ -132,14 +134,15 @@ export function CodeEditor({
     // disk again. Only what differs is replaced (see editorSync.ts).
     const unsubscribe = useWorkspace.subscribe((next, previous) => {
       const nextReadOnly = readOnlyContents(next.snapshots[id]);
+      const gitNow = next.git === previous.git ? gitSeen : gutterBaseKey(next.git, rel);
       if (nextReadOnly !== readOnly) {
         readOnly = nextReadOnly;
         view.dispatch({ effects: lock.reconfigure(editorLock(readOnly)) });
         loadBase();
-      } else if (next.git !== gitSeen) {
+      } else if (gitNow !== gitSeen) {
         loadBase();
       }
-      gitSeen = next.git;
+      gitSeen = gitNow;
       const text = next.buffers[id];
       if (text === undefined || text === known) return;
       known = text;

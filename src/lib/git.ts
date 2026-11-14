@@ -47,6 +47,23 @@ export function discardPlan(
   return { paths, everything };
 }
 
+/**
+ * What an open file's change gutter measures against — its committed copy —
+ * depends on: where HEAD is, and how git sees the file. Not on its line
+ * counts, which move with every write an agent makes. While this stays the
+ * same there is nothing new to fetch; refetching on every status change ran a
+ * git process per open editor every couple of seconds.
+ */
+export function gutterBaseKey(git: GitStatus | null, rel: string): string {
+  if (!git) return "unknown";
+  if (!git.repo) return "no repo";
+  const file = git.files.find((item) => item.path === rel || item.origPath === rel);
+  const seen = file
+    ? [file.path, file.status, file.staged, file.unstaged, file.untracked, file.conflict, file.origPath ?? ""].join("|")
+    : "unchanged";
+  return `${git.head ?? ""}|${seen}`;
+}
+
 /** How many changes there are, counting any the status list left out. */
 export function changeCount(git: GitStatus): number {
   return git.fileCount ?? git.files.length;
