@@ -14,6 +14,7 @@
 
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
+import { toast } from "sonner";
 import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -29,6 +30,7 @@ import {
 } from "@/lib/paintPace";
 import { onReducedMotionChange, prefersReducedMotion } from "@/lib/motion";
 import { createPromptDraft, type TitleSource } from "@/lib/paneTitle";
+import { capPaste, PASTE_MAX_CHARS } from "@/lib/pasteLimits";
 import {
   attachPty,
   clearPty,
@@ -54,11 +56,15 @@ import { useKeel } from "@/state/store";
  */
 const PTY_RESIZE_DELAY_MS = 60;
 
-/** xterm will happily feed a multi-megabyte clipboard into `onData`. */
-const PASTE_MAX_CHARS = 256 * 1024;
-
-function capPaste(text: string): string {
-  return text.length > PASTE_MAX_CHARS ? text.slice(0, PASTE_MAX_CHARS) : text;
+/** What a terminal takes of `text` in one paste, saying so when that is not all of it. */
+function pasteable(text: string): string {
+  const capped = capPaste(text);
+  if (capped.cut) {
+    toast.warning("Paste cut short", {
+      description: `Only the first ${capped.text.length.toLocaleString()} of ${capped.total.toLocaleString()} characters went to the terminal.`,
+    });
+  }
+  return capped.text;
 }
 
 /**
@@ -254,9 +260,9 @@ export async function terminalType(
 ): Promise<boolean> {
   const term = terminals.get(paneId)?.term;
   if (term) {
-    if (text) term.paste(capPaste(text));
+    if (text) term.paste(pasteable(text));
   } else if (text) {
-    const sent = await ptyPaste(paneId, capPaste(text)).catch(() => null);
+    const sent = await ptyPaste(paneId, pasteable(text)).catch(() => null);
     if (sent === null) return false;
     noteRemoteInput(paneId, sent);
   } else if ((await ptyQuiet(paneId).catch(() => null)) === null) {
@@ -345,7 +351,7 @@ export function terminalCommands(paneId: string) {
         .readText()
         // `paste` goes through the same path as typing, bracketed when the
         // program asked for that.
-        .then((text) => text && term()?.paste(capPaste(text)))
+        .then((text) => text && term()?.paste(pasteable(text)))
         .catch(() => {});
       term()?.focus();
     },
@@ -894,7 +900,7 @@ export const TerminalSurface = memo(function TerminalSurface({
       if (!text || text.length <= PASTE_MAX_CHARS) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      term.paste(capPaste(text));
+      term.paste(pasteable(text));
     };
     textarea?.addEventListener("paste", pasteCap, true);
     textarea?.addEventListener("paste", pasteImage, true);

@@ -15,6 +15,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import { invoke } from "./invoke.ts";
+import { writeChunks } from "./pasteLimits.ts";
 import type { AgentEvent } from "./agentEvents.ts";
 import type { AgentScreen } from "./agentActivity.ts";
 
@@ -119,14 +120,15 @@ export function detachPty(id: string, channel: OutputChannel): Promise<void> {
   return invoke("pty_detach", { id, channel: channel.id });
 }
 
-/** Matches the Rust writer chunk so a huge paste yields instead of one IPC stall. */
-const WRITE_CHUNK = 64 * 1024;
-
+/**
+ * A huge paste goes in pieces, yielding between them instead of one IPC stall,
+ * and never split inside a character (see `pasteLimits`).
+ */
 export async function writePty(id: string, data: string): Promise<void> {
-  if (!data) return;
-  for (let offset = 0; offset < data.length; offset += WRITE_CHUNK) {
-    await invoke("pty_write", { id, data: data.slice(offset, offset + WRITE_CHUNK) });
-    if (offset + WRITE_CHUNK < data.length) {
+  const chunks = writeChunks(data);
+  for (const [index, chunk] of chunks.entries()) {
+    await invoke("pty_write", { id, data: chunk });
+    if (index < chunks.length - 1) {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
