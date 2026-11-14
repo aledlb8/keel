@@ -3,6 +3,8 @@
  *
  * Every kind opens on Ctrl+click (Cmd+click on a Mac) and does nothing on a
  * plain click, so dragging a selection across a link never launches anything.
+ * The preferences can make a plain click open them too (`setLinkClick`); a
+ * click that ends a selection still does not.
  * Hovering one says so in a small hint, and an OSC 8 link's hint names where it
  * really goes, since the text it is drawn on can say anything.
  *
@@ -38,6 +40,18 @@ const MODIFIER =
   typeof navigator !== "undefined" && /Mac OS X|Macintosh/i.test(navigator.userAgent)
     ? "Cmd"
     : "Ctrl";
+
+let linkClick: "ctrl" | "click" = "ctrl";
+
+/** What opens a link in every terminal from now on, from the preferences. */
+export function setLinkClick(mode: "ctrl" | "click"): void {
+  linkClick = mode;
+}
+
+/** "Ctrl+click", or "Click" when a plain click opens links. */
+function gesture(): string {
+  return linkClick === "click" ? "Click" : `${MODIFIER}+click`;
+}
 
 const HINT_CLASS =
   "pointer-events-none absolute z-20 max-w-[min(28rem,90%)] truncate rounded-chip bg-popover px-2 py-1 text-small text-dim shadow-[var(--keel-lift)]";
@@ -90,17 +104,18 @@ export function attachTerminalLinks(term: Terminal, paneId: string): IDisposable
   // Paths are checked asynchronously; an answer for a terminal that has gone
   // must not reach its link machinery.
   let disposed = false;
+  const opens = (event: MouseEvent) => isLinkGesture(event, linkClick, term.hasSelection());
 
   term.loadAddon(
     new WebLinksAddon(
       (event, uri) => {
-        if (!isLinkGesture(event)) return;
+        if (!opens(event)) return;
         hint.hide();
         const target = uriTarget(uri);
         if (target?.kind === "web") openWebLink(target.url);
       },
       {
-        hover: (event) => hint.show(event, `${MODIFIER}+click to open link`),
+        hover: (event) => hint.show(event, `${gesture()} to open link`),
         leave: () => hint.hide(),
       },
     ),
@@ -110,7 +125,7 @@ export function attachTerminalLinks(term: Terminal, paneId: string): IDisposable
     // `file:` links are handled below; every other scheme is refused there.
     allowNonHttpProtocols: true,
     activate(event, uri) {
-      if (!isLinkGesture(event)) return;
+      if (!opens(event)) return;
       hint.hide();
       const target = uriTarget(uri);
       if (target?.kind === "web") openWebLink(target.url);
@@ -122,7 +137,7 @@ export function attachTerminalLinks(term: Terminal, paneId: string): IDisposable
       const target = uriTarget(uri);
       if (!target) return;
       const where = target.kind === "web" ? target.url : target.path;
-      hint.show(event, `${MODIFIER}+click to open ${short(where)}`);
+      hint.show(event, `${gesture()} to open ${short(where)}`);
     },
     leave: () => hint.hide(),
   };
@@ -130,18 +145,17 @@ export function attachTerminalLinks(term: Terminal, paneId: string): IDisposable
   const fileLink = (line: LogicalLine, file: FoundFile): ILink | null => {
     const range = rangeOf(line, file.match.start, file.match.end);
     if (!range) return null;
-    const label = file.inProject
-      ? `${MODIFIER}+click to open in the editor`
-      : `${MODIFIER}+click to open`;
+    const label = () =>
+      file.inProject ? `${gesture()} to open in the editor` : `${gesture()} to open`;
     return {
       range,
       text: line.text.slice(file.match.start, file.match.end),
       activate(event) {
-        if (!isLinkGesture(event)) return;
+        if (!opens(event)) return;
         hint.hide();
         openPaneFile(paneId, file.path, file.match.line, file.match.column);
       },
-      hover: (event) => hint.show(event, label),
+      hover: (event) => hint.show(event, label()),
       leave: () => hint.hide(),
     };
   };

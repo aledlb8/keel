@@ -458,6 +458,14 @@ describe("isLinkGesture", () => {
     assert.equal(isLinkGesture({ ctrlKey: false, metaKey: true }), true);
     assert.equal(isLinkGesture({ ctrlKey: false, metaKey: false }), false);
   });
+
+  it("takes a plain click when the preferences say so, but not one ending a selection", () => {
+    const plain = { ctrlKey: false, metaKey: false };
+    assert.equal(isLinkGesture(plain, "click"), true);
+    assert.equal(isLinkGesture(plain, "click", true), false);
+    assert.equal(isLinkGesture({ ctrlKey: true, metaKey: false }, "click", true), true);
+    assert.equal(isLinkGesture(plain, "ctrl"), false);
+  });
 });
 
 describe("pathsInSelection", () => {

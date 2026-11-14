@@ -501,9 +501,19 @@ export function uriTarget(uri: string): UriTarget | null {
   return null;
 }
 
-/** Links open on Ctrl+click (Cmd on a Mac), so selecting across one never does. */
-export function isLinkGesture(event: { ctrlKey: boolean; metaKey: boolean }): boolean {
-  return event.ctrlKey || event.metaKey;
+/**
+ * Links open on Ctrl+click (Cmd on a Mac), so selecting across one never does.
+ * With "click" chosen in the preferences a plain click opens them too — but
+ * not one that ends a drag-selection (`selecting`), so text can still be
+ * selected over a link.
+ */
+export function isLinkGesture(
+  event: { ctrlKey: boolean; metaKey: boolean },
+  mode: "ctrl" | "click" = "ctrl",
+  selecting = false,
+): boolean {
+  if (event.ctrlKey || event.metaKey) return true;
+  return mode === "click" && !selecting;
 }
 
 export interface ProberOptions {
