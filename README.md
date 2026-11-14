@@ -30,7 +30,7 @@ Built with Tauri 2, React 19, TypeScript, Rust, Vite, CodeMirror, and xterm.js.
 - Review and take back agent turns. Keel checkpoints the work tree as each turn starts and ends without touching the index, HEAD or branches; **Agent turns** in the git panel shows what every turn changed, and a turn or a single file can be rewound, with Undo. See [docs/review.md](docs/review.md).
 - Steer agents without stopping them: send the lines, diff or files you are looking at to an agent, queue a message for when it finishes, or send one prompt to several agents. See [docs/review.md](docs/review.md#steering).
 - Ctrl+click links and file paths agents print to open them, project files in the editor at the line; paste a screenshot or drop files on a terminal to type their paths. See [docs/terminals.md](docs/terminals.md).
-- Show supported subscription-usage windows for each login, and warn once when one passes 90% or is on course to run out before it resets.
+- Show supported subscription-usage windows for each login, and warn when one passes 90% or is on course to run out before it resets: once per launch on the desktop, once per window on a paired phone.
 - Choose the terminal font, size and cursor, the alert sounds, and how far the window fades while Keel is not focused, in Preferences (`Ctrl+,`). See [docs/preferences.md](docs/preferences.md).
 - Keep the computer responsive with many agents running: on Windows they run below your own programs while you work elsewhere, the Load view shows what each terminal's processes use, and the status bar says when the processor or memory has been strained for a while. See [docs/performance.md](docs/performance.md).
 - Configure agent commands, profiles, colors, and discovery paths from the app.
