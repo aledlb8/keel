@@ -77,6 +77,7 @@ import { shortcutKeys, withShortcut } from "@/lib/keymap";
 import { monogram } from "@/lib/monogram";
 import { needsYouPhrase, type NeedsYou } from "@/lib/paneStatus";
 import { agentAccent } from "@/lib/tokens";
+import { trailLine } from "@/lib/trail";
 import { turnLabel } from "@/lib/turnClock";
 import { useForegroundNow } from "@/lib/useForegroundNow";
 import { cn } from "@/lib/utils";
@@ -736,6 +737,7 @@ export function Switcher({
   const turnStart = useKeel((state) => state.turnStart);
   const quietSince = useKeel((state) => state.quietSince);
   const closed = useKeel((state) => state.closed);
+  const trail = useKeel((state) => state.trail);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const now = useForegroundNow();
@@ -779,13 +781,19 @@ export function Switcher({
         />
       );
     };
-    const paneEntry = (ref: PaneRef, group: Group, trailing?: ReactNode): Entry => {
+    const paneEntry = (
+      ref: PaneRef,
+      group: Group,
+      trailing?: ReactNode,
+      // What it is doing or last said, ahead of where it is.
+      line?: string | null,
+    ): Entry => {
       const agent = ref.agentId ? agentById.get(ref.agentId) : undefined;
       return {
         id: `pane:${ref.paneId}`,
         group,
         label: ref.title,
-        detail: whereOf(ref),
+        detail: line ? `${line} · ${whereOf(ref)}` : whereOf(ref),
         search: [ref.title, agent?.name ?? "shell", ref.projectName, ref.deckName],
         leading: mark(ref),
         trailing,
@@ -821,6 +829,7 @@ export function Switcher({
             <StatusDot status={entry.status} />
             {sinceLabel(entry.since, now)}
           </span>,
+          trailLine(entry.status, trail[entry.paneId]),
         ),
       ),
       ...working.filter((entry) => !recentIds.has(entry.paneId)).map((entry) =>
@@ -834,6 +843,7 @@ export function Switcher({
               quietSince: quietSince[entry.paneId],
             }, now)}
           </span>,
+          trailLine("working", trail[entry.paneId]),
         ),
       ),
     ];
@@ -1061,6 +1071,7 @@ export function Switcher({
     working,
     turnStart,
     quietSince,
+    trail,
     agentById,
     projects,
     workspaces,

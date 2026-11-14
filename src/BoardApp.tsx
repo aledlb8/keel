@@ -3,7 +3,9 @@
  *
  * For the monitor at the edge of a big setup, or a corner of a small one —
  * what is waiting on you, what is still working, what is idle and what has
- * exited, across every project, deck and window (see `boardGroups`). Clicking a row goes to that agent in
+ * exited, across every project, deck and window (see `boardGroups`). Where Keel
+ * can read an agent's conversation, its row also says what it is doing, or
+ * what it last said (`trailLine`). Clicking a row goes to that agent in
  * whichever window it is in. Like a screen it holds no state of its own; it
  * mirrors the main window's.
  */
@@ -20,6 +22,7 @@ import { boardGroups } from "@/lib/board";
 import { sinceLabel } from "@/lib/island";
 import { needsYou, needsYouPhrase } from "@/lib/paneStatus";
 import { askMain } from "@/lib/mirror";
+import { trailLine } from "@/lib/trail";
 import { agentAccent } from "@/lib/tokens";
 import { turnLabel } from "@/lib/turnClock";
 import { useForegroundNow } from "@/lib/useForegroundNow";
@@ -40,6 +43,7 @@ export default function BoardApp() {
   const screens = useKeel((state) => state.screens);
   const turnStart = useKeel((state) => state.turnStart);
   const quietSince = useKeel((state) => state.quietSince);
+  const trail = useKeel((state) => state.trail);
   const onTop = useKeel((state) => state.board?.onTop ?? false);
   // The board is read while other windows have the keyboard: it keeps time
   // whenever it can be seen, not only while focused.
@@ -116,6 +120,8 @@ export default function BoardApp() {
                   const where =
                     row.deckCount > 1 ? `${row.projectName} / ${row.deckName}` : row.projectName;
                   const gone = group.title === "Exited";
+                  // What it is doing, or what it last said (see `trailLine`).
+                  const line = gone ? null : trailLine(row.status, trail[row.paneId]);
                   return (
                     <li key={row.paneId}>
                       <button
@@ -136,6 +142,11 @@ export default function BoardApp() {
                           <span className={cn("truncate text-row", gone ? "text-dim" : "text-foreground")}>
                             {row.title}
                           </span>
+                          {line ? (
+                            <span className="truncate text-small text-dim" title={line}>
+                              {line}
+                            </span>
+                          ) : null}
                           <span className="truncate text-small text-faint">
                             {/* Said in words too, so the dot is never the only cue. */}
                             {!gone && needsYou(row.status) ? `${sentence(needsYouPhrase(row.status))} · ` : ""}

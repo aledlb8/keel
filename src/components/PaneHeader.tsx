@@ -17,6 +17,11 @@
  * It is where focus is said out loud, too: the strip of the pane taking your
  * keystrokes lifts off its slab and brightens its title, while every other one
  * recedes. See `.k-pane-head`.
+ *
+ * And it says how full the agent's context window is, when its conversation
+ * file records that (see `contextFill`): faint, until a compact or hand-off is
+ * near. That is a fact about the conversation, not status, so it spends no
+ * colour.
  */
 
 import { useSyncExternalStore } from "react";
@@ -55,9 +60,10 @@ import { FollowUpChip } from "@/components/steer/FollowUpChip";
 import { withShortcut } from "@/lib/keymap";
 import { passKeyPane, subscribePassKey } from "@/lib/passKey";
 import { hasAgentHooks } from "@/lib/agentEvents";
+import { contextFill } from "@/lib/trail";
 import { cn } from "@/lib/utils";
 import type { Agent, AgentAccount, Pane } from "@/lib/types";
-import { nextProfileName } from "@/state/store";
+import { nextProfileName, useKeel } from "@/state/store";
 
 const DEFAULT_ACCOUNT = "__default__";
 
@@ -208,6 +214,11 @@ export function PaneHeader({
     subscribePassKey,
     () => passKeyPane() === pane.id,
   );
+  // How full the agent's context window is, when its conversation says.
+  // Numbers, so the header redraws only when they change.
+  const used = useKeel((state) => state.trail[pane.id]?.context?.used ?? null);
+  const contextWindow = useKeel((state) => state.trail[pane.id]?.context?.window ?? null);
+  const fill = used === null ? null : contextFill({ used, window: contextWindow });
 
   return (
     <div
@@ -361,6 +372,22 @@ export function PaneHeader({
         <HeaderButton label="Unmute desktop notifications" onClick={() => onMute(false)}>
           <BellOff className="size-3.5" />
         </HeaderButton>
+      ) : null}
+
+      {fill && !exited ? (
+        // A word in the strip until a compact or hand-off is near; then it
+        // lifts onto a chip, the way the "next key" notice does, with no hue.
+        <span
+          role="note"
+          title={fill.title}
+          aria-label={fill.title}
+          className={cn(
+            "ml-1 flex h-5 shrink-0 items-center text-small tabular-nums",
+            fill.high ? "rounded-chip bg-veil-2 px-1.5 font-medium text-foreground" : "k-pane-note",
+          )}
+        >
+          {fill.label}
+        </span>
       ) : null}
 
       <span className="min-w-0 flex-1" />

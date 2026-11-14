@@ -24,7 +24,7 @@ import { ChevronRight } from "lucide-react";
 import { AgentMark } from "@/components/AgentMark";
 import { Fold } from "@/components/Fold";
 import { InlineRename } from "@/components/InlineRename";
-import { StatusDot } from "@/components/StatusDot";
+import { STATUS_LABEL, StatusDot } from "@/components/StatusDot";
 import { WorkspaceMark } from "@/components/WorkspaceMark";
 import { FileIcon } from "@/components/inspector/FileIcon";
 import {
@@ -47,6 +47,7 @@ import { projectShortcutKeys } from "@/lib/keymap";
 import { isParked } from "@/lib/parking";
 import { agentAccent } from "@/lib/tokens";
 import { listPanes } from "@/lib/tree";
+import { withTrail } from "@/lib/trail";
 import { turnTitle } from "@/lib/turnClock";
 import { cn } from "@/lib/utils";
 import type { FilteredProject } from "@/lib/sidebarScope";
@@ -113,13 +114,18 @@ export function projectAttention(
   return best;
 }
 
-/** A working terminal's dot says for how long, read when you hover it. */
+/**
+ * A terminal's dot says for how long it has been working, and what it is
+ * doing or last said when Keel can read that, worked out when you hover it.
+ */
 function describeTurn(paneId: string): string | null {
   const state = useKeel.getState();
-  return turnTitle(state.status[paneId] ?? "idle", {
+  const status = state.status[paneId] ?? "idle";
+  const turn = turnTitle(status, {
     turnStart: state.turnStart[paneId],
     quietSince: state.quietSince[paneId],
   }, Date.now());
+  return withTrail(turn ?? STATUS_LABEL[status] ?? null, status, state.trail[paneId]);
 }
 
 function terminalsIn(project: Project): number {

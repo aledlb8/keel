@@ -40,6 +40,7 @@ import { lookingAt, waitingPanes } from "../lib/island.ts";
 import type { FollowUpView, TurnEnd } from "../lib/followUps.ts";
 import { louder, type Attention } from "../lib/paneStatus.ts";
 import { nextTurnStart, quietSince } from "../lib/turnClock.ts";
+import type { PaneTrail } from "../lib/trail.ts";
 import {
   readKeybindingOverrides,
   setKeybindingOverrides,
@@ -343,6 +344,9 @@ export interface KeelState {
    * this copy is what reaches screens. Never saved.
    */
   followUps: Record<string, FollowUpView>;
+  /** What each followed agent is doing, read from its conversation file (`trailFollow`). Not persisted. */
+  trail: Record<string, PaneTrail>;
+  noteTrail: (paneId: string, trail: PaneTrail | null) => void;
   /** The go-to switcher that drops out of the top bar's island. */
   switcher: boolean;
   setSwitcher: (open: boolean) => void;
@@ -1349,6 +1353,7 @@ export const useKeel = create<KeelState>((set, get) => {
     turnStart: {},
     quietSince: {},
     followUps: {},
+    trail: {},
     keybindings: {},
     settings: DEFAULT_SETTINGS,
     switcher: false,
@@ -1819,6 +1824,19 @@ export const useKeel = create<KeelState>((set, get) => {
 
     noteShellSpawn(paneId, agentId, accountId) {
       shellSpawn.set(paneId, { agentId, accountId });
+    },
+
+    noteTrail(paneId, trail) {
+      if (trail === null) {
+        if (!(paneId in get().trail)) return;
+        set((state) => {
+          const next = { ...state.trail };
+          delete next[paneId];
+          return { trail: next };
+        });
+        return;
+      }
+      set((state) => ({ trail: { ...state.trail, [paneId]: trail } }));
     },
 
     bindSession(paneId, sessionId) {

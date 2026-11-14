@@ -80,6 +80,7 @@ import {
 import { runsInMain, startMirrorHost } from "@/lib/mirror";
 import { startPaneEvents } from "@/lib/paneEvents";
 import { asleepView, isParked } from "@/lib/parking";
+import { startTrail } from "@/lib/trailFollow";
 import { armPassKey, takePassKey } from "@/lib/passKey";
 import { startScreenHost } from "@/lib/screenHost";
 import { startSupervisor } from "@/lib/supervisor";
@@ -264,6 +265,7 @@ export default function App() {
     const stopRecency = startRecencyTracking();
     const stopParking = startParking();
     const stopPaneMenu = startPaneMenuKey();
+    const stopTrail = startTrail();
     // Another window went to one of this window's terminals.
     const stopFocusRequests = onFocusPaneRequest((paneId) => focusTerminal(paneId));
     const stopHost = onHostLost(() => useKeel.getState().noteHostLost());
@@ -286,6 +288,7 @@ export default function App() {
       stopRecency();
       stopParking();
       stopPaneMenu();
+      stopTrail();
       void stopFocusRequests.then((stop) => stop());
       stopHost();
       stopClose();

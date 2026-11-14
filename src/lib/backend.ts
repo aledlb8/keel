@@ -30,6 +30,23 @@ export function grokPaneSession(
   return invoke("grok_pane_session", { paneId, accountId });
 }
 
+/** One pane whose conversation file Rust should follow for its trail. */
+export interface FollowSpec {
+  paneId: string;
+  agentId: string;
+  accountId: string | null;
+  sessionId: string;
+  /** Where the agent runs. */
+  cwd: string;
+  /** The project folder, which paths come back relative to. */
+  root: string;
+}
+
+/** Follow exactly these panes for their activity trail. */
+export function trailFollow(panes: FollowSpec[]): Promise<void> {
+  return invoke("trail_follow", { panes });
+}
+
 export function loadState(): Promise<PersistedState | null> {
   return invoke("state_load");
 }
