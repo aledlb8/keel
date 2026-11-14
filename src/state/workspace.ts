@@ -735,8 +735,8 @@ function flagExternal(
 
 /** Disk and tab hold the same file: same bytes, read the same way. */
 function sameContents(a: FileContents | undefined, b: FileContents): boolean {
-  return Boolean(a) && a!.text === b.text && a!.binary === b.binary &&
-    a!.truncated === b.truncated && Boolean(a!.lossy) === Boolean(b.lossy);
+  return a !== undefined && a.text === b.text && a.binary === b.binary &&
+    a.truncated === b.truncated && Boolean(a.lossy) === Boolean(b.lossy);
 }
 
 /**
