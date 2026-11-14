@@ -1,0 +1,1436 @@
+//! Turn checkpoints: what the work tree held when an agent's turn began and
+//! when it ended, so the turn's own changes can be read and taken back.
+//!
+//! A checkpoint is a commit object no ref points to. It is written through a
+//! temporary index: a copy of the repository's real one, byte for byte and
+//! with the real one's modification time, so git's stat cache still vouches
+//! for every file it already knew and only what changed is read and hashed.
+//! `git add --all` into that copy (which respects .gitignore and takes
+//! untracked files), `write-tree`, then `commit-tree` with HEAD as parent. The
+//! real index, HEAD, branches, the stash and the reflog are never touched, and
+//! nothing shows in `git log --all` or any other tool. Git's own gc collects
+//! the objects after its grace period, which outlasts any use Keel has for
+//! them. Keel keeps the ids; the repository keeps nothing of Keel's.
+//!
+//! A snapshot is of the folder, not of an agent: two agents working in one
+//! repository share every checkpoint. Saying so is the frontend's job.
+//!
+//! Taking one is bounded. It has a few seconds at most, and only one runs per
+//! repository at a time: a turn that finds one running shares it if it began
+//! within the last second, and otherwise goes without rather than queueing.
+//! Whatever goes wrong — no git, no repository, a merge halfway, a timeout —
+//! the turn simply has no checkpoint.
+//!
+//! Paths in and out are relative to the project folder the frontend names
+//! (`--relative`), which may sit below the repository's top.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use crate::git::{
+    apply_git_env, git, git_ok_paths, hide_window, parse_diff, parse_numstat, rel_arg, rels,
+    repo_operation, unified_arg, user_err, wait_output_timeout, GitDiff, LineStat,
+};
+use crate::git_ops::{parse_name_status, CommitFile};
+use crate::paths::normalize_rel;
+
+/// The most one snapshot may take before the turn goes without.
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Snapshots of one repository asked for this close together are one snapshot.
+const SHARE_WINDOW: Duration = Duration::from_secs(1);
+/// Files listed for one turn; past this the list says it was cut short.
+const MAX_TURN_FILES: usize = 1000;
+
+// ---- Running git ------------------------------------------------------------
+
+/// Git with a deadline, and with `index` in place of the real index when given.
+fn git_run(
+    cwd: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    deadline: Instant,
+) -> Result<Output, String> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err("git timed out".into());
+    }
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    apply_git_env(&mut cmd);
+    // The checkpoint commits are Keel's, whoever the user is, and a repository
+    // with no name configured would otherwise stop `commit-tree` cold.
+    for (key, value) in [
+        ("GIT_AUTHOR_NAME", "Keel"),
+        ("GIT_AUTHOR_EMAIL", "keel@localhost"),
+        ("GIT_COMMITTER_NAME", "Keel"),
+        ("GIT_COMMITTER_EMAIL", "keel@localhost"),
+    ] {
+        cmd.env(key, value);
+    }
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index);
+    }
+    hide_window(&mut cmd);
+    let child = cmd
+        .spawn()
+        .map_err(|err| format!("Could not run git: {err}"))?;
+    wait_output_timeout(child, left, "git")
+}
+
+fn stdout_ok(output: Output, what: &str) -> Result<String, String> {
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    Err(gone_or(user_err(&output.stderr), what))
+}
+
+/// A checkpoint whose objects git has since collected says so in words.
+fn gone_or(err: String, what: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("bad object")
+        || lower.contains("not a valid object")
+        || lower.contains("unable to read tree")
+        || lower.contains("bad revision")
+        || lower.contains("unknown revision")
+    {
+        return "This turn's checkpoint is no longer in the repository.".into();
+    }
+    if err.is_empty() {
+        format!("git {what} failed")
+    } else {
+        err
+    }
+}
+
+/// An object id, and nothing git could read as an option or a revision range.
+fn checked_oid(value: &str) -> Result<&str, String> {
+    let value = value.trim();
+    if (4..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(value)
+    } else {
+        Err("That is not a checkpoint.".into())
+    }
+}
+
+fn full_oid(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if (text.len() == 40 || text.len() == 64) && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(text.to_string())
+    } else {
+        Err(format!(
+            "git answered with {text:?} instead of an object id"
+        ))
+    }
+}
+
+/// What went wrong, short enough to follow "No checkpoint: ".
+fn plain(err: String) -> String {
+    if err.contains("timed out") {
+        "git took too long".into()
+    } else {
+        err
+    }
+}
+
+// ---- Where the work tree is ---------------------------------------------------
+
+/// A work tree, as git names its parts.
+pub(crate) struct Repo {
+    /// Its top folder, as git prints it.
+    top: String,
+    git_dir: PathBuf,
+    /// This work tree's own index: a linked worktree has one of its own.
+    index: PathBuf,
+}
+
+fn locate(folder: &Path, deadline: Instant) -> Result<Option<Repo>, String> {
+    let out = git_run(
+        folder,
+        &[
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-path",
+            "index",
+        ],
+        None,
+        deadline,
+    )?;
+    // Not a repository, a bare one, or the inside of a `.git` folder: none of
+    // them has a work tree to snapshot.
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines().map(str::trim);
+    if lines.next() != Some("true") {
+        return Ok(None);
+    }
+    let (Some(top), Some(git_dir), Some(index)) = (lines.next(), lines.next(), lines.next()) else {
+        return Ok(None);
+    };
+    let index = PathBuf::from(index);
+    // `--git-path` answers relative to where git was asked.
+    let index = if index.is_absolute() {
+        index
+    } else {
+        folder.join(index)
+    };
+    Ok(Some(Repo {
+        top: top.to_string(),
+        git_dir: PathBuf::from(git_dir),
+        index,
+    }))
+}
+
+fn require_repo(root: &Path, deadline: Instant) -> Result<Repo, String> {
+    locate(root, deadline)?.ok_or_else(|| "This folder isn't in a git repository.".to_string())
+}
+
+// ---- Taking a snapshot --------------------------------------------------------
+
+/// A copy of a repository's index for one snapshot, removed with its folder.
+struct TempIndex {
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+impl TempIndex {
+    fn copy_of(real: &Path) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "keel-checkpoint-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir)
+            .map_err(|err| format!("Could not make a temporary index: {err}"))?;
+        let temp = Self {
+            file: dir.join("index"),
+            dir,
+        };
+        // The time first: if the index is replaced between the two reads, the
+        // copy is newer than its date says, and git only checks more files.
+        let modified = std::fs::metadata(real).and_then(|meta| meta.modified());
+        match std::fs::read(real) {
+            Ok(bytes) => {
+                std::fs::write(&temp.file, bytes)
+                    .map_err(|err| format!("Could not copy the index: {err}"))?;
+                // Git trusts a file's cached stat only when the file is older
+                // than the index that cached it ("racily clean"). A copy dated
+                // now would vouch for files changed in the same second as the
+                // real index was written; dated the same, it judges the same.
+                let modified =
+                    modified.map_err(|err| format!("Could not read the index's date: {err}"))?;
+                std::fs::File::options()
+                    .write(true)
+                    .open(&temp.file)
+                    .and_then(|file| file.set_modified(modified))
+                    .map_err(|err| format!("Could not date the index copy: {err}"))?;
+            }
+            // Nothing ever staged: git starts from an empty index.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("Could not read the index: {err}")),
+        }
+        Ok(temp)
+    }
+}
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Snapshot {
+    commit: String,
+    tree: String,
+    /// HEAD's commit when it was taken; none before the first commit.
+    head: Option<String>,
+}
+
+fn snapshot(repo: &Repo, deadline: Instant) -> Result<Snapshot, String> {
+    let top = Path::new(&repo.top);
+    let temp = TempIndex::copy_of(&repo.index)?;
+    let added = git_run(
+        top,
+        &["add", "--all", "--ignore-errors"],
+        Some(&temp.file),
+        deadline,
+    )?;
+    // `--ignore-errors` carries on past a file it can't read — one another
+    // program holds open — and says so with status 1. That file keeps what
+    // the index had for it. Anything worse is 128.
+    if !matches!(added.status.code(), Some(0 | 1)) {
+        return Err(gone_or(user_err(&added.stderr), "add"));
+    }
+    let tree = full_oid(&stdout_ok(
+        git_run(top, &["write-tree"], Some(&temp.file), deadline)?,
+        "write-tree",
+    )?)?;
+    let head = git_run(
+        top,
+        &["rev-parse", "--verify", "-q", "HEAD^{commit}"],
+        None,
+        deadline,
+    )?;
+    let head = head
+        .status
+        .success()
+        .then(|| full_oid(&String::from_utf8_lossy(&head.stdout)).ok())
+        .flatten();
+    let mut args = vec!["-c", "commit.gpgSign=false", "commit-tree", tree.as_str()];
+    if let Some(head) = head.as_deref() {
+        args.extend(["-p", head]);
+    }
+    // Never signed: a signing prompt per turn would be absurd, and these
+    // commits go nowhere.
+    args.extend(["--no-gpg-sign", "-m", "Keel turn checkpoint"]);
+    let commit = full_oid(&stdout_ok(
+        git_run(top, &args, None, deadline)?,
+        "commit-tree",
+    )?)?;
+    Ok(Snapshot { commit, tree, head })
+}
+
+// ---- One snapshot per repository at a time ----------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Busy {
+    /// Go without rather than wait for someone else's snapshot to finish.
+    Skip,
+    /// Wait for it, then take one's own: for something you asked for.
+    Wait,
+}
+
+struct Finished {
+    started: Instant,
+    id: u64,
+    snapshot: Option<Snapshot>,
+}
+
+#[derive(Default)]
+struct Gate {
+    /// The snapshot being taken: when it started, and its number.
+    running: Option<(Instant, u64)>,
+    last: Option<Finished>,
+    next: u64,
+}
+
+struct Gates {
+    repos: Mutex<HashMap<String, Gate>>,
+    finished: Condvar,
+}
+
+fn gates() -> &'static Gates {
+    static GATES: OnceLock<Gates> = OnceLock::new();
+    GATES.get_or_init(|| Gates {
+        repos: Mutex::new(HashMap::new()),
+        finished: Condvar::new(),
+    })
+}
+
+/// A poisoned lock still holds the map; a panic elsewhere must not stop
+/// checkpoints for good.
+fn lock_repos(gates: &Gates) -> MutexGuard<'_, HashMap<String, Gate>> {
+    gates
+        .repos
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+fn repo_key(top: &str) -> String {
+    let key = top.replace('\\', "/").trim_end_matches('/').to_string();
+    if cfg!(windows) {
+        key.to_lowercase()
+    } else {
+        key
+    }
+}
+
+const BUSY: &str = "another checkpoint of this repository was still being taken";
+
+/// Clears a repository's running slot however the snapshot ends, panics
+/// included, so the repository is never left looking busy.
+struct Slot<'a> {
+    key: &'a str,
+    id: u64,
+    started: Instant,
+    snapshot: Option<Snapshot>,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let gates = gates();
+        let mut repos = lock_repos(gates);
+        if let Some(gate) = repos.get_mut(self.key) {
+            if gate.running.is_some_and(|(_, id)| id == self.id) {
+                gate.running = None;
+            }
+            gate.last = Some(Finished {
+                started: self.started,
+                id: self.id,
+                snapshot: self.snapshot.take(),
+            });
+        }
+        gates.finished.notify_all();
+    }
+}
+
+/// A snapshot of `repo` that began no more than `fresh` before this call:
+/// one just taken, one being taken (waited for), or a new one.
+fn take(repo: &Repo, fresh: Duration, busy: Busy, deadline: Instant) -> Result<Snapshot, String> {
+    let asked = Instant::now();
+    let key = repo_key(&repo.top);
+    let gates = gates();
+    let mut repos = lock_repos(gates);
+    let (id, started) = loop {
+        let gate = repos.entry(key.clone()).or_default();
+        if let Some(done) = &gate.last {
+            if done.started + fresh >= asked {
+                if let Some(snapshot) = &done.snapshot {
+                    return Ok(snapshot.clone());
+                }
+            }
+        }
+        let Some((started, running)) = gate.running else {
+            let id = gate.next;
+            gate.next += 1;
+            let started = Instant::now();
+            gate.running = Some((started, id));
+            break (id, started);
+        };
+        let shared = started + fresh >= asked;
+        if !shared && busy == Busy::Skip {
+            return Err(BUSY.into());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("git timed out".into());
+        }
+        repos = gates
+            .finished
+            .wait_timeout(repos, left)
+            .unwrap_or_else(|poison| poison.into_inner())
+            .0;
+        if shared {
+            // Whatever it found is this caller's answer too, a failure included.
+            let done = repos
+                .get(&key)
+                .and_then(|gate| gate.last.as_ref())
+                .filter(|done| done.id == running);
+            if let Some(done) = done {
+                return done
+                    .snapshot
+                    .clone()
+                    .ok_or_else(|| "the checkpoint taken at the same moment failed".into());
+            }
+        }
+    };
+    drop(repos);
+    let mut slot = Slot {
+        key: &key,
+        id,
+        started,
+        snapshot: None,
+    };
+    let result = snapshot(repo, deadline);
+    slot.snapshot = result.as_ref().ok().cloned();
+    drop(slot);
+    result
+}
+
+// ---- Taking one at a turn's edge -----------------------------------------------
+
+/// A turn's checkpoint, or why it has none.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkpoint {
+    /// The top of the work tree the folder is in; none outside one.
+    pub repo: Option<String>,
+    pub commit: Option<String>,
+    /// HEAD when it was taken. A turn whose HEAD moved made commits.
+    pub head: Option<String>,
+    /// Why there is no checkpoint, in a few words.
+    pub reason: Option<String>,
+}
+
+/// A checkpoint of the work tree `folder` is in, at a turn's start or end.
+/// Never an error: whatever stops it, the turn goes without one.
+#[tauri::command]
+pub async fn checkpoint_take(folder: String) -> Result<Checkpoint, String> {
+    crate::blocking::run(move || Ok(take_checkpoint(&folder))).await
+}
+
+fn take_checkpoint(folder: &str) -> Checkpoint {
+    let missing = |repo: Option<String>, reason: String| Checkpoint {
+        repo,
+        reason: Some(plain(reason)),
+        ..Checkpoint::default()
+    };
+    let Ok(folder) = crate::roots::require_inside(folder) else {
+        return missing(None, "the folder is outside the open projects".into());
+    };
+    let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
+    let repo = match locate(&folder, deadline) {
+        Ok(Some(repo)) => repo,
+        Ok(None) => return missing(None, "the folder isn't in a git work tree".into()),
+        Err(err) => return missing(None, err),
+    };
+    if let Some(op) = repo_operation(&repo.git_dir) {
+        return missing(Some(repo.top), format!("a {op} was in progress"));
+    }
+    match take(&repo, SHARE_WINDOW, Busy::Skip, deadline) {
+        Ok(snapshot) => Checkpoint {
+            repo: Some(repo.top),
+            commit: Some(snapshot.commit),
+            head: snapshot.head,
+            reason: None,
+        },
+        Err(err) => missing(Some(repo.top), err),
+    }
+}
+
+/// The top of the work tree a project folder is in, to match turns to it.
+#[tauri::command]
+pub async fn checkpoint_repo(root: String) -> Result<Option<String>, String> {
+    crate::blocking::run(move || {
+        let root = crate::roots::require_inside(&root)?;
+        Ok(locate(&root, Instant::now() + SNAPSHOT_TIMEOUT)?.map(|repo| repo.top))
+    })
+    .await
+}
+
+// ---- What a turn changed ---------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnFiles {
+    pub files: Vec<CommitFile>,
+    /// More files changed than are listed.
+    pub truncated: bool,
+}
+
+/// `diff-tree` between two snapshots, paths relative to `root` and only
+/// those under it. Submodules are left out: a snapshot holds only the commit
+/// they point at, and nothing here can put one back.
+fn tree_diff(
+    root: &Path,
+    extra: &[&str],
+    base: &str,
+    target: &str,
+    paths: &[&str],
+) -> Result<Output, String> {
+    let mut args = vec![
+        "diff-tree",
+        "-r",
+        "--relative",
+        "--ignore-submodules=all",
+        "--no-color",
+    ];
+    args.extend(extra);
+    args.extend([base, target]);
+    if !paths.is_empty() {
+        args.push("--");
+        args.extend(paths);
+    }
+    git(root, &args)
+}
+
+/// Every file that differs between two snapshots. `renames` pairs a deleted
+/// file with the added one it became; without, they stay two changes, which is
+/// what putting files back needs.
+fn changes(
+    root: &Path,
+    base: &str,
+    target: &str,
+    renames: bool,
+) -> Result<Vec<CommitFile>, String> {
+    let rename = if renames { "-M" } else { "--no-renames" };
+    let out = tree_diff(root, &["-z", rename, "--name-status"], base, target, &[])?;
+    if !out.status.success() {
+        return Err(gone_or(user_err(&out.stderr), "diff-tree"));
+    }
+    Ok(parse_name_status(&out.stdout))
+}
+
+fn numstat(root: &Path, base: &str, target: &str) -> HashMap<String, LineStat> {
+    tree_diff(root, &["-z", "-M", "--numstat"], base, target, &[])
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| parse_numstat(&out.stdout).into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// The work tree as it is now, as a tree object, through the same gate.
+fn now_tree(root: &Path) -> Result<String, String> {
+    let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
+    let repo = require_repo(root, deadline)?;
+    take(&repo, SHARE_WINDOW, Busy::Wait, deadline)
+        .map(|snapshot| snapshot.tree)
+        .map_err(|err| format!("Couldn't read the work tree: {}.", plain(err)))
+}
+
+/// The files a turn changed, start to end — or to now, without `rev`.
+#[tauri::command]
+pub async fn checkpoint_files(
+    root: String,
+    base: String,
+    rev: Option<String>,
+) -> Result<TurnFiles, String> {
+    crate::blocking::run(move || turn_files(root, base, rev)).await
+}
+
+fn turn_files(root: String, base: String, rev: Option<String>) -> Result<TurnFiles, String> {
+    let base = checked_oid(&base)?;
+    let rev = rev.as_deref().map(checked_oid).transpose()?;
+    let root = crate::roots::require(&root)?;
+    let target = match rev {
+        Some(rev) => rev.to_string(),
+        None => now_tree(&root)?,
+    };
+    let mut files = changes(&root, base, &target, true)?;
+    let stats = numstat(&root, base, &target);
+    let truncated = files.len() > MAX_TURN_FILES;
+    files.truncate(MAX_TURN_FILES);
+    for file in &mut files {
+        file.stat = stats.get(&file.path).copied();
+    }
+    Ok(TurnFiles { files, truncated })
+}
+
+/// One file as a turn changed it, start to end — or to now, without `rev`.
+#[tauri::command]
+pub async fn checkpoint_diff(
+    root: String,
+    base: String,
+    rev: Option<String>,
+    path: String,
+    orig_path: Option<String>,
+    context: Option<u32>,
+) -> Result<GitDiff, String> {
+    crate::blocking::run(move || turn_diff(root, base, rev, path, orig_path, context)).await
+}
+
+fn turn_diff(
+    root: String,
+    base: String,
+    rev: Option<String>,
+    path: String,
+    orig_path: Option<String>,
+    context: Option<u32>,
+) -> Result<GitDiff, String> {
+    let base = checked_oid(&base)?;
+    let rev = rev.as_deref().map(checked_oid).transpose()?;
+    let root = crate::roots::require(&root)?;
+    let rel = rel_arg(&root, &path)?;
+    let orig = orig_path
+        .filter(|p| !p.is_empty())
+        .map(|p| rel_arg(&root, &p))
+        .transpose()?;
+    let unified = unified_arg(context);
+    // Both names, so a rename is still found inside the narrowed diff.
+    let mut paths: Vec<&str> = orig.iter().map(String::as_str).collect();
+    paths.push(&rel);
+    let out = match rev {
+        Some(rev) => tree_diff(&root, &["-p", "-M", unified.as_str()], base, rev, &paths)?,
+        None => {
+            // Now, without a whole snapshot: a copy of the index with just
+            // these paths brought up to date, against the start.
+            let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
+            let repo = require_repo(&root, deadline)?;
+            let temp = TempIndex::copy_of(&repo.index)?;
+            let mut add = vec!["add", "--all", "--ignore-errors", "--"];
+            add.extend(&paths);
+            // A path gone from both the disk and the index matches nothing and
+            // git says so; the diff below shows it deleted all the same.
+            git_run(&root, &add, Some(&temp.file), deadline)?;
+            let mut args = vec![
+                "diff-index",
+                "--cached",
+                "-p",
+                "-M",
+                "--relative",
+                "--ignore-submodules=all",
+                "--no-color",
+                unified.as_str(),
+                base,
+                "--",
+            ];
+            args.extend(&paths);
+            git_run(&root, &args, Some(&temp.file), deadline)?
+        }
+    };
+    let raw = stdout_ok(out, "diff")?;
+    Ok(parse_diff(&crate::git::redact_git_output(&raw), &rel))
+}
+
+// ---- Taking a turn back -------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rewound {
+    /// A checkpoint of the files just before, for undoing the rewind.
+    pub safety: String,
+    /// Every file put back or taken away.
+    pub paths: Vec<String>,
+    pub restored: u32,
+    pub removed: u32,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Restored {
+    pub restored: u32,
+    pub removed: u32,
+}
+
+fn count(items: &[String]) -> u32 {
+    u32::try_from(items.len()).unwrap_or(u32::MAX)
+}
+
+/// Make every path in `scope` that differs between the snapshots `source` and
+/// `now` the way `source` has it. A file only `now` has goes to the Recycle
+/// Bin; any other is written back from `source`. Working-tree files only:
+/// HEAD, the index and commits are left as they are.
+fn make_match(
+    root: &Path,
+    source: &str,
+    now: &str,
+    scope: &HashSet<String>,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut restore = Vec::new();
+    let mut remove = Vec::new();
+    for change in changes(root, source, now, false)? {
+        if !scope.contains(&change.path) {
+            continue;
+        }
+        if change.status == "added" {
+            remove.push(change.path);
+        } else {
+            restore.push(change.path);
+        }
+    }
+    if !restore.is_empty() {
+        let from = format!("--source={source}");
+        // `--worktree` alone: the index stays as it was.
+        git_ok_paths(root, &["restore", &from, "--worktree"], &restore)?;
+    }
+    for rel in &remove {
+        if std::fs::symlink_metadata(root.join(normalize_rel(rel)?)).is_ok() {
+            crate::trash::remove_rel(root, rel)?;
+            prune_empty_parents(root, rel);
+        }
+    }
+    Ok((restore, remove))
+}
+
+/// Folders a removed file leaves empty go too: git never kept them, so they
+/// came with the file. `remove_dir` only ever takes an empty folder.
+fn prune_empty_parents(root: &Path, rel: &str) {
+    let mut dir = Path::new(rel).parent();
+    while let Some(parent) = dir.filter(|parent| !parent.as_os_str().is_empty()) {
+        if std::fs::remove_dir(root.join(parent)).is_err() {
+            break;
+        }
+        dir = parent.parent();
+    }
+}
+
+/// Put what a turn changed back to how it was at the turn's start: every
+/// file, or only `paths`. A checkpoint is taken first, so it can be undone.
+#[tauri::command]
+pub async fn checkpoint_rewind(
+    root: String,
+    base: String,
+    rev: Option<String>,
+    paths: Option<Vec<String>>,
+) -> Result<Rewound, String> {
+    crate::blocking::run(move || rewind(root, base, rev, paths)).await
+}
+
+fn ready_to_write(root: &Path) -> Result<(Repo, Instant), String> {
+    let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
+    let repo = require_repo(root, deadline)?;
+    if let Some(op) = repo_operation(&repo.git_dir) {
+        return Err(format!("A {op} is in progress. Finish or abort it first."));
+    }
+    Ok((repo, deadline))
+}
+
+fn rewind(
+    root: String,
+    base: String,
+    rev: Option<String>,
+    paths: Option<Vec<String>>,
+) -> Result<Rewound, String> {
+    let base = checked_oid(&base)?;
+    let rev = rev.as_deref().map(checked_oid).transpose()?;
+    let root = crate::roots::require(&root)?;
+    let only = paths.map(|paths| rels(&root, &paths)).transpose()?;
+    let (repo, deadline) = ready_to_write(&root)?;
+    // Nothing is touched until there is a way back. Fresh: one taken a moment
+    // ago would miss whatever changed in that moment.
+    let safety = take(&repo, Duration::ZERO, Busy::Wait, deadline).map_err(|err| {
+        format!(
+            "Couldn't take a checkpoint to undo from ({}), so nothing was changed.",
+            plain(err)
+        )
+    })?;
+    // What the turn changed: start to end, or to now when its end has none.
+    let scope: HashSet<String> = match only {
+        Some(paths) => paths.into_iter().collect(),
+        None => changes(&root, base, rev.unwrap_or(&safety.commit), false)?
+            .into_iter()
+            .map(|file| file.path)
+            .collect(),
+    };
+    let (restore, remove) = make_match(&root, base, &safety.tree, &scope)?;
+    Ok(Rewound {
+        safety: safety.commit,
+        restored: count(&restore),
+        removed: count(&remove),
+        paths: restore.into_iter().chain(remove).collect(),
+    })
+}
+
+/// Undo a rewind: put `paths` back to how the checkpoint taken before it had them.
+#[tauri::command]
+pub async fn checkpoint_undo(
+    root: String,
+    safety: String,
+    paths: Vec<String>,
+) -> Result<Restored, String> {
+    crate::blocking::run(move || undo(root, safety, paths)).await
+}
+
+fn undo(root: String, safety: String, paths: Vec<String>) -> Result<Restored, String> {
+    let safety = checked_oid(&safety)?;
+    let root = crate::roots::require(&root)?;
+    let scope: HashSet<String> = rels(&root, &paths)?.into_iter().collect();
+    let (repo, deadline) = ready_to_write(&root)?;
+    let now = take(&repo, Duration::ZERO, Busy::Wait, deadline)
+        .map_err(|err| format!("Couldn't read the work tree: {}.", plain(err)))?;
+    let (restore, remove) = make_match(&root, safety, &now.tree, &scope)?;
+    Ok(Restored {
+        restored: count(&restore),
+        removed: count(&remove),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!(
+                "keel-checkpoint-test-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("temp project");
+            Self(crate::paths::canonicalize_dir(&dir).expect("canonical"))
+        }
+
+        fn root(&self) -> String {
+            self.0.to_string_lossy().into_owned()
+        }
+
+        fn write(&self, rel: &str, text: &str) {
+            let path = self.0.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, text).unwrap();
+        }
+
+        fn read(&self, rel: &str) -> Option<String> {
+            std::fs::read_to_string(self.0.join(rel)).ok()
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let out = git(&self.0, args).expect("git");
+            assert!(out.status.success(), "{args:?}: {}", user_err(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+
+        /// A repository with settings that make tests mean the same everywhere.
+        fn repo(label: &str) -> Self {
+            let scratch = Self::new(label);
+            scratch.git(&["init", "--quiet", "-b", "main"]);
+            for (key, value) in [
+                ("user.name", "Test"),
+                ("user.email", "test@example.com"),
+                ("core.autocrlf", "false"),
+                ("core.fsmonitor", "false"),
+                ("commit.gpgSign", "false"),
+            ] {
+                scratch.git(&["config", key, value]);
+            }
+            crate::roots::register(&scratch.0).expect("register");
+            scratch
+        }
+
+        fn commit_all(&self, message: &str) {
+            self.git(&["add", "--all"]);
+            self.git(&["commit", "--quiet", "-m", message]);
+        }
+
+        /// Everything about the repository a checkpoint must leave alone.
+        fn untouchables(&self) -> Vec<String> {
+            vec![
+                self.git(&["rev-parse", "HEAD"]),
+                self.git(&["ls-files", "--stage"]),
+                self.git(&["status", "--porcelain=v1", "--untracked-files=all"]),
+                self.git(&["for-each-ref"]),
+                self.git(&["log", "--all", "--format=%H"]),
+                self.git(&["reflog", "--format=%H"]),
+                self.git(&["stash", "list"]),
+            ]
+        }
+
+        fn checkpoint(&self) -> Checkpoint {
+            // Each one fresh, not shared with the one a moment ago.
+            forget(&self.0);
+            take_checkpoint(&self.root())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Tests take checkpoints of one repository in quick succession; each
+    /// wants the work tree as it is, not one shared from a moment before.
+    fn forget(folder: &Path) {
+        let repo = locate(folder, Instant::now() + SNAPSHOT_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        lock_repos(gates()).remove(&repo_key(&repo.top));
+    }
+
+    fn paths_of(files: &[CommitFile]) -> Vec<(String, String)> {
+        let mut out: Vec<_> = files
+            .iter()
+            .map(|file| (file.path.clone(), file.status.clone()))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_snapshot_holds_the_work_tree_and_touches_nothing() {
+        let repo = Scratch::repo("snapshot");
+        repo.write(".gitignore", "ignored.txt\nbuild/\n");
+        repo.write("a.txt", "one\n");
+        repo.write("b.txt", "bee\n");
+        repo.commit_all("first");
+        repo.write("a.txt", "one\ntwo\n");
+        repo.write("staged.txt", "staged\n");
+        repo.git(&["add", "staged.txt"]);
+        repo.write("new.txt", "fresh\n");
+        repo.write("deep/er/new.txt", "deeper\n");
+        repo.write("ignored.txt", "secret\n");
+        repo.write("build/out.bin", "junk\n");
+        std::fs::remove_file(repo.0.join("b.txt")).unwrap();
+        let before = repo.untouchables();
+
+        let checkpoint = repo.checkpoint();
+        let commit = checkpoint.commit.clone().expect("a checkpoint");
+        assert_eq!(checkpoint.reason, None);
+        assert_eq!(
+            repo_key(checkpoint.repo.as_deref().unwrap()),
+            repo_key(&repo.root())
+        );
+
+        let listed = repo.git(&["ls-tree", "-r", "--name-only", &commit]);
+        let listed: Vec<&str> = listed.lines().collect();
+        assert_eq!(
+            listed,
+            vec![
+                ".gitignore",
+                "a.txt",
+                "deep/er/new.txt",
+                "new.txt",
+                "staged.txt"
+            ]
+        );
+        assert_eq!(
+            repo.git(&["show", &format!("{commit}:a.txt")]),
+            "one\ntwo\n"
+        );
+        // Its parent is HEAD, and HEAD is what the checkpoint says it was.
+        let head = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+        assert_eq!(repo.git(&["rev-parse", &format!("{commit}^")]).trim(), head);
+        assert_eq!(checkpoint.head.as_deref(), Some(head.as_str()));
+        // Index, HEAD, refs, log, reflog, stash and status: all as they were.
+        assert_eq!(repo.untouchables(), before);
+        assert!(!repo.git(&["for-each-ref"]).contains(&commit));
+    }
+
+    #[test]
+    fn a_repository_with_no_commits_still_gets_a_checkpoint() {
+        let repo = Scratch::repo("unborn");
+        repo.write("a.txt", "one\n");
+        let checkpoint = repo.checkpoint();
+        let commit = checkpoint.commit.expect("a checkpoint");
+        assert_eq!(checkpoint.head, None);
+        assert_eq!(
+            repo.git(&["ls-tree", "-r", "--name-only", &commit]).trim(),
+            "a.txt"
+        );
+        // Still nothing staged and no commit on the branch.
+        assert_eq!(repo.git(&["ls-files"]), "");
+        assert!(git(&repo.0, &["rev-parse", "--verify", "-q", "HEAD"])
+            .unwrap()
+            .stdout
+            .is_empty());
+    }
+
+    #[test]
+    fn the_index_copy_keeps_the_real_ones_date() {
+        let repo = Scratch::repo("copy-date");
+        repo.write("a.txt", "one\n");
+        repo.commit_all("first");
+        let located = locate(&repo.0, Instant::now() + SNAPSHOT_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        let real = std::fs::metadata(&located.index)
+            .unwrap()
+            .modified()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let copy = TempIndex::copy_of(&located.index).unwrap();
+        assert_eq!(
+            std::fs::metadata(&copy.file).unwrap().modified().unwrap(),
+            real
+        );
+        assert_eq!(
+            std::fs::read(&copy.file).unwrap(),
+            std::fs::read(&located.index).unwrap()
+        );
+        let dir = copy.dir.clone();
+        drop(copy);
+        assert!(!dir.exists(), "the temporary index is cleaned up");
+    }
+
+    /// The stat cache is what keeps a snapshot of a big repository cheap. To
+    /// show git used it rather than reading every file again, one file is
+    /// changed behind its back — same size, same date — and the snapshot
+    /// must not notice, while a file changed in the open must.
+    #[test]
+    fn a_big_repository_is_not_read_again_file_by_file() {
+        let repo = Scratch::repo("stat-cache");
+        // Compare only what is portable: the date to the second and the size.
+        repo.git(&["config", "core.checkStat", "minimal"]);
+        repo.git(&["config", "core.trustctime", "false"]);
+        let past = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let count = 3000;
+        for i in 0..count {
+            let rel = format!("src/dir{}/file{i:05}.txt", i % 30);
+            repo.write(&rel, "aaaa\n");
+            std::fs::File::options()
+                .write(true)
+                .open(repo.0.join(&rel))
+                .unwrap()
+                .set_modified(past)
+                .unwrap();
+        }
+        repo.commit_all("many files");
+
+        // Behind git's back: same size, date put back.
+        let sneaky = "src/dir1/file00001.txt";
+        repo.write(sneaky, "bbbb\n");
+        std::fs::File::options()
+            .write(true)
+            .open(repo.0.join(sneaky))
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        // In the open.
+        let open = "src/dir2/file00002.txt";
+        repo.write(open, "changed for real\n");
+
+        let started = Instant::now();
+        let commit = repo.checkpoint().commit.expect("a checkpoint");
+        eprintln!("snapshot of {count} files took {:?}", started.elapsed());
+        assert_eq!(
+            repo.git(&["show", &format!("{commit}:{open}")]),
+            "changed for real\n"
+        );
+        assert_eq!(
+            repo.git(&["show", &format!("{commit}:{sneaky}")]),
+            "aaaa\n",
+            "git hashed a file its stat cache vouched for"
+        );
+    }
+
+    #[test]
+    fn a_turn_lists_what_changed_start_to_end_and_to_now() {
+        let repo = Scratch::repo("turn-files");
+        repo.write("a.txt", "one\ntwo\nthree\n");
+        repo.write("b.txt", "bee\n");
+        repo.write(
+            "old-name.txt",
+            "a file long enough to be found again after a rename\n",
+        );
+        repo.commit_all("first");
+        repo.write("untracked-before.txt", "was here\n");
+        let start = repo.checkpoint().commit.unwrap();
+
+        repo.write("a.txt", "one\nTWO\nthree\nfour\n");
+        std::fs::remove_file(repo.0.join("b.txt")).unwrap();
+        repo.write("made.txt", "new\n");
+        std::fs::rename(repo.0.join("old-name.txt"), repo.0.join("new-name.txt")).unwrap();
+        repo.write("untracked-before.txt", "was here, then edited\n");
+        let end = repo.checkpoint().commit.unwrap();
+
+        let files = turn_files(repo.root(), start.clone(), Some(end.clone())).unwrap();
+        assert!(!files.truncated);
+        assert_eq!(
+            paths_of(&files.files),
+            vec![
+                ("a.txt".into(), "modified".into()),
+                ("b.txt".into(), "deleted".into()),
+                ("made.txt".into(), "added".into()),
+                ("new-name.txt".into(), "renamed".into()),
+                ("untracked-before.txt".into(), "modified".into()),
+            ]
+        );
+        let a = files
+            .files
+            .iter()
+            .find(|file| file.path == "a.txt")
+            .unwrap();
+        let stat = a.stat.unwrap();
+        assert_eq!((stat.added, stat.removed), (2, 1));
+        let renamed = files
+            .files
+            .iter()
+            .find(|file| file.path == "new-name.txt")
+            .unwrap();
+        assert_eq!(renamed.orig_path.as_deref(), Some("old-name.txt"));
+
+        // While the turn runs: start to now, untracked files included.
+        repo.write("later.txt", "after the end\n");
+        forget(&repo.0);
+        let now = turn_files(repo.root(), start.clone(), None).unwrap();
+        assert!(now.files.iter().any(|file| file.path == "later.txt"));
+
+        let diff = turn_diff(
+            repo.root(),
+            start.clone(),
+            Some(end),
+            "a.txt".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        let added: Vec<_> = diff.hunks[0]
+            .lines
+            .iter()
+            .filter(|line| line.kind == "add")
+            .map(|line| line.text.as_str())
+            .collect();
+        assert_eq!(added, vec!["TWO", "four"]);
+
+        // To now, one file: a file new since the start shows whole, and one
+        // gone from disk and index shows deleted.
+        let fresh = turn_diff(
+            repo.root(),
+            start.clone(),
+            None,
+            "later.txt".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(fresh.hunks[0].lines[0].text, "after the end");
+        let gone = turn_diff(repo.root(), start, None, "b.txt".into(), None, None).unwrap();
+        assert_eq!(gone.hunks[0].lines[0].kind, "del");
+    }
+
+    #[test]
+    fn a_project_inside_a_repository_sees_only_its_own_files() {
+        let repo = Scratch::repo("nested");
+        repo.write("app/main.txt", "main\n");
+        repo.write("other/side.txt", "side\n");
+        repo.commit_all("first");
+        let app = repo.0.join("app");
+        crate::roots::register(&app).unwrap();
+        let app_root = app.to_string_lossy().into_owned();
+        forget(&app);
+        let start = take_checkpoint(&app_root).commit.unwrap();
+        repo.write("app/main.txt", "main, edited\n");
+        repo.write("other/side.txt", "side, edited\n");
+        forget(&app);
+        let end = take_checkpoint(&app_root).commit.unwrap();
+
+        let files = turn_files(app_root.clone(), start.clone(), Some(end.clone())).unwrap();
+        assert_eq!(
+            paths_of(&files.files),
+            vec![("main.txt".into(), "modified".into())]
+        );
+        let rewound = rewind(app_root, start, Some(end), None).unwrap();
+        assert_eq!(rewound.paths, vec!["main.txt".to_string()]);
+        assert_eq!(repo.read("app/main.txt").unwrap(), "main\n");
+        assert_eq!(repo.read("other/side.txt").unwrap(), "side, edited\n");
+    }
+
+    #[test]
+    fn rewinding_puts_back_what_the_turn_changed_and_undo_puts_it_again() {
+        let repo = Scratch::repo("rewind");
+        repo.write("a.txt", "one\n");
+        repo.write("b.txt", "bee\n");
+        repo.write("c.txt", "sea\n");
+        repo.write("d.txt", "dee\n");
+        repo.commit_all("first");
+        repo.write("u.txt", "untracked at the start\n");
+        repo.write("staged.txt", "staged at the start\n");
+        repo.git(&["add", "staged.txt"]);
+        let start = repo.checkpoint();
+        let start_commit = start.commit.clone().unwrap();
+
+        // The turn: edits, a deletion, new files in a new folder, an edit to a
+        // file untracked at the start, and a commit of its own.
+        repo.write("a.txt", "one, edited\n");
+        std::fs::remove_file(repo.0.join("b.txt")).unwrap();
+        repo.write("made/deep/x.txt", "made by the turn\n");
+        repo.write("u.txt", "untracked, edited\n");
+        repo.write("c.txt", "sea, committed by the agent\n");
+        repo.git(&["add", "c.txt"]);
+        repo.git(&["commit", "--quiet", "-m", "agent commit"]);
+        let end = repo.checkpoint();
+        let end_commit = end.commit.clone().unwrap();
+        assert_ne!(start.head, end.head, "the turn moved HEAD");
+
+        // After the turn, you edit a file it never touched.
+        repo.write("d.txt", "dee, yours\n");
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let index = repo.git(&["ls-files", "--stage"]);
+
+        let rewound = rewind(repo.root(), start_commit.clone(), Some(end_commit), None).unwrap();
+        assert_eq!(repo.read("a.txt").unwrap(), "one\n");
+        assert_eq!(repo.read("b.txt").unwrap(), "bee\n");
+        assert_eq!(repo.read("u.txt").unwrap(), "untracked at the start\n");
+        assert_eq!(repo.read("c.txt").unwrap(), "sea\n");
+        assert!(
+            !repo.0.join("made").exists(),
+            "the new folder went with its file"
+        );
+        assert_eq!(repo.read("d.txt").unwrap(), "dee, yours\n");
+        assert_eq!(repo.read("staged.txt").unwrap(), "staged at the start\n");
+        // Working-tree files only: the agent's commit and the index stay.
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(repo.git(&["ls-files", "--stage"]), index);
+        assert_eq!((rewound.restored, rewound.removed), (4, 1));
+
+        // Undo puts back exactly what the rewind changed.
+        forget(&repo.0);
+        let undone = undo(repo.root(), rewound.safety.clone(), rewound.paths.clone()).unwrap();
+        assert_eq!((undone.restored, undone.removed), (4, 1));
+        assert_eq!(repo.read("a.txt").unwrap(), "one, edited\n");
+        assert_eq!(repo.read("b.txt"), None);
+        assert_eq!(repo.read("made/deep/x.txt").unwrap(), "made by the turn\n");
+        assert_eq!(repo.read("u.txt").unwrap(), "untracked, edited\n");
+        assert_eq!(repo.read("c.txt").unwrap(), "sea, committed by the agent\n");
+        assert_eq!(repo.read("d.txt").unwrap(), "dee, yours\n");
+        assert_eq!(repo.git(&["ls-files", "--stage"]), index);
+    }
+
+    #[test]
+    fn one_file_goes_back_and_nothing_else_moves() {
+        let repo = Scratch::repo("restore-one");
+        repo.write("a.txt", "one\n");
+        repo.write("b.txt", "bee\n");
+        repo.commit_all("first");
+        let start = repo.checkpoint().commit.unwrap();
+        repo.write("a.txt", "one, edited\n");
+        repo.write("b.txt", "bee, edited\n");
+        repo.write("new.txt", "new\n");
+
+        // A turn still without an end: measured to now.
+        forget(&repo.0);
+        let one = rewind(repo.root(), start.clone(), None, Some(vec!["a.txt".into()])).unwrap();
+        assert_eq!(one.paths, vec!["a.txt".to_string()]);
+        assert_eq!(repo.read("a.txt").unwrap(), "one\n");
+        assert_eq!(repo.read("b.txt").unwrap(), "bee, edited\n");
+        forget(&repo.0);
+        let made = rewind(repo.root(), start, None, Some(vec!["new.txt".into()])).unwrap();
+        assert_eq!((made.restored, made.removed), (0, 1));
+        assert!(!repo.0.join("new.txt").exists());
+        assert_eq!(repo.read("b.txt").unwrap(), "bee, edited\n");
+    }
+
+    #[test]
+    fn a_merge_halfway_gets_no_checkpoint_and_no_rewind() {
+        let repo = Scratch::repo("merge");
+        repo.write("a.txt", "base\n");
+        repo.commit_all("base");
+        let start = repo.checkpoint().commit.unwrap();
+        repo.git(&["checkout", "--quiet", "-b", "other"]);
+        repo.write("a.txt", "theirs\n");
+        repo.commit_all("theirs");
+        repo.git(&["checkout", "--quiet", "main"]);
+        repo.write("a.txt", "ours\n");
+        repo.commit_all("ours");
+        let _ = git(&repo.0, &["merge", "--quiet", "other"]);
+
+        let checkpoint = repo.checkpoint();
+        assert_eq!(checkpoint.commit, None);
+        assert_eq!(
+            checkpoint.reason.as_deref(),
+            Some("a merge was in progress")
+        );
+        assert!(checkpoint.repo.is_some());
+        let err = rewind(repo.root(), start, None, None).unwrap_err();
+        assert!(err.contains("merge is in progress"), "{err}");
+    }
+
+    #[test]
+    fn no_repository_and_a_bare_one_get_no_checkpoint() {
+        let plain_dir = Scratch::new("no-repo");
+        crate::roots::register(&plain_dir.0).unwrap();
+        let checkpoint = take_checkpoint(&plain_dir.root());
+        assert_eq!(checkpoint.commit, None);
+        assert_eq!(checkpoint.repo, None);
+        assert!(checkpoint.reason.is_some());
+
+        let bare = Scratch::new("bare");
+        bare.git(&["init", "--quiet", "--bare"]);
+        crate::roots::register(&bare.0).unwrap();
+        assert_eq!(take_checkpoint(&bare.root()).commit, None);
+
+        // A folder no project holds is not looked at at all.
+        let stray = Scratch::new("stray");
+        let refused = take_checkpoint(&stray.root());
+        assert_eq!(refused.commit, None);
+        assert!(refused.reason.unwrap().contains("outside"));
+    }
+
+    #[test]
+    fn a_snapshot_out_of_time_gives_up_and_cleans_up() {
+        let repo = Scratch::repo("timeout");
+        repo.write("a.txt", "one\n");
+        repo.commit_all("first");
+        let located = locate(&repo.0, Instant::now() + SNAPSHOT_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        let err = snapshot(&located, Instant::now()).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert_eq!(plain(err), "git took too long");
+        // Out of time before it began, a turn's checkpoint says why.
+        let before = repo.untouchables();
+        assert!(take(&located, SHARE_WINDOW, Busy::Skip, Instant::now()).is_err());
+        assert_eq!(repo.untouchables(), before);
+    }
+
+    #[test]
+    fn a_busy_repository_is_skipped_or_shared_never_queued() {
+        let repo = Scratch::repo("busy");
+        repo.write("a.txt", "one\n");
+        repo.commit_all("first");
+        let located = locate(&repo.0, Instant::now() + SNAPSHOT_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        let key = repo_key(&located.top);
+
+        // Someone else's snapshot, started two seconds ago and still going.
+        {
+            let mut repos = lock_repos(gates());
+            let gate = repos.entry(key.clone()).or_default();
+            gate.last = None;
+            gate.running = Some((Instant::now() - Duration::from_secs(2), 900));
+        }
+        let started = Instant::now();
+        let err = take(
+            &located,
+            SHARE_WINDOW,
+            Busy::Skip,
+            started + SNAPSHOT_TIMEOUT,
+        )
+        .unwrap_err();
+        assert_eq!(err, BUSY);
+        assert!(started.elapsed() < Duration::from_millis(500), "it waited");
+        // Asked for, it waits — but never past its deadline.
+        let err = take(
+            &located,
+            SHARE_WINDOW,
+            Busy::Wait,
+            Instant::now() + Duration::from_millis(50),
+        )
+        .unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+
+        // One that started just now is shared when it finishes.
+        {
+            let mut repos = lock_repos(gates());
+            let gate = repos.entry(key.clone()).or_default();
+            gate.running = Some((Instant::now(), 901));
+        }
+        let waiter = {
+            let top = located.top.clone();
+            let git_dir = located.git_dir.clone();
+            let index = located.index.clone();
+            std::thread::spawn(move || {
+                let repo = Repo {
+                    top,
+                    git_dir,
+                    index,
+                };
+                take(
+                    &repo,
+                    SHARE_WINDOW,
+                    Busy::Skip,
+                    Instant::now() + SNAPSHOT_TIMEOUT,
+                )
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        let shared = Snapshot {
+            commit: "a".repeat(40),
+            tree: "b".repeat(40),
+            head: None,
+        };
+        drop(Slot {
+            key: &key,
+            id: 901,
+            started: Instant::now(),
+            snapshot: Some(shared),
+        });
+        let got = waiter.join().unwrap().unwrap();
+        assert_eq!(got.commit, "a".repeat(40));
+        assert!(lock_repos(gates()).get(&key).unwrap().running.is_none());
+        lock_repos(gates()).remove(&key);
+    }
+
+    #[test]
+    fn a_checkpoint_git_has_collected_says_so() {
+        let repo = Scratch::repo("gone");
+        repo.write("a.txt", "one\n");
+        repo.commit_all("first");
+        let err = turn_files(repo.root(), "1234567".into(), Some("abcdef0".into())).unwrap_err();
+        assert!(err.contains("no longer"), "{err}");
+        assert!(turn_files(repo.root(), "--output=x".into(), None).is_err());
+    }
+}

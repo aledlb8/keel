@@ -11,6 +11,7 @@ mod assistant_queue;
 mod assistant_report;
 mod backups;
 mod blocking;
+mod checkpoint;
 mod git;
 mod git_ops;
 mod grep;
@@ -174,6 +175,12 @@ pub fn run() {
             git_ops::git_remotes,
             git_ops::git_init,
             git_ops::git_apply_lines,
+            checkpoint::checkpoint_take,
+            checkpoint::checkpoint_repo,
+            checkpoint::checkpoint_files,
+            checkpoint::checkpoint_diff,
+            checkpoint::checkpoint_rewind,
+            checkpoint::checkpoint_undo,
             usage::usage_fetch,
             vpn::vpn_snapshot,
             vpn::vpn_connect,
