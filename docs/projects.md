@@ -42,8 +42,10 @@ terminal lists, peek, the away history, the activity trail, **Send to several
 panes…**, the **Send to agent** picker, **Send when it finishes…**, the restore
 count, hand-off, pop-out and windows of their own (parking brings its screens
 home, and a parked deck never goes on one). A hand-off that was waiting for notes
-when its project was parked stops before opening anything: "web was parked, so
-the handoff stopped before opening anything. Wake it and hand off again." The
+when its project was parked stops before opening anything: "_project_ was
+parked, so the handoff stopped before opening anything. Wake it and hand off
+again." The usage meter doesn't count a parked project's panes as running CLIs.
+The
 main agent sees the project as parked and can't type into it or open a pane
 there.
 
@@ -78,8 +80,8 @@ the layout file:
 | File | What |
 | --- | --- |
 | `keel-launch-1.json` … `-3` | The file each of the last three launches opened, newest first. Skipped when it is the same as the newest. |
-| `keel-day-YYYY-MM-DD.json` | The file as it stood before the first save of each UTC day, for the last seven days. |
-| `keel-replaced-<ms>.json` | The layout a restore or **Start empty** replaced, unless another backup already holds it byte for byte. The last three are kept, and so is the first one a launch replaced, so trying several backups in a row never loses the layout you had before; the dialog marks these **Replaced by a restore**. |
+| `keel-day-YYYY-MM-DD.json` | The file as it stood before the first save of each UTC day, for the last seven days. Today's is never pruned, and one dated after today (a clock set back) goes first. |
+| `keel-replaced-<ms>.json` | The layout a restore or **Start empty** replaced, unless another backup already holds it byte for byte. The last three are kept, and, until Keel quits, so is the one holding the first layout this launch replaced, so trying several backups in a row never loses the layout you had before; the dialog marks these **Replaced by a restore**. |
 
 Each keeps the time its layout was last saved. **Restore a backup** lists them
 by that time with their project count, and **Open the backups folder**. Picking
@@ -88,8 +90,9 @@ restarts, and agents pick up their conversations as they do at launch.
 
 When `keel.json` can't be read at launch, Keel moves it aside as
 `keel.json.broken-<seconds>` and pauses saving; the newest three such files are
-kept, for up to thirty days. When `keel.json` is simply gone, the panel says
-"keel.json is missing from the config folder." and names no broken file. The
+kept, for up to thirty days, and the one just moved aside never goes. The panel
+names a broken file only when this launch moved it aside; when `keel.json` is
+simply gone, it says "keel.json is missing from the config folder." The
 recovery panel says what happened and offers **Restore the most recent backup** (with when it was saved
 and its project count), **Choose another backup (3)**, **Retry** when the file is
 still there, and **Start empty**, which keeps the previous layout as a backup.
