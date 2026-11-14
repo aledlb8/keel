@@ -25,10 +25,13 @@ otherwise gets them. Every one of these can be rebound under **Help › Keyboard
 shortcuts**. A key a shortcut took stays the shortcut's until you let it go:
 holding it acts once, and its repeats do nothing, even when the shortcut moved
 you to another pane or window. While the deck overview is open, the pane
-shortcuts (close, fullscreen, splits, moving and focusing panes, rename, the
-pane's menu) do nothing and don't reach the hidden terminal either; a deck
-number, Back and `F8` leave the overview as before. In a diff, `Alt+↑/↓` and
-`F7` step through the changes rather than moving the focus.
+shortcuts (close, fullscreen, splits, **Even out every split**, moving and
+focusing panes, the editor's next and previous file, **Send the next key to the
+terminal**, **Send a message when the agent finishes**, rename, the pane's menu)
+do nothing and don't reach the hidden terminal either; a deck number,
+`Alt+1…9`, Back and Forward, `F8` and `Ctrl+Shift+T` leave the overview and act.
+In a diff, `Alt+↑/↓`, `F7` and `Shift+F7` step through the changes rather than
+moving the focus.
 
 The terminal's right-click menu has **Copy**, **Open in editor** (when the
 selection holds a path), **Paste**, **Select all**, **Find in scrollback**,
@@ -53,18 +56,21 @@ Hovering a link says what a click will do ("Ctrl+click to open in the editor", "
 | --- | --- |
 | A web address, or an `http`/`https` OSC 8 link | In the default browser. Other OSC 8 schemes are ignored, except `file:`, which is a path. |
 | A path to a file in any open project | In Keel's editor, at the line and column, switching to the project if needed. From a screen window it opens in the main window. |
-| A path to a file outside every open project | In the default program only for text, Markdown, logs, JSON, YAML, TOML, CSV, PDF, pictures, sound and video; anything else is shown in its folder in Explorer. The hover hint says which. |
+| A path to a file outside every open project | In the default program only for text, Markdown, logs, CSV/TSV, JSON/JSONL, YAML, TOML, PDF, PNG, JPEG, GIF, WebP and BMP pictures, sound and video; anything else (HTML, SVG and XML included) is shown in its folder in Explorer. The hover hint says which. |
 
-A path becomes a link only when the file exists and Keel can open it: inside an
-open project, or within your user folder (the system opener's reach); folders
-never do. A `file:` link or a selected path pointing elsewhere says that Keel
-only opens files in your projects and your user folder. Relative paths
+A path becomes a link only when the file exists, is not a folder, and Keel can
+open it: inside an open project, or, judged by its real path, within the system
+opener's reach (your home folder, AppData, Documents, Desktop and Downloads), so
+a file on another drive or under Program Files is not underlined. A `file:` link
+or a selected path pointing elsewhere says "Keel only opens files in your
+projects and your user folder". Relative paths
 are looked for in the shell's folder, then the project's. The forms recognised
 include `src/lib/tree.ts:42:7`, `Foo.cs(12,3)`, `a.ts#L12` and `#L12-L20`,
 `Update(src/a.ts)` and `@src/a.ts`, Markdown links, Python, .NET, Node and Rust
 error locations, `~/` paths, Git Bash `/c/Users/…` and WSL `/mnt/d/…` paths, and
 quoted paths with spaces. Times, versions, `localhost:3000`, dates and network
-shares are never taken for paths. Only the row under the pointer is read (a
+shares are never taken for paths, nor is anything on a mapped network drive or
+reached through a link or junction that leads to one. Only the row under the pointer is read (a
 soft-wrapped line whole); a line an agent's own screen broke in two can't be
 joined. **Open in editor** in the right-click menu opens a selected path the
 same way.
@@ -103,10 +109,11 @@ every window at once, each refitting once.
 
 | Part | File |
 | --- | --- |
-| Copy, paste and Shift+Enter | `src/lib/terminalKeys.ts`, `src/components/TerminalSurface.tsx` |
+| Copy, paste and Shift+Enter | `src/lib/terminalKeys.ts`, `src/lib/clipboardPaste.ts`, `src/components/TerminalSurface.tsx` |
 | Find keys | `src/lib/terminalFind.ts` |
 | Send the next key | `src/lib/passKey.ts` |
-| Reload and zoom keys | `src/lib/appShortcuts.ts`, `src/components/ZoomHint.tsx` |
+| Reload and zoom keys, keys under the overview | `src/lib/appShortcuts.ts`, `src/components/ZoomHint.tsx` |
+| Held shortcuts | `src/lib/heldKeys.ts` |
 | Paste limit | `src/lib/pasteLimits.ts` |
 | Finding links and paths in a row | `src/lib/terminalLinks.ts`, `src/lib/terminalLinkProvider.ts` |
 | Opening them, saving images, typing paths | `src/lib/terminalFiles.ts`, `src/lib/pathDrag.ts`, `src/components/TerminalDrop.tsx` |
@@ -116,7 +123,12 @@ every window at once, each refitting once.
 Whether a printed path exists is asked of Rust in batches and cached (a miss for
 3 seconds, a hit for 30), and the probe refuses network shares, device names and
 alternate streams, since asking Windows about `\\host\share` would send your
-credentials to that host. Tests: `terminalKeys.test.ts`, `terminalFind.test.ts`,
-`passKey.test.ts`, `pasteLimits.test.ts`, `terminalLinks.test.ts`,
-`pathDrag.test.ts`, `terminalLook.test.ts`, `appShortcuts.test.ts`, and the Rust
-tests in `terminal_files.rs`.
+credentials to that host. Before following anything it asks the drive's type
+(remote and unknown drives are refused), then follows links and junctions by
+hand, at most 8, and gives up on anything that leads to the network or that it
+can't see through. Whether a file is within the opener's reach is read from the
+same capability file the opener uses. Tests: `terminalKeys.test.ts`,
+`clipboardPaste.test.ts`, `terminalFind.test.ts`, `passKey.test.ts`,
+`heldKeys.test.ts`, `pasteLimits.test.ts`, `terminalLinks.test.ts`,
+`pathDrag.test.ts`, `terminalLook.test.ts`, `appShortcuts.test.ts`,
+`ask.test.ts`, and the Rust tests in `terminal_files.rs`.
