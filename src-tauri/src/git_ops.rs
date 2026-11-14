@@ -937,12 +937,13 @@ pub(crate) fn hunk_fingerprints(raw: &str) -> Vec<String> {
 /// matches against is untouched, so the hunk's start line still holds.
 ///
 /// `expected` and `fingerprints` describe the diff the lines were picked
-/// from; if `raw` is not that diff any more, nothing is applied.
+/// from; if `raw` is not that diff any more, nothing is applied. Both are
+/// required: a hunk number means nothing without the diff it numbers.
 pub(crate) fn build_partial_patch(
     raw: &str,
     selection: &[LineSelection],
     expected: &[String],
-    fingerprints: Option<&[String]>,
+    fingerprints: &[String],
     forward: bool,
 ) -> Result<String, String> {
     let (header, hunks) = split_raw_diff(raw);
@@ -951,13 +952,11 @@ pub(crate) fn build_partial_patch(
             .iter()
             .zip(expected)
             .any(|(hunk, header)| hunk.header != header.trim_end())
-        || fingerprints.is_some_and(|prints| {
-            prints.len() != hunks.len()
-                || hunks
-                    .iter()
-                    .zip(prints)
-                    .any(|(hunk, print)| fingerprint(hunk) != *print)
-        });
+        || fingerprints.len() != hunks.len()
+        || hunks
+            .iter()
+            .zip(fingerprints)
+            .any(|(hunk, print)| fingerprint(hunk) != *print);
     if stale {
         return Err(
             "This file changed since the diff was drawn. Look at it again and retry.".into(),
@@ -1044,7 +1043,7 @@ pub async fn git_apply_lines(
     action: String,
     selection: Vec<LineSelection>,
     headers: Vec<String>,
-    fingerprints: Option<Vec<String>>,
+    fingerprints: Vec<String>,
     context: Option<u32>,
 ) -> Result<String, String> {
     crate::blocking::run(move || {
@@ -1067,7 +1066,7 @@ fn git_apply_lines_blocking(
     action: String,
     selection: Vec<LineSelection>,
     headers: Vec<String>,
-    fingerprints: Option<Vec<String>>,
+    fingerprints: Vec<String>,
     context: Option<u32>,
 ) -> Result<String, String> {
     let root = crate::roots::require(&root)?;
@@ -1117,13 +1116,7 @@ fn git_apply_lines_blocking(
     if is_binary_diff(&raw) {
         return Err("A binary file can only be staged whole.".into());
     }
-    let patch = build_partial_patch(
-        &raw,
-        &selection,
-        &headers,
-        fingerprints.as_deref(),
-        action == "stage",
-    )?;
+    let patch = build_partial_patch(&raw, &selection, &headers, &fingerprints, action == "stage")?;
     run_git_stdin(&root, apply, &patch)?;
     Ok(match action.as_str() {
         "stage" => "Staged".into(),
@@ -1349,7 +1342,7 @@ mod tests {
                 lines: Some(vec![1, 3]),
             }],
             &header(),
-            None,
+            &hunk_fingerprints(RAW),
             true,
         )
         .unwrap();
@@ -1368,7 +1361,7 @@ mod tests {
                 lines: Some(vec![1, 3]),
             }],
             &header(),
-            None,
+            &hunk_fingerprints(RAW),
             false,
         )
         .unwrap();
@@ -1385,7 +1378,7 @@ mod tests {
                 lines: None,
             }],
             &["@@ -9,9 +9,9 @@".to_string()],
-            None,
+            &hunk_fingerprints(RAW),
             true,
         )
         .unwrap_err();
@@ -1399,10 +1392,23 @@ mod tests {
             hunk: 0,
             lines: Some(vec![1]),
         }];
-        assert!(build_partial_patch(RAW, &pick, &header(), Some(&prints), true).is_ok());
+        assert!(build_partial_patch(RAW, &pick, &header(), &prints, true).is_ok());
         let rewritten = RAW.replace("-old one", "-old ONE");
-        let err =
-            build_partial_patch(&rewritten, &pick, &header(), Some(&prints), true).unwrap_err();
+        let err = build_partial_patch(&rewritten, &pick, &header(), &prints, true).unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+    }
+
+    /// Headers alone used to be enough when no fingerprints came with them,
+    /// and that was exactly the case a redrawn diff hit.
+    #[test]
+    fn picks_without_the_drawn_diffs_fingerprints_are_refused() {
+        let pick = [LineSelection {
+            hunk: 0,
+            lines: None,
+        }];
+        let err = build_partial_patch(RAW, &pick, &header(), &[], false).unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+        let err = build_partial_patch(RAW, &pick, &header(), &[String::new()], false).unwrap_err();
         assert!(err.contains("changed"), "{err}");
     }
 
@@ -1415,7 +1421,7 @@ mod tests {
                 lines: Some(vec![0]),
             }],
             &header(),
-            None,
+            &hunk_fingerprints(RAW),
             true,
         )
         .unwrap_err();
@@ -1469,7 +1475,7 @@ mod tests {
                 lines: Some(vec![4]),
             }],
             headers,
-            Some(hunk_fingerprints(&diff)),
+            hunk_fingerprints(&diff),
             None,
         )
         .unwrap();
@@ -1531,7 +1537,7 @@ mod tests {
             "discard".into(),
             pick(),
             headers.clone(),
-            Some(prints),
+            prints,
             None,
         )
         .unwrap_err();
@@ -1555,7 +1561,7 @@ mod tests {
             "discard".into(),
             pick(),
             fresh.hunks.iter().map(|h| h.header.clone()).collect(),
-            Some(fresh.hunks.iter().map(|h| h.fingerprint.clone()).collect()),
+            fresh.hunks.iter().map(|h| h.fingerprint.clone()).collect(),
             None,
         )
         .unwrap();

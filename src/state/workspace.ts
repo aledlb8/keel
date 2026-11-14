@@ -36,6 +36,7 @@ import type {
   FileContents,
   GitBranches,
   GitDiff,
+  GitHunk,
   GitRemote,
   GitStash,
   GitStatus,
@@ -187,6 +188,16 @@ export interface EditorTab {
 
 export { diffTabId, fileTabId };
 
+/**
+ * A diff as it was drawn when lines were picked from it: its hunks' headers
+ * and fingerprints, and the context it was drawn with. Rust applies the picks
+ * only while the file's diff is still exactly this one.
+ */
+export interface DrawnDiff {
+  hunks: Pick<GitHunk, "header" | "fingerprint">[];
+  context: number;
+}
+
 interface WorkspaceState {
   root: string | null;
   tab: InspectorTab;
@@ -298,8 +309,17 @@ interface WorkspaceState {
   setDiffContext: (lines: number) => void;
   /** Re-read an open diff in place, without a loading flash. */
   refreshDiff: (id: string) => Promise<void>;
-  /** Stage, unstage or discard some hunks or lines of an open diff. */
-  applyLines: (id: string, action: LineAction, selection: LineSelection[]) => Promise<void>;
+  /**
+   * Stage, unstage or discard some hunks or lines of an open diff. `drawn`
+   * is the diff they were picked from, as it was on screen when they were
+   * picked — not whatever the tab holds by the time this runs.
+   */
+  applyLines: (
+    id: string,
+    action: LineAction,
+    selection: LineSelection[],
+    drawn: DrawnDiff,
+  ) => Promise<void>;
   initRepo: () => Promise<void>;
   setSelected: (rel: string | null) => void;
   toggleExpanded: (rel: string) => void;
@@ -1483,13 +1503,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       // The diff on screen stays; the next change on disk tries again.
     }
   },
-  applyLines: async (id, action, selection) => {
+  applyLines: async (id, action, selection, drawn) => {
     const tab = get().editors.find((item) => item.id === id);
-    const diff = get().diffs[id];
-    if (!tab || !diff || tab.kind !== "diff" || !isWorkingDiff(tab)) return;
-    const context = get().diffContext;
+    if (!tab || tab.kind !== "diff" || !isWorkingDiff(tab)) return;
+    // The diff the lines were picked from, never the one on screen now: an
+    // agent may have redrawn it while you confirmed, and the same hunk
+    // number in a new diff is other lines. Rust refuses if the file has moved.
     await runGit(set, get, (root) =>
-      api.gitApplyLines(root, tab.rel, action, selection, diff.hunks, context),
+      api.gitApplyLines(root, tab.rel, action, selection, drawn.hunks, drawn.context),
     );
     // Both sides of this file move: what left one diff arrives in the other.
     for (const other of get().editors) {

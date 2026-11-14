@@ -233,11 +233,42 @@ it("sends each hunk's fingerprint with picked lines, and redraws the diff after"
     return [];
   });
   await state().openDiff("a.ts", false);
-  await state().applyLines(diffTabId("a.ts", false), "stage", [{ hunk: 0, lines: [0] }]);
+  const drawn = { hunks: state().diffs[diffTabId("a.ts", false)]!.hunks, context: 3 };
+  await state().applyLines(diffTabId("a.ts", false), "stage", [{ hunk: 0, lines: [0] }], drawn);
   assert.deepEqual(applied!.headers, ["@@ -1,1 +1,1 @@"]);
   assert.deepEqual(applied!.fingerprints, ["abc123"]);
   await tick();
   assert.equal(diffs, 2);
+});
+
+it("discards against the diff the lines were picked from, never one redrawn since", async () => {
+  const hunk = (header: string, fingerprint: string) => ({
+    header, oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [], fingerprint,
+  });
+  const picked = [hunk("@@ -1,1 +1,1 @@", "old-one"), hunk("@@ -9,1 +9,1 @@", "old-two")];
+  const redrawn = [hunk("@@ -1,1 +1,1 @@", "agent-one"), hunk("@@ -9,1 +9,2 @@", "agent-two")];
+  let applied: Record<string, unknown> | null = null;
+  let served = picked;
+  mockIPC((cmd, args) => {
+    if (cmd === "git_diff") return { ...diff, hunks: served };
+    if (cmd === "git_apply_lines") { applied = args as Record<string, unknown>; return "Discarded"; }
+    if (cmd === "git_status") return status;
+    return [];
+  });
+  const id = diffTabId("a.ts", false);
+  await state().openDiff("a.ts", false);
+  // "Discard hunk" on the second hunk: what the view held when it was clicked.
+  const drawn = { hunks: state().diffs[id]!.hunks, context: 3 };
+  // While the dialog is open an agent edits the file and the view redraws.
+  served = redrawn;
+  await state().refreshDiff(id);
+  assert.equal(state().diffs[id]!.hunks[1]!.fingerprint, "agent-two");
+
+  await state().applyLines(id, "discard", [{ hunk: 1 }], drawn);
+  // Rust gets the old diff's headers and fingerprints, finds the file has
+  // moved on, and refuses — instead of discarding the agent's new lines.
+  assert.deepEqual(applied!.headers, ["@@ -1,1 +1,1 @@", "@@ -9,1 +9,1 @@"]);
+  assert.deepEqual(applied!.fingerprints, ["old-one", "old-two"]);
 });
 
 it("redraws an open diff when its file is rewritten without the status changing", async (t) => {

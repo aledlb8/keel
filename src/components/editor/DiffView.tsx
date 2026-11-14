@@ -241,6 +241,9 @@ export function DiffBody({
 
   const run = async (action: LineAction, picked: LineSelection[]) => {
     if (busy || picked.length === 0) return;
+    // What the lines were picked from, held now: the diff may redraw while
+    // the dialog below is open, and the picks only mean anything in this one.
+    const drawn = { hunks: diff.hunks, context };
     if (action === "discard") {
       const lines = picked.reduce(
         (sum, item) => sum + (item.lines?.length ?? diff.hunks[item.hunk]?.lines.length ?? 0),
@@ -254,7 +257,7 @@ export function DiffBody({
       });
       if (!ok) return;
     }
-    void workspace().applyLines(id, action, picked);
+    void workspace().applyLines(id, action, picked, drawn);
   };
 
   const pickedSelection = (): LineSelection[] => {
