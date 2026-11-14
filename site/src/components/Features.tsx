@@ -153,66 +153,80 @@ function RestoreVisual() {
   );
 }
 
-/* ---- It knows when an agent is done ------------------------------------- */
+/* ---- Paths you can click ------------------------------------------------- */
 
-function DoneVisual() {
-  const { ref, tick } = useTicker(2400);
-  const done = tick % 2 === 1;
+/** A stack trace in a pane; Ctrl+click on its path, and the file opens at the line. */
+function PathsVisual() {
+  const { ref, tick } = useTicker(1700);
+  const phase = tick % 4; // 0 plain, 1 hovering, 2 opened, 3 opened
+  const hover = phase >= 1;
+  const opened = phase >= 2;
   return (
-    <div ref={ref} className="flex h-full flex-col items-center justify-center gap-6">
-      <div className="relative grid size-20 place-items-center">
-        {done &&
-          [0, 1, 2].map((i) => (
-            <motion.span
-              key={`${tick}-${i}`}
-              aria-hidden
-              className="absolute size-4 rounded-full border border-done"
-              initial={{ scale: 1, opacity: 0.8 }}
-              animate={{ scale: 5.5, opacity: 0 }}
-              transition={{ duration: 1.8, delay: i * 0.3, ease: "easeOut" }}
-            />
-          ))}
-        <motion.span
-          aria-hidden
-          className={`relative size-4 rounded-full ${done ? "" : "pulse-dot"}`}
-          animate={{
-            backgroundColor: done ? "#4cc38a" : "#e9a23b",
-            boxShadow: done ? "0 0 28px 4px rgba(76,195,138,0.55)" : "0 0 22px 2px rgba(233,162,59,0.4)",
-            scale: done ? [1, 1.45, 1] : 1,
-          }}
-          transition={{ duration: 0.6, ease: EASE }}
-        />
-      </div>
-      <div className="relative h-6 w-full">
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={done ? "done" : "working"}
-            initial={{ opacity: 0, y: 6, filter: "blur(4px)" }}
-            animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-            exit={{ opacity: 0, y: -6, filter: "blur(4px)" }}
-            transition={{ duration: 0.35, ease: EASE }}
-            className="absolute inset-0 flex items-center justify-center gap-2 text-[13px]"
+    <div ref={ref} className="relative flex h-full items-center px-5 sm:px-7">
+      <div className="w-full rounded-[11px] bg-slab px-3.5 py-3 font-mono text-[11.5px] leading-[1.75] shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_0_0_1px_rgba(255,255,255,0.06)]">
+        <div className="truncate text-dim">
+          <span className="text-ink">$</span> pnpm test persist
+        </div>
+        <div className="truncate text-dead">✗ TypeError: layout is undefined</div>
+        <div className="relative whitespace-pre text-faint">
+          {"  at saveLayout ("}
+          <span
+            className={`transition-colors duration-200 ${hover ? "text-ink underline decoration-white/60 underline-offset-2" : "text-dim"}`}
           >
-            <AgentMark agent="claude" size={16} />
-            {done ? (
-              <>
-                <span className="text-ink">Done</span>
-                <span className="text-faint">·</span>
-                <kbd className="rounded-[5px] bg-[linear-gradient(#262626,#1a1a1a)] px-1.5 py-px font-sans text-[12px] text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_1px_0_0_#050505]">
-                  F8
-                </kbd>
-                <span className="text-dim">takes you there</span>
-              </>
-            ) : (
-              <>
-                <span className="text-ink">Claude Code</span>
-                <span className="text-faint">·</span>
-                <span className="text-dim">working</span>
-              </>
+            src/lib/persist.ts:42:7
+          </span>
+          {")"}
+          <AnimatePresence>
+            {hover && !opened && (
+              <motion.span
+                key="tip"
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                className="absolute bottom-[calc(100%+4px)] left-[7.5em] rounded-[6px] bg-raised px-2 py-1 font-sans text-[11px] text-ink shadow-[0_0_0_1px_rgba(255,255,255,0.1),0_8px_20px_-6px_rgba(0,0,0,0.9)]"
+              >
+                Ctrl+click to open in the editor
+              </motion.span>
             )}
-          </motion.div>
-        </AnimatePresence>
+          </AnimatePresence>
+        </div>
+        <div className="overflow-hidden text-ellipsis whitespace-pre text-faint">{"  at flush (src/lib/persistQueue.ts:88:5)"}</div>
       </div>
+      {/* The editor, opened at the line. */}
+      <AnimatePresence>
+        {opened && (
+          <motion.div
+            key="editor"
+            initial={{ opacity: 0, y: 14, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, transition: { duration: 0.2 } }}
+            transition={{ duration: 0.4, ease: EASE }}
+            className="absolute right-4 bottom-3 left-10 overflow-hidden rounded-[10px] bg-chrome font-mono text-[11px] leading-[1.7] shadow-[inset_0_1px_0_rgba(255,255,255,0.07),0_0_0_1px_rgba(255,255,255,0.1),0_18px_40px_-12px_rgba(0,0,0,1)] sm:left-14"
+          >
+            <div className="flex h-6 items-center gap-2 border-b border-line px-2.5 font-sans text-[10.5px]">
+              <span className="text-ink">persist.ts</span>
+              <span className="text-faint">src/lib</span>
+            </div>
+            {(
+              [
+                [41, "export function saveLayout(state: State) {"],
+                [42, "  const json = layout.toJSON();"],
+                [43, "  return write(json);"],
+              ] as const
+            ).map(([n, code]) => (
+              <div
+                key={n}
+                className="flex gap-2.5 px-2.5 whitespace-pre"
+                style={{ background: n === 42 ? "rgba(255,255,255,0.08)" : undefined }}
+              >
+                <span className="w-5 shrink-0 text-right text-faint">{n}</span>
+                <span className="overflow-hidden text-ellipsis text-ink/85">{code}</span>
+              </div>
+            ))}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -441,37 +455,37 @@ function TunnelVisual() {
 const FEATURES: { title: string; body: string; span: string; visual: ReactNode }[] = [
   {
     title: "Decks keep running",
-    body: "Split a project into decks of panes. Switch away and every process keeps going, its screen and scrollback held by Keel itself. The overview shows all of them at once and lets you move a running terminal to another deck.",
+    body: "Split a project into decks of panes. Switch away and every process keeps going, its screen and scrollback held by Keel itself. The overview shows all of them at once and lets you move a running terminal to another deck. Park a project you are done with for now: its terminals stop, and its layout and conversations wait for you to wake it.",
     span: "md:col-span-2 lg:col-span-4",
     visual: <DecksVisual />,
   },
   {
     title: "It comes back as you left it",
-    body: "Projects, layouts, terminals and resumable agent conversations return after a restart. Keel saves each conversation's real ID the moment the agent reports it, and resumes that one.",
+    body: "Projects, layouts, terminals and agent conversations return after a restart, each resumed by its real ID. Closed a pane by mistake? Ctrl+Shift+T reopens it, conversation and all. And Keel keeps a week of backups of the layout file.",
     span: "lg:col-span-2",
     visual: <RestoreVisual />,
   },
   {
-    title: "It knows when an agent is done",
-    body: "Lifecycle hooks report when a turn starts and ends. A finished agent chimes unless its own pane has focus, even from another deck, project or dialog. Mute notifications per pane.",
+    title: "Paths you can click",
+    body: "Ctrl+click a path an agent prints, src/lib/persist.ts:42:7 or a line of a stack trace, and it opens in Keel's editor at that line. Links open in your browser. Paste a screenshot and the agent gets its file path.",
     span: "lg:col-span-2",
-    visual: <DoneVisual />,
+    visual: <PathsVisual />,
   },
   {
     title: "Editor, search and Git in reach",
-    body: "Open files in the built-in editor, search the whole project, and review diffs. Stage, commit, fetch, pull, push and switch branches without leaving the deck.",
+    body: "Open files in the built-in editor, find any of them with Ctrl+P, search the whole project, and review diffs. Stage, commit, fetch, pull, push and switch branches without leaving the deck.",
     span: "lg:col-span-2",
     visual: <GitVisual />,
   },
   {
     title: "Quota where you can see it",
-    body: "Subscription usage for each signed-in agent sits in the status bar: a small ring per login, amber from 75% and red from 90%.",
+    body: "Subscription usage for each signed-in agent sits in the status bar: a small ring per login, amber from 75% and red from 90%. Past 90%, or on course to run out before the reset, Keel warns you once.",
     span: "lg:col-span-2",
     visual: <QuotaVisual />,
   },
   {
     title: "It steps back when you do",
-    body: "The window fades while it is out of focus, enough to see what is behind it, never so much that running agents become unreadable. Click into the demo above, then move off it.",
+    body: "The window fades once it has been out of focus a while, enough to see what is behind it, never so much that running agents become unreadable. How soon and how far are in Preferences, with the font, text size and sounds.",
     span: "lg:col-span-2",
     visual: <FadeVisual />,
   },
