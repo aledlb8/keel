@@ -6,10 +6,12 @@
 //!
 //! One question is open at a time. It closes when it is answered, when the
 //! user says something else instead, when the agent asks another, when the
-//! conversation starts over, or once it is `OPEN_FOR_MS` old. A tap on a
-//! closed one is told "That question is closed" and does nothing. The open
-//! question is kept with the queue (`assistant_persist`), so a tap after Keel
-//! restarts still counts.
+//! conversation starts over, or once it is `OPEN_FOR_MS` old; and one that
+//! relays a pane's question closes when that pane stops waiting (answered in
+//! Keel, or closed), or a late tap would answer whatever the pane shows by
+//! then. A tap on a closed one is told "That question is closed" and does
+//! nothing. The open question is kept with the queue (`assistant_persist`),
+//! so a tap after Keel restarts still counts.
 //!
 //! Pure, so the rules are tested without Telegram or a window.
 
@@ -26,6 +28,8 @@ const QUESTION_CHARS: usize = 1000;
 pub const OPEN_FOR_MS: u64 = 6 * 60 * 60 * 1000;
 /// What a tap on a closed question is told.
 pub const CLOSED: &str = "That question is closed";
+/// What a relayed question's message says once its pane stopped waiting.
+pub const PANE_MOVED_ON: &str = "Closed: the agent isn't waiting for this any more.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +44,9 @@ pub struct Question {
     #[serde(default)]
     pub message_id: Option<i64>,
     pub asked: u64,
+    /// The pane whose question this relays, if it does.
+    #[serde(default)]
+    pub pane: Option<String>,
 }
 
 impl Question {
@@ -57,6 +64,7 @@ impl Question {
             channel,
             message_id: None,
             asked: now,
+            pane: None,
         }
     }
 
@@ -153,6 +161,33 @@ pub fn tap(
 /// The open question, unless it has expired.
 pub fn still_open(open: &Option<Question>, now: u64) -> Option<&Question> {
     open.as_ref().filter(|question| question.is_open(now))
+}
+
+/// `pane` stopped waiting: the open question, if it relays that pane's,
+/// is closed and handed back, so its buttons can come off the phone.
+pub fn close_for_pane(open: &mut Option<Question>, pane: &str) -> Option<Question> {
+    if open.as_ref()?.pane.as_deref() == Some(pane) {
+        open.take()
+    } else {
+        None
+    }
+}
+
+/// A pane id as `ask_user` was given it: one that looks like an id, or none.
+pub fn pane_id(given: &str) -> Result<Option<String>, String> {
+    let given = given.trim();
+    if given.is_empty() {
+        return Ok(None);
+    }
+    let plausible = given.len() <= 128
+        && given
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':'));
+    if plausible {
+        Ok(Some(given.to_string()))
+    } else {
+        Err("Give `pane_id` as a pane id from list_projects, or leave it out.".into())
+    }
 }
 
 /// What the agent is told when the user taps: their answer, quoting the
@@ -288,9 +323,48 @@ mod tests {
 
     #[test]
     fn questions_round_trip() {
-        let question = asked(42);
+        let question = Question {
+            pane: Some("p-7".into()),
+            ..asked(42)
+        };
         let text = serde_json::to_string(&question).unwrap();
         let back: Question = serde_json::from_str(&text).unwrap();
         assert_eq!(back, question);
+        // Saved before questions named their pane.
+        let old: Question = serde_json::from_str(
+            r#"{"id":1,"text":"a?","options":["x","y"],"channel":"telegram","asked":1}"#,
+        )
+        .unwrap();
+        assert_eq!(old.pane, None);
+    }
+
+    #[test]
+    fn a_relayed_question_closes_when_its_pane_is_answered_in_keel() {
+        let now = 10 * HOUR;
+        let relayed = Question {
+            pane: Some("p-7".into()),
+            ..asked(now)
+        };
+        let mut open = Some(relayed.clone());
+        // Another pane moving on leaves it be.
+        assert_eq!(close_for_pane(&mut open, "p-8"), None);
+        assert!(open.is_some());
+        assert_eq!(close_for_pane(&mut open, "p-7"), Some(relayed));
+        // A tap after that is on a closed question; it can't press "2"
+        // into whatever the pane shows by then.
+        assert_eq!(tap(&mut open, now, 1, Some(77), now + 1000), Tap::Closed);
+        // A question of Bob's own isn't any pane's.
+        let mut own = Some(asked(now));
+        assert_eq!(close_for_pane(&mut own, "p-7"), None);
+        assert!(own.is_some());
+        assert_eq!(close_for_pane(&mut None, "p-7"), None);
+    }
+
+    #[test]
+    fn pane_ids_given_to_ask_user_look_like_ids() {
+        assert_eq!(pane_id(""), Ok(None));
+        assert_eq!(pane_id(" p-1_a:2 "), Ok(Some("p-1_a:2".into())));
+        assert!(pane_id("../x").is_err());
+        assert!(pane_id(&"a".repeat(129)).is_err());
     }
 }

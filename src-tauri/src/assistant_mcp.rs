@@ -419,9 +419,10 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "ask_user",
-            "Ask the user to pick one of a few options, as buttons they tap on Telegram or click in Keel's window. Their choice comes back to you as their next message, quoting the question. After asking, end your turn with exactly NO_REPLY. A newer message from them closes the question.",
+            "Ask the user to pick one of a few options, as buttons they tap on Telegram or click in Keel's window. Their choice comes back to you as their next message, quoting the question. After asking, end your turn with exactly NO_REPLY. A newer message from them closes the question, and so does the pane it's relayed from being answered in Keel first.",
             json!({
                 "question": { "type": "string", "description": "One short question." },
+                "pane_id": { "type": "string", "description": "When relaying a pane's question, that pane's id from list_projects, so the question closes if the user answers the pane in Keel first." },
                 "options": {
                     "type": "array",
                     "items": { "type": "string" },

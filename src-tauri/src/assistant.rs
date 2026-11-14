@@ -158,7 +158,7 @@ unless the user names a pane: never add it to an agent that is busy with, or jus
 (or the arrows, then enter). For an answer that isn't one of the options, pick the option for typing your own first, \
 then send_to_pane the user's words. Then read_pane to check it took what you meant.
 - A pane waiting on a multiple-choice question that what the user said doesn't answer: relay it with ask_user, \
-the options as the agent gives them, then end your turn with NO_REPLY. When they tap, answer the pane with their choice.
+the options as the agent gives them and the pane's pane_id, then end your turn with NO_REPLY. When they tap, answer the pane with their choice.
 - Say what agents are doing from what they did and show (read_conversation, read_pane, list_projects), not from what you meant them to do. \
 If something didn't land the way you meant, say so.
 - When the user says you mixed something up, tell them in a line what each agent is on now and what you'd change, \
@@ -1611,6 +1611,35 @@ fn close_question(inner: &Arc<Inner>) {
     }
 }
 
+/// A pane stopped waiting for input: answered in Keel, or closed. A question
+/// relayed from it with `ask_user` is moot now, so it closes, and on the
+/// phone its message says so and loses its buttons: a late tap must not
+/// answer whatever that pane shows by then.
+fn pane_moved_on(inner: &Arc<Inner>, pane_id: &str) {
+    let closed = inner
+        .question
+        .lock()
+        .ok()
+        .and_then(|mut open| ask::close_for_pane(&mut open, pane_id));
+    let Some(question) = closed else {
+        return;
+    };
+    inner.log(
+        "event",
+        "The question I passed on closed: the agent isn't waiting for it any more.",
+    );
+    inner.save_queue();
+    inner.publish();
+    if let Some(message) = question.message_id {
+        let inner = inner.clone();
+        std::thread::spawn(move || {
+            if let Ok((bot, chat)) = inner.connected() {
+                let _ = bot.show_closed(chat, message, &question.text, ask::PANE_MOVED_ON);
+            }
+        });
+    }
+}
+
 /// How a message reads in the activity log before anything is transcribed.
 fn incoming_label(text: &str, attached: &[telegram::Media]) -> String {
     let mut parts: Vec<String> = attached
@@ -2820,6 +2849,7 @@ fn local_tool(inner: &Arc<Inner>, call: &ToolCall) -> Result<String, String> {
                 })
                 .unwrap_or_default();
             let (text, options) = ask::checked(arg("question"), &options)?;
+            let pane = ask::pane_id(arg("pane_id"))?;
             let channel = turn_channel(inner);
             let previous = inner
                 .question
@@ -2827,6 +2857,7 @@ fn local_tool(inner: &Arc<Inner>, call: &ToolCall) -> Result<String, String> {
                 .ok()
                 .and_then(|open| open.as_ref().map(|question| question.id));
             let mut question = Question::new(previous, text, options, channel, now_ms());
+            question.pane = pane;
             let mut unconfirmed_why = None;
             if channel == Channel::Telegram {
                 let (bot, chat) = inner.connected()?;
@@ -3444,6 +3475,9 @@ pub fn assistant_pane_event(manager: Assistant<'_>, event: PaneEvent) {
             waiting.remove(&event.pane_id);
         }
     }
+    if !event.waiting() {
+        pane_moved_on(inner, &event.pane_id);
+    }
     if !inner.can_run() {
         return;
     }
@@ -3466,15 +3500,19 @@ pub fn assistant_pane_event(manager: Assistant<'_>, event: PaneEvent) {
 }
 
 /// A pane left "waiting for input" (answered in Keel, or closed): a report
-/// still queued about its question is dropped when its turn comes.
+/// still queued about its question is dropped when its turn comes, and a
+/// question relayed from it to the user closes.
 #[tauri::command]
 pub fn assistant_pane_status(manager: Assistant<'_>, pane_id: String, waiting: bool) {
     if let Ok(mut panes) = manager.inner.waiting.lock() {
         if waiting {
-            panes.insert(pane_id);
+            panes.insert(pane_id.clone());
         } else {
             panes.remove(&pane_id);
         }
+    }
+    if !waiting {
+        pane_moved_on(&manager.inner, &pane_id);
     }
 }
 

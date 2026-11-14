@@ -157,7 +157,7 @@ pub fn pane_report(event: &PaneEvent, changes: Option<&str>) -> String {
         (Whose::User, _) => USER_NEXT,
         (_, "waiting") => {
             "If what the user asked for answers it, answer it: press_key for a menu, send_to_pane for text. \
-Otherwise ask the user: with ask_user when it's a choice between options."
+Otherwise ask the user: with ask_user and this pane's id when it's a choice between options."
         }
         _ => {
             "Tell the user how it went in a sentence or two. If their request still needs a step from you, \
@@ -401,9 +401,10 @@ mod tests {
             handed.starts_with("[Keel] The agent you passed the user's request to has finished.")
         );
         assert!(!handed.contains("Don't act on it"));
-        assert!(
-            pane_report(&event(Whose::Handed, "waiting"), None).contains("press_key for a menu")
-        );
+        let question = pane_report(&event(Whose::Handed, "waiting"), None);
+        assert!(question.contains("press_key for a menu"));
+        // Relayed with its pane, the question closes if it's answered in Keel.
+        assert!(question.contains("with ask_user and this pane's id"));
 
         let theirs = pane_report(&event(Whose::User, "done"), None);
         assert!(theirs.starts_with("[Keel] An agent the user started themselves has finished."));

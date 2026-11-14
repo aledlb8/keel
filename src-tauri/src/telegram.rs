@@ -454,6 +454,38 @@ impl Bot {
         question: &str,
         choice: &str,
     ) -> Result<(), ApiError> {
+        let html = format!(
+            "{}\n\n<i>You chose:</i> <b>{}</b>",
+            markdown_to_html(question),
+            escape(choice)
+        );
+        let plain = format!("{question}\n\nYou chose: {choice}");
+        self.rewrite_question(chat_id, message_id, html, plain)
+    }
+
+    /// A question that closed without a tap: its message now says why, and
+    /// its buttons are gone.
+    pub fn show_closed(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        question: &str,
+        why: &str,
+    ) -> Result<(), ApiError> {
+        let html = format!("{}\n\n<i>{}</i>", markdown_to_html(question), escape(why));
+        let plain = format!("{question}\n\n{why}");
+        self.rewrite_question(chat_id, message_id, html, plain)
+    }
+
+    /// Replace a question's text, which takes its buttons away; as plain text
+    /// if Telegram can't take the HTML.
+    fn rewrite_question(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        html: String,
+        plain: String,
+    ) -> Result<(), ApiError> {
         let edit = |text: String, html: bool| {
             let mut body = json!({
                 "chat_id": chat_id,
@@ -466,13 +498,8 @@ impl Bot {
             }
             self.patiently(|| self.call("editMessageText", body.clone()))
         };
-        let html = format!(
-            "{}\n\n<i>You chose:</i> <b>{}</b>",
-            markdown_to_html(question),
-            escape(choice)
-        );
         match edit(html, true) {
-            Err(err) if err.refused() => edit(format!("{question}\n\nYou chose: {choice}"), false),
+            Err(err) if err.refused() => edit(plain, false),
             other => other,
         }
         .map(|_| ())
@@ -1426,6 +1453,20 @@ mod tests {
             !request.contains("reply_markup"),
             "the edit takes the buttons away"
         );
+
+        let (bot, server) = stand_in(r#"{"ok":true,"result":{"message_id":31}}"#);
+        bot.show_closed(
+            42,
+            31,
+            "Allow it?",
+            "Closed: the agent isn't waiting for this any more.",
+        )
+        .unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /botTEST/editMessageText "));
+        assert!(request
+            .contains("Allow it?\\n\\n<i>Closed: the agent isn't waiting for this any more.</i>"));
+        assert!(!request.contains("reply_markup"));
     }
 
     #[test]
