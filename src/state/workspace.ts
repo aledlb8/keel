@@ -533,6 +533,22 @@ interface BrowseState {
 
 const stashedBrowse = new Map<string, BrowseState>();
 
+/**
+ * The folder on screen whose project was just removed. Leaving it keeps
+ * nothing of it: its documents have no project to come back to, and quitting
+ * would otherwise ask about edits nobody can reach any more.
+ */
+let forgetOnLeave: string | null = null;
+
+/** Unsaved files kept for a folder you are not looking at. */
+function stashedUnsaved(root: string): EditorTab[] {
+  const docs = stashedDocs.get(root);
+  if (!docs) return [];
+  return docs.editors.filter(
+    (tab) => tab.kind === "file" && (docs.buffers[tab.id] ?? "") !== (docs.originals[tab.id] ?? ""),
+  );
+}
+
 function emptyBrowse(): BrowseState {
   return { expanded: {}, selectedRel: null, commitMessage: "", amend: false };
 }
@@ -1131,7 +1147,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     searchGeneration += 1;
     reads.reset();
     resetFsGit();
-    if (previous) {
+    const forget = forgetOnLeave;
+    forgetOnLeave = null;
+    if (previous && previous === forget) {
+      stashedDocs.delete(previous);
+      stashedBrowse.delete(previous);
+    } else if (previous) {
       stashedDocs.set(previous, settledDocs(get()));
       const { expanded, selectedRel, commitMessage, commitOptions } = get();
       stashedBrowse.set(previous, {
@@ -1891,10 +1912,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const project = keel.projects.find((item) => item.id === projectId);
     if (!project) return;
     const state = get();
-    const dirty =
-      state.root === project.path
+    // Another project on the same folder keeps its documents.
+    const shared = keel.projects.some((item) => item.id !== projectId && item.path === project.path);
+    // On screen, or kept from when you were last in it: either way they go.
+    const dirty = shared
+      ? []
+      : state.root === project.path
         ? state.editors.filter((tab) => isDirty(state, tab.id))
-        : [];
+        : stashedUnsaved(project.path);
     if (dirty.length) {
       const first = dirty[0];
       const ok = await ask(
@@ -1904,7 +1929,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       );
       if (!ok) return;
     }
+    // The answer took time: the project may have gone meanwhile.
+    if (!useKeel.getState().projects.some((item) => item.id === projectId)) return;
     keel.removeProject(projectId);
+    if (shared) return;
+    stashedDocs.delete(project.path);
+    stashedBrowse.delete(project.path);
+    // On screen, it is left once the next project takes over the panel.
+    if (get().root === project.path) forgetOnLeave = project.path;
   },
 
   removeDeckSafely: async (projectId, deckId, askAgents = false) => {

@@ -7,31 +7,19 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { toast } from "sonner";
 
-import { ask } from "@/lib/ask";
+import { ask } from "./ask.ts";
 
-import { useKeel } from "@/state/store";
-import { useWorkspace } from "@/state/workspace";
+import { useKeel } from "../state/store.ts";
+import { unsavedFilesAll } from "../state/workspace.ts";
 
 let closing = false;
 
+/**
+ * Unsaved files in every project, not just the one on screen: a project you
+ * switched away from keeps its edits in memory, and quitting drops them too.
+ */
 function dirtyNames(): string[] {
-  const state = useWorkspace.getState();
-  const extra =
-    "unsavedFilesAll" in state &&
-    typeof (state as { unsavedFilesAll?: unknown }).unsavedFilesAll ===
-      "function"
-      ? (
-          state as { unsavedFilesAll: () => { name: string }[] }
-        ).unsavedFilesAll()
-      : [];
-  const open = state.editors
-    .filter(
-      (tab) =>
-        tab.kind === "file" &&
-        (state.buffers[tab.id] ?? "") !== (state.originals[tab.id] ?? ""),
-    )
-    .map((tab) => ({ name: tab.name }));
-  return [...new Set([...open, ...extra].map((file) => file.name))];
+  return [...new Set(unsavedFilesAll().map((file) => file.name))];
 }
 
 export async function confirmUnsaved(action: string): Promise<boolean> {

@@ -9,7 +9,7 @@ import { applySession } from "./launch.ts";
 import { fileTabId } from "./editorRefs.ts";
 import type { AgentAccount, EditorRef, Pane, PersistedState, Project } from "./types.ts";
 import { useKeel } from "../state/store.ts";
-import { useWorkspace } from "../state/workspace.ts";
+import { unsavedFilesAll, useWorkspace } from "../state/workspace.ts";
 
 const state = useKeel.getState;
 
@@ -69,6 +69,12 @@ function dirtyAt(root: string, rel = "a.ts") {
     buffers: { [id]: "edited" },
     originals: { [id]: "original" },
   });
+}
+
+/** No folder at all, by way of `setRoot`, whatever an earlier test left behind. */
+function freshWorkspace() {
+  useWorkspace.getState().setRoot("/code/elsewhere");
+  useWorkspace.getState().setRoot(null);
 }
 
 let confirmAnswer = true;
@@ -329,6 +335,58 @@ describe("removeProject unsaved confirm", () => {
     await useWorkspace.getState().removeProjectSafely("web");
     assert.equal(confirmCalls, 0);
     assert.ok(!state().projects.some((project) => project.id === "web"));
+  });
+
+  it("asks about unsaved edits in a project you are not looking at, and forgets them once it goes", async () => {
+    useKeel.setState({
+      ready: true,
+      restoreStatus: "idle",
+      projects: [folder("web"), folder("api")],
+      sidebar: [
+        { kind: "project", id: "web" },
+        { kind: "project", id: "api" },
+      ],
+      activeProjectId: "api",
+    });
+    freshWorkspace();
+    dirtyAt("/code/web");
+    // Switching away keeps web's edits in memory.
+    useWorkspace.getState().setRoot("/code/api");
+    assert.deepEqual(unsavedFilesAll(), [{ name: "a.ts" }]);
+
+    confirmAnswer = false;
+    await useWorkspace.getState().removeProjectSafely("web");
+    assert.equal(confirmCalls, 1);
+    assert.ok(state().projects.some((project) => project.id === "web"));
+    assert.deepEqual(unsavedFilesAll(), [{ name: "a.ts" }]);
+
+    confirmAnswer = true;
+    await useWorkspace.getState().removeProjectSafely("web");
+    assert.equal(confirmCalls, 2);
+    assert.ok(!state().projects.some((project) => project.id === "web"));
+    // Nothing left to come back to, so quitting has nothing to ask about.
+    assert.deepEqual(unsavedFilesAll(), []);
+  });
+
+  it("drops an on-screen project's documents when the panel moves on", async () => {
+    useKeel.setState({
+      ready: true,
+      restoreStatus: "idle",
+      projects: [folder("web"), folder("api")],
+      sidebar: [
+        { kind: "project", id: "web" },
+        { kind: "project", id: "api" },
+      ],
+      activeProjectId: "web",
+    });
+    freshWorkspace();
+    dirtyAt("/code/web");
+    confirmAnswer = true;
+    await useWorkspace.getState().removeProjectSafely("web");
+    assert.equal(confirmCalls, 1);
+    // The inspector follows the next project a moment later.
+    useWorkspace.getState().setRoot("/code/api");
+    assert.deepEqual(unsavedFilesAll(), []);
   });
 
   it("keeps a deck when confirm is cancelled", async () => {
