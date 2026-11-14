@@ -44,7 +44,7 @@ const POINTS: { icon: ReactNode; title: string; body: string }[] = [
   {
     icon: <ArrowLeftRight size={16} />,
     title: "From any, to any",
-    body: "Hand off from Claude Code, Codex, Grok Build or opencode to any agent you have installed, on any profile, or to a fresh chat of the same one.",
+    body: "Hand off from Claude Code, Codex, Grok Build or opencode to any agent you have installed, on any profile, or to a fresh chat of the same one. From the pane's header, or by asking your main agent from your phone.",
   },
 ];
 

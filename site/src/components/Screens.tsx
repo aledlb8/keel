@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, MotionConfig, motion, useInView, useReducedMotion } from "motion/react";
-import { ChevronDown, LayoutList, Monitor, PictureInPicture2, Pin, Repeat } from "lucide-react";
+import { ChevronDown, LayoutList, Monitor, PictureInPicture2, Pin, Repeat, Search } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AgentMark, KeelMark, StatusDot, gridRects, type AgentId, type PaneStatus } from "./marks";
@@ -37,7 +37,7 @@ const POINTS: { icon: ReactNode; title: string; body: string }[] = [
   {
     icon: <PictureInPicture2 size={16} />,
     title: "Pop out and the board",
-    body: "Pop one pane into a small window kept above the rest, or open the agent board: everything waiting on you, working or idle, across every window.",
+    body: "Pop one pane into a small window kept above the rest, or open the agent board: what is waiting on you, working, idle or exited, across every window, and what each one is doing.",
   },
   {
     icon: <Pin size={16} />,
@@ -150,11 +150,13 @@ function ScreenWindow() {
       transition={{ duration: 0.7, ease: EASE }}
       className="absolute inset-0 flex flex-col bg-chrome p-1"
     >
-      <div className="mb-1 flex items-center gap-1 px-1 text-[8px] text-faint">
+      <div className="relative mb-1 flex items-center gap-1 px-1 text-[8px] text-faint">
         <KeelMark size={8} />
         <span className="font-semibold text-ink">Deck 2</span>
         <span>keel</span>
         <ChevronDown size={8} />
+        {/* Ctrl+P works here too. */}
+        <Search size={8} className="absolute left-1/2 -translate-x-1/2" />
         <Pin size={8} className="ml-auto" />
       </div>
       <div className="relative min-h-0 flex-1 rounded-[4px] bg-void p-1">
@@ -186,14 +188,15 @@ function PopOut() {
   );
 }
 
-const BOARD_ROWS: [string, [AgentId, string, PaneStatus][]][] = [
-  ["Waiting on you", [["codex", "Usage tests", "done"]]],
+/** Each row: its agent, title, status, and what it is doing or last said. */
+const BOARD_ROWS: [string, [AgentId, string, PaneStatus, string?][]][] = [
+  ["Waiting on you", [["codex", "Usage tests", "done", "All 31 usage tests pass."]]],
   [
     "Working",
     [
-      ["claude", "Login flow", "working"],
+      ["claude", "Login flow", "working", "Editing src/auth/login.ts"],
       ["opencode", "Docs pass", "working"],
-      ["grok", "Refactor store", "working"],
+      ["grok", "Refactor store", "working", "Reading 3 files"],
     ],
   ],
 ];
@@ -216,11 +219,14 @@ function Board() {
       {BOARD_ROWS.map(([title, rows]) => (
         <span key={title} className="flex flex-col gap-0.5">
           <span className="text-[6px] tracking-[0.06em] text-faint uppercase">{title}</span>
-          {rows.map(([agent, name, status]) => (
+          {rows.map(([agent, name, status, line]) => (
             <span key={name} className="flex items-center gap-1 text-[7px] text-dim">
               <StatusDot status={status} size={3.5} />
               <AgentMark agent={agent} size={8} />
-              <span className="truncate">{name}</span>
+              <span className="flex min-w-0 flex-col leading-[1.25]">
+                <span className="truncate">{name}</span>
+                {line ? <span className="truncate text-[5.5px] text-faint">{line}</span> : null}
+              </span>
             </span>
           ))}
         </span>
