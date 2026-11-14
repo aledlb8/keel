@@ -20,6 +20,7 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ITheme, type IWindowsPty } from "@xterm/xterm";
 
+import { TerminalDrop } from "@/components/TerminalDrop";
 import { TerminalSearch } from "@/components/TerminalSearch";
 import {
   backgroundBeat,
@@ -1180,6 +1181,13 @@ export const TerminalSurface = memo(function TerminalSurface({
         ) : null}
         <div ref={hostRef} className="min-h-0 w-full flex-1 overflow-hidden" />
       </div>
+      <TerminalDrop
+        paneId={paneId}
+        onInsert={(text) => {
+          termRef.current?.paste(text);
+          termRef.current?.focus();
+        }}
+      />
       {starting ? (
         <div className="absolute inset-0 z-10 grid place-items-center bg-[color:var(--keel-term-solid)]">
           <div role="status" className="flex max-w-64 flex-col items-center gap-2 px-4 text-center">

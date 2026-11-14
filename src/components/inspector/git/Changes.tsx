@@ -79,6 +79,8 @@ import {
 } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import { ask } from "@/lib/ask";
+import { setPathDrag } from "@/lib/pathDrag";
+import { absolutePath } from "@/lib/preview";
 import type { GitFile, GitStatus } from "@/lib/workspace";
 import { useWorkspace } from "@/state/workspace";
 
@@ -1122,8 +1124,11 @@ function ChangeRow({
                     .filter((item) => (item.group === "staged") === (group === "staged"))
                     .map((item) => item.file.path)
                 : [file.path];
-            event.dataTransfer.effectAllowed = "move";
+            // Moved between groups; copied, as paths, into a terminal.
+            event.dataTransfer.effectAllowed = "copyMove";
             event.dataTransfer.setData(DRAG_TYPE, carried.join("\n"));
+            const root = workspace().root;
+            if (root) setPathDrag(event.dataTransfer, carried.map((rel) => absolutePath(root, rel)));
             panel?.setDrag({ paths: carried, staged: group === "staged" });
           }}
           onDragEnd={() => {

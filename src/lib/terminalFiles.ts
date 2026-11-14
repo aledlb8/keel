@@ -209,3 +209,9 @@ export async function pasteFiles(
   }
   if (saved.length > 0) paste(formatDroppedPaths(saved, paneContext(paneId)?.cwd ?? null, isWindows));
 }
+
+/** Type paths dragged from the file tree or the changes list into a pane. */
+export function pastePaths(paneId: string, paths: readonly string[], paste: (text: string) => void) {
+  if (paths.length === 0) return;
+  paste(formatDroppedPaths(paths, paneContext(paneId)?.cwd ?? null, isWindows));
+}

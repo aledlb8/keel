@@ -63,6 +63,7 @@ import {
   gitStatusColor,
   parentRel,
 } from "@/lib/git";
+import { setPathDrag } from "@/lib/pathDrag";
 import { absolutePath } from "@/lib/preview";
 import { isRecent, recentAt } from "@/lib/recentFiles";
 import { bindingFor, matchesBinding } from "@/lib/keymap";
@@ -636,8 +637,11 @@ function TreeRow({
             className="k-row group/entry k-row-dense gap-1.5"
             onDragStart={(event) => {
               event.stopPropagation();
-              event.dataTransfer.effectAllowed = "move";
+              // Moved within the tree; copied, as its path, into a terminal.
+              event.dataTransfer.effectAllowed = "copyMove";
               event.dataTransfer.setData(DRAG_TYPE, entry.rel);
+              const root = useWorkspace.getState().root;
+              if (root) setPathDrag(event.dataTransfer, [absolutePath(root, entry.rel)]);
               context.startDrag(entry.rel);
             }}
             onDragEnd={context.endDrag}
