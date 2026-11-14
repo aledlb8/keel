@@ -15,6 +15,7 @@ import { toast } from "sonner";
 
 import { applySession } from "./launch.ts";
 import { paneSizeHint } from "./paneSize.ts";
+import { awakeProjects } from "./parking.ts";
 import { ptySample, spawnPty } from "./pty.ts";
 import type { Pane, Project, VpnState } from "./types.ts";
 import { useKeel } from "../state/store.ts";
@@ -92,7 +93,9 @@ export function startSupervisor(): () => void {
     if (!state.ready || state.restoreStatus === "failed") return;
     const ready = networkReady(state.vpn);
     const present = new Set<string>();
-    for (const project of state.projects) {
+    // A parked project's panes are not started; they are forgotten here, so
+    // waking it starts each one again.
+    for (const project of awakeProjects(state.projects)) {
       for (const deck of project.decks) {
         for (const pane of Object.values(deck.panes)) {
           if (pane.editor) continue;

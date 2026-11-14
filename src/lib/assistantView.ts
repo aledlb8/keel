@@ -7,6 +7,7 @@
  * only where the agent needs one to act.
  */
 
+import { isParked, parkedCounts, parkedSummary } from "./parking.ts";
 import { listPanes } from "./tree.ts";
 import { displayAt, displaysInOrder, MAIN_WINDOW, screenIdOf, sameDisplay } from "./screens.ts";
 import type {
@@ -76,9 +77,21 @@ export function describeWorkspace(view: WorkspaceView): string {
       project.id === view.activeProjectId ? "on screen" : null,
       grouped.has(project.id) ? `workspace ${grouped.get(project.id)}` : null,
     ].filter(Boolean);
+    if (isParked(project)) notes.push("parked");
     lines.push(
       `Project "${project.name}" — ${project.path}${notes.length ? ` (${notes.join(", ")})` : ""}`,
     );
+    // Nothing in a parked project runs, so it has no pane to read or type
+    // into. Only the user wakes it.
+    if (isParked(project)) {
+      const counts = parkedCounts(project);
+      lines.push(
+        counts.terminals > 0
+          ? `  Parked: ${parkedSummary(counts)} None of them runs until the user wakes the project.`
+          : "  Parked, with no terminals in it.",
+      );
+      continue;
+    }
     const many = project.decks.length > 1;
     let empty = true;
     for (const deck of project.decks) {

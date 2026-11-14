@@ -47,6 +47,7 @@ import {
   restoredPaneSets,
 } from "@/lib/assistantView";
 import { invoke } from "@/lib/invoke";
+import { isParked } from "@/lib/parking";
 import { buildUsageQueries, type UsageSnapshot } from "@/lib/usage";
 import { displaysInOrder } from "@/lib/screens";
 import { listPanes } from "@/lib/tree";
@@ -130,6 +131,9 @@ function terminalPane(paneId: string): { project: Project; pane: Pane } {
   const found = locate(paneId);
   if (!found) throw new Error(`There is no pane ${paneId}. Call list_projects for current ids.`);
   if (found.pane.editor) throw new Error(`${paneId} is an editor pane, not a terminal.`);
+  if (isParked(found.project)) {
+    throw new Error(`${paneId} is in ${found.project.name}, which is parked: nothing in it runs until the user wakes it.`);
+  }
   return found;
 }
 
@@ -292,6 +296,10 @@ async function runTool(call: AssistantToolCall): Promise<string> {
         );
       }
       if (agent && !agent.installed) throw new Error(`${agent.name} isn't installed.`);
+      // Opening a pane would wake every terminal in it; that is the user's call.
+      if (isParked(project)) {
+        throw new Error(`${project.name} is parked. Ask the user to wake it first.`);
+      }
       const title = text(args, "title").trim();
       const paneId = keel.addPane(project.id, {
         agentId,

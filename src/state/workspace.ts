@@ -17,6 +17,7 @@ import { shortcutKeys } from "../lib/keymap.ts";
 import { clearEditorReveals, revealInEditor } from "../lib/editorViews.ts";
 import { changesTruncated, fileName, joinRel, parentRel } from "../lib/git.ts";
 import { restoreLineEndings, toEditorText } from "../lib/lineEndings.ts";
+import { isParked } from "../lib/parking.ts";
 import { noteRecent, pruneRecent } from "../lib/recentFiles.ts";
 import type { EditorRef } from "../lib/types.ts";
 import * as api from "../lib/workspace.ts";
@@ -1840,7 +1841,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       releaseLater(root, last, set, get);
       return;
     }
-    const live = !(paneId in keel.exited) && !(paneId in keel.closing);
+    // A parked pane runs nothing, so closing it stops nothing.
+    const live = !(paneId in keel.exited) && !(paneId in keel.closing) && !isParked(project);
     if (pane.agentId && live) {
       const ok = await ask(closePaneWarning(pane, shortcutKeys("reopenClosed")));
       if (!ok) return;
@@ -1881,7 +1883,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const project = keel.projects.find((item) => item.id === projectId);
     const deck = project?.decks.find((item) => item.id === deckId);
     if (!project || !deck) return;
-    const warning = askAgents
+    const warning = askAgents && !isParked(project)
       ? closeDeckWarning(
           deck.name,
           Object.values(deck.panes),

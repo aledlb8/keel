@@ -12,6 +12,7 @@
  *  - **What did you mean?** A small, forgiving matcher for the switcher.
  */
 
+import { awakeProjects } from "./parking.ts";
 import { needsYou, needsYouRank, type NeedsYou } from "./paneStatus.ts";
 import type { PaneStatus, Project } from "./types";
 
@@ -35,10 +36,13 @@ export interface WaitingPane extends PaneRef {
   since: number;
 }
 
-/** Every terminal in every project, in sidebar order. */
+/**
+ * Every terminal in every project, in sidebar order. A parked project's are
+ * left out: nothing runs there to wait on, watch or go to.
+ */
 export function paneRefs(projects: Project[]): PaneRef[] {
   const refs: PaneRef[] = [];
-  for (const project of projects) {
+  for (const project of awakeProjects(projects)) {
     project.decks.forEach((deck, deckIndex) => {
       for (const pane of Object.values(deck.panes)) {
         refs.push({

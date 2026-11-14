@@ -19,6 +19,7 @@ import { terminalSettled, terminalType } from "@/components/TerminalSurface";
 import { canHandOff, handoffTitle, targetLabel } from "@/lib/handoff";
 import { invoke } from "@/lib/invoke";
 import { askMain, inScreen, runsInMain } from "@/lib/mirror";
+import { isParked } from "@/lib/parking";
 import { deckOfPane, useKeel } from "@/state/store";
 
 const NOTES_KEY = "keel.handoff.notes";
@@ -157,7 +158,8 @@ export async function handOff(
   const pane = deck?.panes[paneId];
   const source = keel.agents.find((item) => item.id === pane?.agentId);
   const target = keel.agents.find((item) => item.id === targetId);
-  if (!project || !deck || !pane || !source || !target || !canHandOff(pane)) return;
+  // A parked pane has no agent to ask for notes and no deck to open beside.
+  if (!project || !deck || !pane || !source || !target || !canHandOff(pane) || isParked(project)) return;
   if (useHandoff.getState().running[paneId]) return;
 
   const cwd = pane.cwd ?? project.path;

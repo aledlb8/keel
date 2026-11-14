@@ -138,6 +138,17 @@ export interface Project {
   activeDeckId: string | null;
   /** Whether its contents are folded away in the sidebar. */
   collapsed: boolean;
+  /**
+   * Present while the project is parked: kept exactly, but none of its
+   * terminals has a process (see `lib/parking.ts`). Absent in older files.
+   */
+  parked?: ParkedState | undefined;
+}
+
+/** When a project was parked. */
+export interface ParkedState {
+  /** Epoch ms. */
+  at: number;
 }
 
 /**

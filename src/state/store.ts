@@ -57,6 +57,7 @@ import {
   type TitleSource,
 } from "../lib/paneTitle.ts";
 import { editorRefId, editorRefName, isRev } from "../lib/editorRefs.ts";
+import { awakeProjects, isParked, terminalIds, withParking } from "../lib/parking.ts";
 import { moveTo, swapAt } from "../lib/order.ts";
 import { killPty } from "../lib/pty.ts";
 import { pathWithin } from "../lib/terminalCwd.ts";
@@ -402,6 +403,13 @@ export interface KeelState {
   /** Selection only ever moves to another project; it is never cleared. */
   selectProject: (projectId: string) => void;
   toggleCollapsed: (projectId: string) => void;
+  /**
+   * Stop every terminal of a project and keep everything else exactly as it
+   * is; its windows of their own come home. Does not ask: see
+   * `state/parking.ts`. Waking starts them again the way a launch does.
+   */
+  parkProject: (projectId: string) => void;
+  wakeProject: (projectId: string) => void;
 
   /**
    * Create a workspace. Pass a project to start with that member inside it.
@@ -723,10 +731,13 @@ function countPanes(projects: Project[]): number {
   return Object.keys(paneIdsOf(projects)).length;
 }
 
-/** Every terminal — the panes a reopen waits on. Editor panes start nothing. */
+/**
+ * Every terminal — the panes a reopen waits on. Editor panes start nothing,
+ * and neither does a parked project.
+ */
 function paneIdsOf(projects: Project[]): Record<string, true> {
   const ids: Record<string, true> = {};
-  for (const project of projects) {
+  for (const project of awakeProjects(projects)) {
     for (const deck of project.decks) {
       for (const [paneId, pane] of Object.entries(deck.panes)) {
         if (pane.editor) continue;
@@ -740,7 +751,7 @@ function paneIdsOf(projects: Project[]): Record<string, true> {
 /** Add fields introduced after v3 without disturbing the saved layout tree. */
 function normalizeProjects(projects: Project[]): Project[] {
   return projects.map((project) => ({
-    ...project,
+    ...withParking(project),
     decks: project.decks.map((deck) => ({
       ...deck,
       panes: Object.fromEntries(
@@ -1392,8 +1403,8 @@ export const useKeel = create<KeelState>((set, get) => {
       const restorePanes = paneIdsOf(projects);
       const paneCount = Object.keys(restorePanes).length;
       // Screens open once the main window knows which monitors are attached;
-      // see `startScreenHost`.
-      const screens = readScreens(document?.screens, projects);
+      // see `startScreenHost`. A parked project's decks stay home.
+      const screens = readScreens(document?.screens, awakeProjects(projects));
       set({
         agents,
         accounts,
@@ -2332,6 +2343,60 @@ export const useKeel = create<KeelState>((set, get) => {
       }));
     },
 
+    parkProject(projectId) {
+      const project = get().projects.find((item) => item.id === projectId);
+      if (!project || isParked(project)) return;
+      // Its windows of their own come home the way closing them by hand
+      // does: a popped-out pane goes back to the deck it came from.
+      for (const screen of get().screens) {
+        if (screen.projectId === projectId) get().closeScreen(screen.id);
+      }
+      const ids = terminalIds(get().projects.find((item) => item.id === projectId) ?? project);
+      for (const paneId of ids) {
+        // A pane still starting at launch no longer holds the restore up.
+        get().settleRestore(paneId, true);
+        void killPty(paneId).catch(() => {});
+        activity.delete(paneId);
+        shellSpawn.delete(paneId);
+      }
+      const gone = new Set(ids);
+      const without = <T>(record: Record<string, T>) =>
+        Object.fromEntries(Object.entries(record).filter(([id]) => !gone.has(id)));
+      set((state) => {
+        // What the stopped process still reports belongs to a generation that
+        // is over, so it can neither mark the pane exited nor release its
+        // agent: the pane wakes as the agent it was.
+        const generations = { ...state.generations };
+        for (const paneId of ids) generations[paneId] = (generations[paneId] ?? 0) + 1;
+        return {
+          generations,
+          status: without(state.status),
+          exited: without(state.exited),
+          doneAt: without(state.doneAt),
+          turnStart: without(state.turnStart),
+          quietSince: without(state.quietSince),
+          spawned: without(state.spawned),
+          // Out of "restoring N of M" altogether, not counted as restored.
+          restorePanes: without(state.restorePanes),
+          projects: state.projects.map((item) =>
+            item.id === projectId ? { ...item, parked: { at: Date.now() } } : item,
+          ),
+        };
+      });
+      persist();
+    },
+
+    wakeProject(projectId) {
+      const project = get().projects.find((item) => item.id === projectId);
+      if (!project || !isParked(project)) return;
+      // The supervisor starts every terminal again, each agent on the
+      // conversation it had, the way a launch does.
+      updateProject(projectId, (current) => {
+        const { parked: _parked, ...rest } = current;
+        return rest;
+      });
+    },
+
     addDeck(projectId, name) {
       const project = get().projects.find((item) => item.id === projectId);
       if (!project) return null;
@@ -2460,6 +2525,8 @@ export const useKeel = create<KeelState>((set, get) => {
       const project = get().projects.find((item) => item.id === projectId);
       const deck = targetDeck(project, placement.deck);
       if (!project || !deck) return null;
+      // Asking for a terminal in a parked project is asking to work there.
+      if (isParked(project)) get().wakeProject(projectId);
 
       const paneId = makeId("pane");
       const agents = get().agents;
@@ -2497,6 +2564,7 @@ export const useKeel = create<KeelState>((set, get) => {
       const project = get().projects.find((item) => item.id === projectId);
       const deck = targetDeck(project, deckId);
       if (!project || !deck) return;
+      if (isParked(project)) get().wakeProject(projectId);
 
       const agents = get().agents;
       updateDeck(projectId, deck.id, (current) => {
@@ -2951,7 +3019,8 @@ export const useKeel = create<KeelState>((set, get) => {
         return;
       }
       const project = state.projects.find((item) => item.id === projectId);
-      if (!project?.decks.some((deck) => deck.id === deckId)) return;
+      // A parked deck has nothing running to show in a window of its own.
+      if (!project?.decks.some((deck) => deck.id === deckId) || isParked(project)) return;
       const screen: Screen = {
         id: makeId("scr"),
         projectId,
@@ -3032,8 +3101,9 @@ export const useKeel = create<KeelState>((set, get) => {
         forgetScreen(screen.id);
         void closeScreenWindow(screen.id).catch(() => {});
       }
-      // Read again: sending panes home may have removed a deck it named.
-      const wanted = readScreens(arrangement.screens, get().projects);
+      // Read again: sending panes home may have removed a deck it named. A
+      // parked project's decks stay home.
+      const wanted = readScreens(arrangement.screens, awakeProjects(get().projects));
       set({ screens: wanted });
       for (const project of get().projects) {
         const home = mainDeckOf(project, wanted);
@@ -3142,7 +3212,8 @@ export const useKeel = create<KeelState>((set, get) => {
     popOutPane(projectId, paneId) {
       const project = get().projects.find((item) => item.id === projectId);
       const pane = project ? deckOfPane(project, paneId)?.panes[paneId] : undefined;
-      if (!project || !pane) return;
+      // A parked pane has nothing running to keep an eye on.
+      if (!project || !pane || isParked(project)) return;
       const origin = deckOfPane(project, paneId)!.id;
       const deckId = createDeck(projectId, pane.title || "Popped out");
       get().movePaneToDeck(projectId, paneId, deckId);
@@ -3405,7 +3476,8 @@ export function startAttentionTracking(): () => void {
     // Only actual focus inside this terminal suppresses its completion.
     const watching = watchedTerminal(state);
 
-    for (const project of state.projects) {
+    // A parked project runs nothing: none of its panes has a status at all.
+    for (const project of awakeProjects(state.projects)) {
       for (const deck of project.decks) {
         for (const [paneId, pane] of Object.entries(deck.panes)) {
           const previous = state.status[paneId] ?? "idle";
