@@ -2706,21 +2706,30 @@ export const useKeel = create<KeelState>((set, get) => {
       const deck = project ? deckOfPane(project, paneId) : null;
       if (!project || !deck) return;
       acknowledge(paneId);
+      // As in `jumpToPane`: a different pane filling the deck would hide the
+      // one now taking the keys, so fullscreen ends.
+      const hidden = deck.zoomed !== null && deck.zoomed !== paneId;
       if (screenOfDeck(get().screens, deck.id)) {
         // Its own window shows it already; the main window stays where it is.
-        if (deck.focused !== paneId) {
-          updateDeck(projectId, deck.id, (current) => ({ ...current, focused: paneId }));
+        if (deck.focused !== paneId || hidden) {
+          updateDeck(projectId, deck.id, (current) => ({
+            ...current,
+            focused: paneId,
+            zoomed: hidden ? null : current.zoomed,
+          }));
         }
         return;
       }
-      if (deck.focused === paneId && project.activeDeckId === deck.id) return;
+      if (deck.focused === paneId && project.activeDeckId === deck.id && !hidden) return;
 
       // Reaching for a terminal brings its deck forward with it.
       updateProject(projectId, (current) => ({
         ...current,
         activeDeckId: deck.id,
         decks: current.decks.map((item) =>
-          item.id === deck.id ? { ...item, focused: paneId } : item,
+          item.id === deck.id
+            ? { ...item, focused: paneId, zoomed: hidden ? null : item.zoomed }
+            : item,
         ),
       }));
     },
@@ -2730,7 +2739,14 @@ export const useKeel = create<KeelState>((set, get) => {
       const deck = targetDeck(project, deckId);
       if (!project || !deck?.focused) return;
       const next = neighbourPane(deck.tree, deck.focused, step);
-      if (next) get().focusPane(projectId, next);
+      if (!next) return;
+      // Fullscreen moves with the focus. Focusing a pane hidden behind the
+      // fullscreen one left keys going to the pane you could see while
+      // Ctrl+W closed the one you could not.
+      if (deck.zoomed) {
+        updateDeck(projectId, deck.id, (current) => ({ ...current, zoomed: next }));
+      }
+      get().focusPane(projectId, next);
     },
 
     movePane(projectId, paneId, direction) {
