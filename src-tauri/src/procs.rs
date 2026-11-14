@@ -577,8 +577,10 @@ fn windows_snapshot() -> Vec<ProcessRow> {
                 && start + bytes <= base as usize + len
             {
                 let units = unsafe { std::slice::from_raw_parts(start as *const u8, bytes) }
-                    .chunks_exact(2)
-                    .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| u16::from_ne_bytes(*pair))
                     .collect::<Vec<_>>();
                 String::from_utf16_lossy(&units)
             } else {
