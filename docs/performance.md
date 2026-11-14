@@ -62,8 +62,9 @@ limit for 10. Each clears once the reading has been clearly lower (under 80% and
 Each agent turn runs a few git commands as it starts and ends (see
 [review](review.md#turn-checkpoints)). With **Take a checkpoint of each agent
 turn** off, a turn that begins records nothing and takes no snapshot; one already
-running still gets its end. **Agent turns** in the git panel then says "Turn
-checkpoints are off", with a button that opens Preferences.
+running still gets its end. With no turns to list, **Agent turns** in the git
+panel then says "Turn checkpoints are off", with **Turn them on in
+Preferences**.
 
 ## Claude Code without a helper process
 
