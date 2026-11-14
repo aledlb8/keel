@@ -9,6 +9,7 @@
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { createElement } from "react";
 import {
+  ArchiveRestore,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -65,6 +66,7 @@ import { canHandOff, handoffTargets, targetLabel } from "@/lib/handoff";
 import { agentAccent } from "@/lib/tokens";
 import type { Agent } from "@/lib/types";
 import { lookingAt, waitingPanes } from "@/lib/island";
+import { showBackups } from "@/lib/recovery";
 import { mainDeckOf, screenOfDeck } from "@/lib/screens";
 import { deckShortcutKeys, shortcutKeys } from "@/lib/keymap";
 import { listPanes } from "@/lib/tree";
@@ -413,6 +415,12 @@ export function helpBarMenu(actions: TitlebarActions): MenuEntry[] {
       label: "Open the config folder",
       icon: FolderCog,
       onSelect: actions.openConfig,
+    },
+    {
+      kind: "item",
+      label: "Restore a backup…",
+      icon: ArchiveRestore,
+      onSelect: showBackups,
     },
   ];
 }
