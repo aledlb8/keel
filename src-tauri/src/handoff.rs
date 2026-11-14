@@ -10,7 +10,8 @@
 //! The folder is `<cwd>/.keel/handoffs/<stamp>/`, inside the workspace so every
 //! agent's file tools may open it (Gemini and opencode refuse paths outside
 //! it), and ignored by its own `.gitignore` so it never shows up in git.
-//! Folders older than a month are cleared when the next one is made.
+//! Folders older than a month are cleared when the next one is made, and at
+//! startup from every folder Keel has made one in.
 //!
 //! What no file holds is the reasoning providers keep encrypted. For that the
 //! window can first ask the agent itself to write notes (`NOTES.md`) while the
@@ -148,8 +149,123 @@ fn relative(name: &str) -> String {
 
 /// Make the folder for one handoff, and clear out ones past their month.
 #[tauri::command]
-pub async fn handoff_begin(cwd: String, target_name: String) -> Result<Begun, String> {
-    crate::blocking::run(move || begin(&cwd, &target_name)).await
+pub async fn handoff_begin(
+    app: AppHandle,
+    cwd: String,
+    target_name: String,
+) -> Result<Begun, String> {
+    crate::blocking::run(move || {
+        let begun = begin(&cwd, &target_name)?;
+        if let Some(record) = record_file(&app) {
+            remember(&record, Path::new(&cwd));
+        }
+        Ok(begun)
+    })
+    .await
+}
+
+/// Where Keel lists the folders it has made handoffs in, so they can be
+/// cleared at startup even if nobody hands off from them again.
+const RECORD: &str = "handoff-folders.json";
+
+fn record_file(app: &AppHandle) -> Option<PathBuf> {
+    Some(app.path().app_config_dir().ok()?.join(RECORD))
+}
+
+/// One reader-writer of the record at a time: a handoff and the startup sweep
+/// can overlap.
+static RECORD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn recorded(record: &Path) -> Vec<PathBuf> {
+    std::fs::read(record)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<PathBuf>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn remember(record: &Path, cwd: &Path) {
+    let Ok(_guard) = RECORD_LOCK.lock() else {
+        return;
+    };
+    let mut folders = recorded(record);
+    if folders.iter().any(|known| known == cwd) {
+        return;
+    }
+    folders.push(cwd.to_path_buf());
+    if let Ok(text) = serde_json::to_string_pretty(&folders) {
+        let _ = crate::store::write_atomic(record, &text);
+    }
+}
+
+/// Every project folder and pane folder in a saved layout: where handoffs made
+/// before the record existed would be.
+fn folders_in_layout(layout: &serde_json::Value) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for project in layout
+        .get("projects")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(path) = project.get("path").and_then(serde_json::Value::as_str) {
+            out.push(PathBuf::from(path));
+        }
+        let decks = project.get("decks").and_then(serde_json::Value::as_array);
+        for deck in decks.into_iter().flatten() {
+            let panes = deck.get("panes").and_then(serde_json::Value::as_object);
+            for pane in panes.into_iter().flat_map(|panes| panes.values()) {
+                if let Some(cwd) = pane.get("cwd").and_then(serde_json::Value::as_str) {
+                    out.push(PathBuf::from(cwd));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Clear handoffs past their month under each folder. Returns the folders that
+/// still have a handoffs folder, which is what stays on the record.
+fn sweep(folders: &[PathBuf], now: SystemTime) -> Vec<PathBuf> {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for folder in folders {
+        let root = handoffs(folder);
+        if !root.is_dir() || kept.contains(folder) {
+            continue;
+        }
+        prune(&root, now);
+        kept.push(folder.clone());
+    }
+    kept
+}
+
+/// Once at startup, off the main thread: handoffs past their month go from
+/// every folder Keel has made one in, and from every project and pane folder
+/// in the saved layout, not only when the next handoff from the same folder
+/// is made.
+pub fn prune_at_startup(app: &AppHandle) {
+    let Ok(config) = app.path().app_config_dir() else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("keel-handoff-prune".into())
+        .spawn(move || {
+            let record = config.join(RECORD);
+            let _guard = RECORD_LOCK.lock();
+            let before = recorded(&record);
+            let mut folders = before.clone();
+            if let Some(layout) = std::fs::read(config.join("keel.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            {
+                folders.extend(folders_in_layout(&layout));
+            }
+            let kept = sweep(&folders, SystemTime::now());
+            if kept != before {
+                if let Ok(text) = serde_json::to_string_pretty(&kept) {
+                    let _ = crate::store::write_atomic(&record, &text);
+                }
+            }
+        });
 }
 
 fn begin(cwd: &str, target: &str) -> Result<Begun, String> {
@@ -839,6 +955,52 @@ mod tests {
         prune(&root, SystemTime::now());
         assert!(fresh.exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn old_handoffs_are_cleared_at_startup_wherever_they_were_made() {
+        let scratch = scratch("startup");
+        let project = scratch.join("project");
+        let sub = project.join("site");
+        let quiet = scratch.join("quiet");
+        for folder in [&project, &sub, &quiet] {
+            std::fs::create_dir_all(handoffs(folder)).unwrap();
+        }
+        let old_root = handoffs(&project).join("20260101-000000-aaaa");
+        let old_sub = handoffs(&sub).join("20260101-000000-bbbb");
+        std::fs::create_dir_all(&old_root).unwrap();
+        std::fs::create_dir_all(&old_sub).unwrap();
+
+        // Folders handed off from are recorded once each.
+        let record = scratch.join(RECORD);
+        remember(&record, &quiet);
+        remember(&record, &quiet);
+        assert_eq!(recorded(&record), vec![quiet.clone()]);
+
+        // The layout names the project and the pane folder inside it.
+        let layout = serde_json::json!({
+            "projects": [{
+                "path": project,
+                "decks": [{ "panes": {
+                    "p1": { "cwd": sub },
+                    "p2": { "cwd": null },
+                }}],
+            }],
+        });
+        let mut folders = recorded(&record);
+        folders.extend(folders_in_layout(&layout));
+        assert_eq!(folders, vec![quiet.clone(), project.clone(), sub.clone()]);
+
+        let gone = scratch.join("deleted");
+        folders.push(gone);
+        let kept = sweep(&folders, SystemTime::now() + KEEP + Duration::from_secs(60));
+        assert!(!old_root.exists() && !old_sub.exists());
+        assert_eq!(
+            kept,
+            vec![quiet, project, sub],
+            "a missing folder drops off"
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]

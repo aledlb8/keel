@@ -50,6 +50,7 @@ pub fn run() {
         .setup(|app| {
             app.manage(WatchManager::new(app.handle().clone()));
             app.manage(AssistantManager::start(app.handle().clone()));
+            handoff::prune_at_startup(app.handle());
             // Tauri 2 does not wrap wry's with_browser_accelerator_keys.
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window(pty::MAIN_WINDOW) {
