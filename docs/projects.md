@@ -69,7 +69,7 @@ the layout file:
 | --- | --- |
 | `keel-launch-1.json` … `-3` | The file each of the last three launches opened, newest first. Skipped when it is the same as the newest. |
 | `keel-day-YYYY-MM-DD.json` | The file as it stood before the first save of each UTC day, for the last seven days. |
-| `keel-replaced-<ms>.json` | The last three layouts a restore or **Start empty** replaced. |
+| `keel-replaced-<ms>.json` | The layout a restore or **Start empty** replaced, unless another backup already holds it byte for byte. The last three are kept, and so is the first one a launch replaced, so trying several backups in a row never loses the layout you had before; the dialog marks these **Replaced by a restore**. |
 
 Each keeps the time its layout was last saved. **Restore a backup** lists them
 by that time with their project count, and **Open the backups folder**. Picking
@@ -77,8 +77,10 @@ one asks first; the layout open now is kept as a backup, every terminal
 restarts, and agents pick up their conversations as they do at launch.
 
 When `keel.json` can't be read at launch, Keel moves it aside as
-`keel.json.broken-<seconds>` and pauses saving. The recovery panel says what
-happened and offers **Restore the most recent backup** (with when it was saved
+`keel.json.broken-<seconds>` and pauses saving; the newest three such files are
+kept, for up to thirty days. When `keel.json` is simply gone, the panel says
+"keel.json is missing from the config folder." and names no broken file. The
+recovery panel says what happened and offers **Restore the most recent backup** (with when it was saved
 and its project count), **Choose another backup (3)**, **Retry** when the file is
 still there, and **Start empty**, which keeps the previous layout as a backup.
 
