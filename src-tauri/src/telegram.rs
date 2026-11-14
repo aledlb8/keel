@@ -9,8 +9,9 @@
 //! or a connection that couldn't be made is tried again a few times, waiting
 //! as long as Telegram asks (`retry_after`), before the caller hears it
 //! failed. One that went out and got no answer (a timeout, a connection
-//! dropped mid-way) is never sent again: Telegram may have it already, and
-//! the user would get it twice.
+//! dropped mid-way) isn't tried again here: Telegram may have it already.
+//! The caller hears it may have arrived and decides: a question with buttons
+//! or an edit is never sent again, a plain reply once, saying it's a resend.
 
 use std::time::Duration;
 
@@ -134,9 +135,11 @@ fn retry_wait(err: &ApiError, retries: usize) -> Option<Duration> {
 #[derive(Debug, Clone)]
 pub struct Unsent {
     pub error: ApiError,
-    /// The text from the first piece that didn't go out; pieces before it
-    /// did. When that piece may have arrived (`ApiError::may_have_arrived`),
-    /// from the piece after it, so it isn't sent twice. Can be empty.
+    /// The piece that went out unanswered and may have arrived
+    /// (`ApiError::may_have_arrived`), when that's what stopped it.
+    pub unconfirmed: Option<String>,
+    /// The text that didn't go out: from the first piece that failed, or
+    /// after the unconfirmed one. Pieces before it went. Can be empty.
     pub rest: String,
 }
 
@@ -556,13 +559,14 @@ impl Bot {
                 other => other,
             };
             if let Err(error) = sent {
-                let from = if error.may_have_arrived() {
-                    index + 1
+                let (unconfirmed, from) = if error.may_have_arrived() {
+                    (Some(chunk.clone()), index + 1)
                 } else {
-                    index
+                    (None, index)
                 };
                 return Err(Unsent {
                     error,
+                    unconfirmed,
                     rest: chunks[from..].join("\n\n"),
                 });
             }
@@ -1354,7 +1358,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_that_went_out_unanswered_is_never_sent_twice() {
+    fn a_message_that_went_out_unanswered_may_have_arrived_and_is_not_retried() {
         // The connection drops once the request is in.
         let (port, server) = never_answers(Duration::from_millis(1500), Duration::ZERO);
         let bot = bot_at(port, None);
@@ -1369,13 +1373,31 @@ mod tests {
         assert!(err.may_have_arrived(), "{err:?}");
         assert_eq!(server.join().unwrap(), 1, "sent once, not retried");
 
-        // Of a long reply, the piece that may have arrived isn't kept to send
-        // again, and isn't tried as plain text either; the rest is kept.
+        // A question with buttons, or an edit, isn't sent again either, not
+        // even as plain text: a second copy would break the question.
+        let buttons = vec![("Yes".to_string(), "q:1:0".to_string())];
+        let (port, server) = never_answers(Duration::from_millis(1500), Duration::ZERO);
+        let err = bot_at(port, None)
+            .send_choices(42, "Allow it?", &buttons)
+            .unwrap_err();
+        assert!(err.may_have_arrived(), "{err:?}");
+        assert_eq!(server.join().unwrap(), 1);
+        let (port, server) = never_answers(Duration::from_millis(1500), Duration::ZERO);
+        let err = bot_at(port, None)
+            .show_answer(42, 7, "Allow it?", "Yes")
+            .unwrap_err();
+        assert!(err.may_have_arrived(), "{err:?}");
+        assert_eq!(server.join().unwrap(), 1);
+
+        // Of a long reply, the piece that may have arrived is handed back on
+        // its own, for the caller to resend once, and isn't tried as plain
+        // text here; the pieces after it are the rest.
         let (port, server) = never_answers(Duration::from_millis(1500), Duration::ZERO);
         let bot = bot_at(port, None);
         let reply = format!("{}\n\n{}", "a".repeat(3000), "b".repeat(3000));
         let unsent = bot.send_markdown(42, &reply).unwrap_err();
         assert!(unsent.error.may_have_arrived());
+        assert_eq!(unsent.unconfirmed, Some("a".repeat(3000)));
         assert_eq!(unsent.rest, "b".repeat(3000));
         assert_eq!(server.join().unwrap(), 1);
     }
@@ -1484,7 +1506,10 @@ mod tests {
             pause: |_| {},
         };
         let unsent = bot.send_markdown(42, "**Done.** All green.").unwrap_err();
-        assert!(unsent.error.network);
+        // Never connected, so it can't have arrived: retried, then all kept.
+        assert!(unsent.error.network && unsent.error.is_transient());
+        assert!(!unsent.error.may_have_arrived());
+        assert_eq!(unsent.unconfirmed, None);
         assert_eq!(unsent.rest, "**Done.** All green.");
     }
 

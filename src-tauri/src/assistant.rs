@@ -967,9 +967,9 @@ impl Inner {
     /// Send the paired user a message, and log it. One that can't go out, even
     /// after Telegram's retries, is kept and sent when Telegram answers again;
     /// the log says so, where the owner sees it. One Telegram may have got
-    /// without saying so (it timed out) isn't kept: it would arrive twice.
-    /// Messages go out in order, so while older ones wait, this one waits
-    /// behind them.
+    /// without saying so (it timed out) is sent once more then, saying it's a
+    /// resend (`after_unconfirmed`). Messages go out in order, so while older
+    /// ones wait, this one waits behind them.
     fn say(&self, text: &str) {
         self.log("out", text);
         self.send_or_keep(text);
@@ -988,20 +988,23 @@ impl Inner {
             return;
         }
         let waiting = self.outbox.lock().map(|o| !o.is_empty()).unwrap_or(false);
+        let not_yet = |why: &str| {
+            self.log(
+                "error",
+                format!(
+                    "Not on your phone yet: {}. Keel kept it and sends it when it can.",
+                    why.trim_end_matches('.')
+                ),
+            );
+        };
         let keep = if waiting {
-            text.to_string()
+            vec![text.to_string()]
         } else {
-            let unsent = match self.connected() {
+            match self.connected() {
                 Ok((bot, chat)) => match bot.send_markdown(chat, text) {
                     Ok(()) => return,
-                    // Sending it again could put it on the phone twice. Only
-                    // what came after it, if anything, is kept.
                     Err(unsent) if unsent.error.may_have_arrived() => {
-                        self.log("error", unconfirmed(&unsent.error.description));
-                        if unsent.rest.is_empty() {
-                            return;
-                        }
-                        (unsent.error.description, unsent.rest)
+                        self.keep_unconfirmed(text, &unsent)
                     }
                     Err(unsent) if !unsent.error.is_transient() => {
                         // Sending it again would be refused the same way.
@@ -1011,24 +1014,41 @@ impl Inner {
                         );
                         return;
                     }
-                    Err(unsent) => (unsent.error.description, unsent.rest),
+                    Err(unsent) => {
+                        not_yet(&unsent.error.description);
+                        vec![unsent.rest]
+                    }
                 },
-                Err(why) => (why, text.to_string()),
-            };
-            self.log(
-                "error",
-                format!(
-                    "Not on your phone yet: {}. Keel kept it and sends it when it can.",
-                    unsent.0.trim_end_matches('.')
-                ),
-            );
-            unsent.1
+                Err(why) => {
+                    not_yet(&why);
+                    vec![text.to_string()]
+                }
+            }
         };
+        if keep.is_empty() {
+            return;
+        }
         if let Ok(mut outbox) = self.outbox.lock() {
-            outbox.push(keep);
+            outbox.extend(keep);
         }
         self.save_queue();
         self.publish();
+    }
+
+    /// What to keep of `text`, which went out unanswered in part: the piece
+    /// that may have arrived once more, as a resend, unless it already was
+    /// one. The log says which.
+    fn keep_unconfirmed(&self, text: &str, unsent: &telegram::Unsent) -> Vec<String> {
+        let (keep, gave_up) = after_unconfirmed(
+            text,
+            unsent.unconfirmed.as_deref().unwrap_or(""),
+            &unsent.rest,
+        );
+        self.log(
+            "error",
+            unconfirmed_line(&unsent.error.description, gave_up),
+        );
+        keep
     }
 
     /// Send what couldn't go out before, oldest first, on a thread of its own.
@@ -1055,17 +1075,14 @@ impl Inner {
                         }
                         sent += 1;
                     }
-                    // It may be on the phone: not sent a second time. Telegram
-                    // is struggling, so the rest waits for the next try.
+                    // It may be on the phone: it goes once more, as a resend,
+                    // unless it was the resend. Telegram is struggling, so
+                    // that and the rest wait for the next try.
                     Err(unsent) if unsent.error.may_have_arrived() => {
-                        inner.log("error", unconfirmed(&unsent.error.description));
+                        let keep = inner.keep_unconfirmed(&next, &unsent);
                         if let Ok(mut outbox) = inner.outbox.lock() {
                             if outbox.first() == Some(&next) {
-                                if unsent.rest.is_empty() {
-                                    outbox.remove(0);
-                                } else {
-                                    outbox[0] = unsent.rest;
-                                }
+                                outbox.splice(..1, keep);
                             }
                         }
                         break;
@@ -2294,13 +2311,41 @@ fn context_reset(name: &str, why: &str) -> String {
     )
 }
 
-/// What the log says about a message Telegram never confirmed: it may be on
-/// the phone, so it isn't sent again.
-fn unconfirmed(why: &str) -> String {
-    format!(
-        "That may not have reached your phone: {}. Keel won't send it again, so it can't arrive twice.",
-        why.trim_end_matches('.')
-    )
+/// The first line of a reply sent a second time because Telegram never said
+/// it got the first, so a duplicate explains itself.
+const RESEND_NOTE: &str = "(Sending again in case this didn't reach you.)";
+
+/// What the backlog keeps once part of `text` went out unanswered: the
+/// `unconfirmed` piece once more, first saying it's a resend, then the `rest`
+/// that never went. A duplicate is a small annoyance; a reply that never
+/// comes leaves the user waiting on a phone that can't see Keel's log. But
+/// a reply is resent at most once: when `text` was already that resend, its
+/// piece is given up on (the `true`), and only the rest is kept.
+fn after_unconfirmed(text: &str, unconfirmed: &str, rest: &str) -> (Vec<String>, bool) {
+    let gave_up = text.starts_with(RESEND_NOTE);
+    let mut keep = Vec::new();
+    if !gave_up && !unconfirmed.trim().is_empty() {
+        keep.push(format!("{RESEND_NOTE}\n\n{unconfirmed}"));
+    }
+    if !rest.trim().is_empty() {
+        keep.push(rest.to_string());
+    }
+    (keep, gave_up)
+}
+
+/// What Keel's log says about a message that went out unanswered: kept to
+/// send once more, or, when that was the resend, given up on.
+fn unconfirmed_line(why: &str, gave_up: bool) -> String {
+    let why = why.trim_end_matches('.');
+    if gave_up {
+        format!(
+            "The resend may not have reached your phone either: {why}. Keel won't send it again."
+        )
+    } else {
+        format!(
+            "That may not have reached your phone: {why}. Keel sends it once more when Telegram answers, marked as a resend."
+        )
+    }
 }
 
 /// The turn's answer, where the turn's words go, unless it chose to say
@@ -2968,30 +3013,34 @@ fn local_tool(inner: &Arc<Inner>, call: &ToolCall) -> Result<String, String> {
                     "Shown in Keel. Carry on; your final reply still goes to the user.".into(),
                 );
             }
-            let sent = match inner.connected() {
-                Ok((bot, chat)) => bot.send_markdown(chat, text).map_err(|unsent| {
-                    (
-                        format!("Couldn't send it: {}", unsent.error),
-                        unsent.error.may_have_arrived(),
-                    )
-                }),
-                Err(why) => Err((why, false)),
-            };
-            if let Err((err, may_have_arrived)) = sent {
-                if may_have_arrived {
-                    // It may be on the phone, so this turn's one message stays
-                    // used: another try could say it twice.
-                    inner.log("error", unconfirmed(&err));
-                    return Err(format!(
-                        "{err} It may have arrived anyway, so don't send it again; carry on."
-                    ));
-                }
-                // Nothing reached the phone, so the next try may still go.
+            // Nothing reached the phone, so the next try may still go.
+            let not_sent = |err: String| {
                 if let Ok(mut turn) = inner.turn.lock() {
                     turn.told = false;
                 }
                 inner.log("error", format!("A message to your phone didn't go: {err}"));
-                return Err(err);
+                err
+            };
+            let (bot, chat) = inner.connected().map_err(not_sent)?;
+            if let Err(unsent) = bot.send_markdown(chat, text) {
+                if !unsent.error.may_have_arrived() {
+                    return Err(not_sent(format!("Couldn't send it: {}", unsent.error)));
+                }
+                // It may be on the phone. It goes once more when Telegram
+                // answers, saying it's a resend, and this turn's one message
+                // stays used.
+                inner.log("out", text);
+                let keep = inner.keep_unconfirmed(text, &unsent);
+                if let Ok(mut outbox) = inner.outbox.lock() {
+                    outbox.extend(keep);
+                }
+                inner.save_queue();
+                inner.publish();
+                return Ok(
+                    "Telegram didn't confirm it arrived, so Keel sends it once more when Telegram answers. \
+                     Don't send it again; carry on, your final reply still goes to the user."
+                        .into(),
+                );
             }
             inner.log("out", text);
             if let Ok(mut turn) = inner.turn.lock() {
@@ -4238,10 +4287,44 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfirmed_message_is_said_to_be_left_alone() {
+    fn an_unconfirmed_reply_is_sent_once_more_saying_so_then_given_up() {
+        // Timed out: it goes once more, its first line saying why.
+        let (keep, gave_up) = after_unconfirmed("Done, tests pass.", "Done, tests pass.", "");
+        assert!(!gave_up);
         assert_eq!(
-            unconfirmed("Telegram didn't answer in time."),
-            "That may not have reached your phone: Telegram didn't answer in time. Keel won't send it again, so it can't arrive twice."
+            keep,
+            ["(Sending again in case this didn't reach you.)\n\nDone, tests pass."]
+        );
+        // That resend timed out too: it's dropped, never a third copy.
+        let (keep, gave_up) = after_unconfirmed(&keep[0], &keep[0], "");
+        assert!(gave_up);
+        assert!(keep.is_empty());
+
+        // Of a long reply, only the piece that may have arrived is marked;
+        // the pieces that never went follow as they were.
+        let (keep, gave_up) = after_unconfirmed("part one\n\npart two", "part one", "part two");
+        assert!(!gave_up);
+        assert_eq!(
+            keep,
+            [
+                "(Sending again in case this didn't reach you.)\n\npart one",
+                "part two"
+            ]
+        );
+        // A resend whose second piece went unanswered: that piece is given
+        // up on, as the resend it belongs to was the one more try.
+        let resend = format!("{RESEND_NOTE}\n\npart one\n\npart two");
+        let (keep, gave_up) = after_unconfirmed(&resend, "part two", "");
+        assert!(gave_up);
+        assert!(keep.is_empty());
+
+        assert_eq!(
+            unconfirmed_line("Telegram didn't answer in time.", false),
+            "That may not have reached your phone: Telegram didn't answer in time. Keel sends it once more when Telegram answers, marked as a resend."
+        );
+        assert_eq!(
+            unconfirmed_line("Telegram didn't answer in time.", true),
+            "The resend may not have reached your phone either: Telegram didn't answer in time. Keel won't send it again."
         );
     }
 
