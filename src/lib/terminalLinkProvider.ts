@@ -145,15 +145,21 @@ export function attachTerminalLinks(term: Terminal, paneId: string): IDisposable
   const fileLink = (line: LogicalLine, file: FoundFile): ILink | null => {
     const range = rangeOf(line, file.match.start, file.match.end);
     if (!range) return null;
+    // Says what the click will do: a file outside the projects that is not a
+    // document or a picture is shown in its folder, not opened.
     const label = () =>
-      file.inProject ? `${gesture()} to open in the editor` : `${gesture()} to open`;
+      file.opening === "editor"
+        ? `${gesture()} to open in the editor`
+        : file.opening === "reveal"
+          ? `${gesture()} to show in its folder`
+          : `${gesture()} to open`;
     return {
       range,
       text: line.text.slice(file.match.start, file.match.end),
       activate(event) {
         if (!opens(event)) return;
         hint.hide();
-        openPaneFile(paneId, file.path, file.match.line, file.match.column);
+        openPaneFile(file, file.match.line, file.match.column);
       },
       hover: (event) => hint.show(event, label()),
       leave: () => hint.hide(),

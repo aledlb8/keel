@@ -462,21 +462,64 @@ export function isImageFile(file: { type: string; name: string }): boolean {
 }
 
 /**
- * Files that run something when the system opens them. A link to one reveals
- * it in its folder instead: an agent can print any path, and a click must not
- * be enough to run what it named.
+ * The files outside every open project that a link opens with the system's
+ * default program: text, documents, pictures, sound and video. Everything
+ * else is shown in its folder instead.
+ *
+ * An allow-list, because what a link points at is decided by text an agent
+ * printed, and the list of things Windows will run, install, mount or apply
+ * when asked to open them (.exe and .lnk, but also .chm, .xll, .msix, .iso,
+ * .vhdx, .settingcontent-ms, .search-ms, .theme…) has no end. Left out on
+ * purpose: .html, .svg and .xml, which open in a browser that runs their
+ * script.
  */
-const RUNNABLE = new Set([
-  "app", "appref-ms", "application", "bat", "cmd", "com", "command", "cpl", "desktop",
-  "exe", "gadget", "hta", "inf", "jar", "js", "jse", "lnk", "msc", "msi", "msp", "pif",
-  "pl", "ps1", "psm1", "py", "pyw", "pyz", "rb", "reg", "scf", "scr", "sh", "url", "vb",
-  "vbe", "vbs", "ws", "wsf", "wsh",
+const OPENS_WITH_SYSTEM = new Set([
+  "txt", "text", "md", "markdown", "log", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml",
+  "pdf",
+  "png", "jpg", "jpeg", "gif", "webp", "bmp",
+  "mp3", "wav", "ogg", "flac", "m4a", "mp4", "mov", "webm", "mkv",
 ]);
 
-export function isRunnable(path: string): boolean {
+export function opensWithSystem(path: string): boolean {
   const name = segmentsOf(path).pop() ?? "";
   const dot = name.lastIndexOf(".");
-  return dot > 0 && RUNNABLE.has(name.slice(dot + 1).toLowerCase());
+  return dot > 0 && OPENS_WITH_SYSTEM.has(name.slice(dot + 1).toLowerCase());
+}
+
+/** What opening a file a pane pointed at does. */
+export type FileOpening = "editor" | "open" | "reveal";
+
+/**
+ * Keel's editor for a file in an open project. Anywhere else, the system's
+ * default program for a document or a picture (`opensWithSystem`), and its
+ * folder for everything else.
+ */
+export function fileOpening(path: string, inProject: boolean): FileOpening {
+  if (inProject) return "editor";
+  return opensWithSystem(path) ? "open" : "reveal";
+}
+
+/**
+ * The open project a file is in, the pane's own (`firstId`) before the others,
+ * and the file's place in it. `names` are the ways to spell the file, best
+ * first: a project opened through a junction or a `subst` drive has real names
+ * outside its folder, and is reached by the spelling.
+ */
+export function projectHolding<P extends { id: string; path: string }>(
+  names: readonly string[],
+  projects: readonly P[],
+  firstId: string | null,
+  windows: boolean,
+): { project: P; path: string; rel: string } | null {
+  const first = projects.find((project) => project.id === firstId);
+  const order = first ? [first, ...projects.filter((project) => project !== first)] : projects;
+  for (const project of order) {
+    for (const path of names) {
+      const rel = relativeTo(path, project.path, windows);
+      if (rel) return { project, path, rel };
+    }
+  }
+  return null;
 }
 
 /** What an OSC 8 hyperlink points at. Anything but the web and local files is ignored. */

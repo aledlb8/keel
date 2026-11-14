@@ -5,10 +5,11 @@
  * `terminalLinks.ts` is the pure half — what counts as a path, and what it
  * means. This is the half that asks Rust and moves the app.
  *
- * A file inside the pane's project opens in Keel's editor, at the line when one
- * was printed. Only the main window keeps editors, so a screen asks it to. A
- * file anywhere else opens with the system, except one that would run: that is
- * shown in its folder instead.
+ * A file inside an open project — the pane's own, or any other — opens in
+ * Keel's editor, at the line when one was printed. Only the main window keeps
+ * editors, so a screen asks it to. A file anywhere else opens with the system
+ * when it is a document or a picture, and is shown in its folder otherwise
+ * (`fileOpening`).
  */
 
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -20,12 +21,13 @@ import { errorMessage } from "./preview.ts";
 import { MAIN_WINDOW } from "./screens.ts";
 import {
   createProber,
+  fileOpening,
   formatDroppedPaths,
   isImageFile,
-  isRunnable,
   pathCandidates,
   pickLinks,
-  relativeTo,
+  projectHolding,
+  type FileOpening,
   type PathMatch,
 } from "./terminalLinks.ts";
 import type { Project } from "./types.ts";
@@ -63,12 +65,37 @@ export function paneContext(paneId: string): { project: Project; cwd: string } |
   return null;
 }
 
-/** A path in a pane's output that names a file. */
-export interface FoundFile {
-  match: PathMatch;
+/** A file a pane pointed at, and what opening it does. */
+export interface PaneFile {
+  /** The name to open it by. */
   path: string;
-  /** Opens in the editor rather than with the system. */
-  inProject: boolean;
+  /** The open project it is in, and where in it; null outside every one. */
+  project: { id: string; rel: string } | null;
+  opening: FileOpening;
+}
+
+/** A path in a pane's output that names a file. */
+export interface FoundFile extends PaneFile {
+  match: PathMatch;
+}
+
+/** What a file that exists, by its real name and the spelling that found it, is to a pane. */
+function paneFile(paneId: string, real: string, spelling: string): PaneFile {
+  // The real name first (see `projectHolding`).
+  const holder = projectHolding(
+    [real, spelling],
+    useKeel.getState().projects,
+    paneContext(paneId)?.project.id ?? null,
+    isWindows,
+  );
+  if (holder) {
+    return {
+      path: holder.path,
+      project: { id: holder.project.id, rel: holder.rel },
+      opening: fileOpening(holder.path, true),
+    };
+  }
+  return { path: real, project: null, opening: fileOpening(real, false) };
 }
 
 /**
@@ -89,18 +116,11 @@ export async function resolveFiles(
   const found = matches.map((match, index) => {
     for (const spelling of spellings[index] ?? []) {
       const answer = answers.get(spelling);
-      if (answer && !answer.dir) return { match, target: { spelling, real: answer.path } };
+      if (answer && !answer.dir) return { match, target: paneFile(paneId, answer.path, spelling) };
     }
     return { match, target: null };
   });
-  return pickLinks(found).map(({ match, target }) => {
-    const inside = (path: string) => root !== null && relativeTo(path, root, isWindows) !== null;
-    // The real name first. A project opened through a junction or a `subst`
-    // drive has real names outside its folder, and is reached by the spelling.
-    if (inside(target.real)) return { match, path: target.real, inProject: true };
-    if (inside(target.spelling)) return { match, path: target.spelling, inProject: true };
-    return { match, path: target.real, inProject: false };
-  });
+  return pickLinks(found).map(({ match, target }) => ({ match, ...target }));
 }
 
 const OPEN_IN_EDITOR = "openTerminalFile";
@@ -123,25 +143,22 @@ function openInEditor(projectId: string, rel: string, line: number | null, colum
 
 runsInMain(OPEN_IN_EDITOR, openInEditor);
 
-/** With the system: its default app, or its folder when opening it would run it. */
-function openWithSystem(path: string) {
-  const opening = isRunnable(path) ? revealItemInDir(path) : openPath(path);
-  void opening.catch((error: unknown) =>
-    toast.error(`Couldn't open ${nameOf(path)}: ${errorMessage(error)}`),
-  );
-}
-
-/** Open a file a pane pointed at: in the editor when it is in the pane's project. */
-export function openPaneFile(paneId: string, path: string, line?: number, column?: number) {
-  const where = paneContext(paneId);
-  const rel = where ? relativeTo(path, where.project.path, isWindows) : null;
-  if (!where || !rel) {
-    openWithSystem(path);
+/**
+ * Open a file a pane pointed at: in the editor when it is in an open project,
+ * otherwise with its default program or in its folder (`fileOpening`).
+ */
+export function openPaneFile(file: PaneFile, line?: number, column?: number) {
+  if (file.project) {
+    const { id, rel } = file.project;
+    const args = [id, rel.replace(/\\/g, "/"), line ?? null, column ?? null] as const;
+    if (inScreen()) askMain(OPEN_IN_EDITOR, [...args]);
+    else openInEditor(...args);
     return;
   }
-  const args = [where.project.id, rel.replace(/\\/g, "/"), line ?? null, column ?? null] as const;
-  if (inScreen()) askMain(OPEN_IN_EDITOR, [...args]);
-  else openInEditor(...args);
+  const opening = file.opening === "open" ? openPath(file.path) : revealItemInDir(file.path);
+  void opening.catch((error: unknown) =>
+    toast.error(`Couldn't open ${nameOf(file.path)}: ${errorMessage(error)}`),
+  );
 }
 
 /** An absolute path from a link that was not checked when drawn (an OSC 8 `file:` link). */
@@ -156,7 +173,7 @@ export async function openPaneFileAt(
     toast.error(`Couldn't find ${nameOf(path)}`);
     return;
   }
-  openPaneFile(paneId, found.path, line, column);
+  openPaneFile(paneFile(paneId, found.path, path), line, column);
 }
 
 /** The first file a selection names, for "Open in editor". */
@@ -169,7 +186,7 @@ export async function openSelectedPath(paneId: string, matches: readonly PathMat
     toast.error("Couldn't find that file");
     return;
   }
-  openPaneFile(paneId, best.path, best.match.line, best.match.column);
+  openPaneFile(best, best.match.line, best.match.column);
 }
 
 export function openWebLink(url: string) {

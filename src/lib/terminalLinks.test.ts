@@ -3,17 +3,19 @@ import { describe, it } from "node:test";
 
 import {
   createProber,
+  fileOpening,
   findPaths,
   formatDroppedPaths,
   isImageFile,
   isLinkGesture,
-  isRunnable,
   joinPath,
   normalizePath,
+  opensWithSystem,
   pathCandidates,
   pathsInSelection,
   pickLinks,
   plausiblePath,
+  projectHolding,
   quotePath,
   relativeTo,
   uriTarget,
@@ -423,14 +425,72 @@ describe("formatDroppedPaths", () => {
   });
 });
 
-describe("isRunnable", () => {
-  it("knows what the system would run", () => {
-    for (const path of ["C:\\x\\setup.exe", "run.BAT", "/x/deploy.sh", "C:\\x\\s.ps1", "a.lnk", "x.js", "tool.py"]) {
-      assert.equal(isRunnable(path), true, path);
+describe("opensWithSystem", () => {
+  it("opens text, documents, pictures and media", () => {
+    for (const path of [
+      "C:\\x\\notes.txt",
+      "C:\\x\\README.md",
+      "/x/report.PDF",
+      "C:\\x\\shot.png",
+      "photo.jpeg",
+      "data.json",
+      "config.yaml",
+      "build.log",
+      "table.csv",
+      "clip.mp4",
+    ]) {
+      assert.equal(opensWithSystem(path), true, path);
     }
-    for (const path of ["C:\\x\\notes.txt", "a.ts", "image.png", "exe", ".bashrc"]) {
-      assert.equal(isRunnable(path), false, path);
+  });
+
+  it("shows everything else in its folder, whatever Windows would make of it", () => {
+    for (const path of [
+      // What ran before.
+      "C:\\x\\setup.exe", "run.BAT", "/x/deploy.sh", "C:\\x\\s.ps1", "a.lnk", "x.js", "tool.py",
+      // What the old list of things that run missed.
+      "help.chm", "addin.xll", "app.appinstaller", "pkg.msix", "pkg.appx", "disk.iso",
+      "disk.img", "disk.vhd", "disk.vhdx", "x.settingcontent-ms", "x.library-ms",
+      "x.search-ms", "x.searchconnector-ms", "dark.theme", "dark.themepack",
+      // Script a browser would run, code, and names with no extension.
+      "page.html", "logo.svg", "feed.xml", "a.ts", "Makefile", "exe", ".bashrc",
+      // The last extension is the one that counts.
+      "invoice.pdf.exe",
+    ]) {
+      assert.equal(opensWithSystem(path), false, path);
     }
+  });
+
+  it("opens project files in the editor, and the rest by kind", () => {
+    assert.equal(fileOpening("C:\\code\\keel\\setup.exe", true), "editor");
+    assert.equal(fileOpening("C:\\Users\\dev\\notes.md", false), "open");
+    assert.equal(fileOpening("C:\\Users\\dev\\Downloads\\help.chm", false), "reveal");
+  });
+});
+
+describe("projectHolding", () => {
+  const projects = [
+    { id: "a", path: "C:\\code\\a" },
+    { id: "b", path: "C:\\code\\b" },
+    { id: "nested", path: "C:\\code\\a\\packages\\ui" },
+  ];
+
+  it("finds the open project a file is in, the pane's own first", () => {
+    assert.deepEqual(projectHolding(["C:\\code\\b\\src\\x.ts"], projects, "a", true), {
+      project: projects[1],
+      path: "C:\\code\\b\\src\\x.ts",
+      rel: "src\\x.ts",
+    });
+    const nested = "C:\\code\\a\\packages\\ui\\button.tsx";
+    assert.equal(projectHolding([nested], projects, "nested", true)?.project.id, "nested");
+    assert.equal(projectHolding([nested], projects, "a", true)?.project.id, "a");
+  });
+
+  it("tries each spelling, and is null outside every project", () => {
+    const found = projectHolding(["D:\\real\\x.ts", "C:\\code\\a\\x.ts"], projects, "a", true);
+    assert.equal(found?.path, "C:\\code\\a\\x.ts");
+    assert.equal(projectHolding(["C:\\Users\\dev\\notes.md"], projects, "a", true), null);
+    // A project's own folder is not a file in it.
+    assert.equal(projectHolding(["C:\\code\\a"], projects, "a", true), null);
   });
 });
 
