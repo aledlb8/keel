@@ -22,6 +22,7 @@ import {
   Columns2,
   FileDiff,
   GitMerge,
+  MessageSquareShare,
   Minus,
   Plus,
   Rows3,
@@ -48,10 +49,13 @@ import {
   type StyledSpan,
 } from "@/lib/diffView";
 import { splitHunkHeader } from "@/lib/git";
+import type { ChangeHunk, ChangeSource } from "@/lib/agentMessage";
 import { ask } from "@/lib/ask";
+import { bindingFor, matchesBinding, withShortcut } from "@/lib/keymap";
 import { scrollMotion } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { FULL_CONTEXT, type DiffLine, type GitDiff, type LineAction, type LineSelection } from "@/lib/workspace";
+import { openSendToAgent, projectAt } from "@/state/steer";
 import { useWorkspace, type EditorTab } from "@/state/workspace";
 
 import { highlightHunks, syntaxStyle } from "./diffSyntax";
@@ -182,11 +186,14 @@ export function DiffBody({
   diff,
   tab,
   editable,
+  source,
 }: {
   id: string;
   diff: GitDiff;
   tab: EditorTab;
   editable: boolean;
+  /** What this diff is of, for "Send to agent". Left out, it follows the tab. */
+  source?: ChangeSource;
 }) {
   const layout = useWorkspace((state) => state.diffLayout);
   const context = useWorkspace((state) => state.diffContext);
@@ -252,6 +259,28 @@ export function DiffBody({
     return [...byHunk].map(([hunk, lines]) => ({ hunk, lines: lines.sort((a, b) => a - b) }));
   };
 
+  // "Send to agent": a hunk, the lines picked, or the whole file's changes,
+  // as they are here — which need not be what is on disk.
+  const changeSource: ChangeSource =
+    source ?? (tab.rev ? { kind: "commit", rev: tab.rev } : tab.staged ? { kind: "staged" } : { kind: "working" });
+  const sendChange = (hunks: ChangeHunk[], whole = false) =>
+    openSendToAgent(
+      projectAt(workspace().root),
+      [{ kind: "change", rel: tab.rel, source: changeSource, hunks, whole }],
+      () => scroller.current?.focus(),
+    );
+  const sendPicked = () =>
+    sendChange(
+      pickedSelection().map((item) => ({
+        lines: (item.lines ?? []).flatMap((index) => {
+          const line = diff.hunks[item.hunk]?.lines[index];
+          return line ? [line] : [];
+        }),
+      })),
+    );
+  const sendWhole = () =>
+    sendChange(diff.hunks.map((hunk) => ({ header: hunk.header, lines: hunk.lines })), true);
+
   const select = (hunk: number, line: number, event: MouseEvent) => {
     const lines = diff.hunks[hunk]!.lines;
     const changeable = (index: number) => lines[index]?.kind === "add" || lines[index]?.kind === "del";
@@ -290,7 +319,8 @@ export function DiffBody({
     selection,
     startIndex,
     current,
-    selectable: actions.length > 0,
+    // Picked lines can always go to an agent, even where git can't move them.
+    selectable: true,
     onSelect: select,
   };
 
@@ -365,6 +395,15 @@ export function DiffBody({
         >
           <ChevronDown className="size-3.5" />
         </button>
+        <button
+          type="button"
+          title={withShortcut("Send these changes to an agent", "sendToAgent")}
+          aria-label="Send these changes to an agent"
+          onClick={sendWhole}
+          className="k-icon-btn size-[22px]"
+        >
+          <MessageSquareShare className="size-3.5" />
+        </button>
       </div>
 
       <div
@@ -373,7 +412,11 @@ export function DiffBody({
         className="k-diff min-h-0 flex-1 overflow-auto outline-none"
         data-layout={layout}
         onKeyDown={(event) => {
-          if (event.key === "F7" || (event.altKey && (event.key === "ArrowDown" || event.key === "ArrowUp"))) {
+          if (matchesBinding(event, bindingFor("sendToAgent"))) {
+            event.preventDefault();
+            if (selection.size) sendPicked();
+            else sendWhole();
+          } else if (event.key === "F7" || (event.altKey && (event.key === "ArrowDown" || event.key === "ArrowUp"))) {
             event.preventDefault();
             go(event.shiftKey || event.key === "ArrowUp" ? -1 : 1);
           } else if (event.key === "Escape" && selection.size) {
@@ -399,6 +442,15 @@ export function DiffBody({
                   <span className="shrink-0">{range}</span>
                   {where ? <span className="min-w-0 truncate text-dim">{where}</span> : null}
                   <span className="flex-1" />
+                  <button
+                    type="button"
+                    title="Send this change to an agent"
+                    className="k-diff-hunk-btn"
+                    onClick={() => sendChange([{ header: hunk.header, lines: hunk.lines }])}
+                  >
+                    <MessageSquareShare className="size-3" />
+                    Send to agent
+                  </button>
                   {actions.map((action) => (
                     <HunkButton
                       key={action}
@@ -442,6 +494,15 @@ export function DiffBody({
               {action === "stage" ? "Stage" : action === "unstage" ? "Unstage" : "Discard"}
             </button>
           ))}
+          <button
+            type="button"
+            title={withShortcut("Send these lines to an agent", "sendToAgent")}
+            className="k-selbar-btn"
+            onClick={sendPicked}
+          >
+            <MessageSquareShare className="size-3.5" />
+            Send to agent
+          </button>
           <button
             type="button"
             title="Clear selection (Esc)"

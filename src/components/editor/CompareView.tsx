@@ -77,5 +77,7 @@ export function CompareView({ id, rel, name }: { id: string; rel: string; name: 
       />
     );
   }
-  return <DiffBody id={`compare:${id}`} diff={diff} tab={tab} editable={false} />;
+  return (
+    <DiffBody id={`compare:${id}`} diff={diff} tab={tab} editable={false} source={{ kind: "unsaved" }} />
+  );
 }

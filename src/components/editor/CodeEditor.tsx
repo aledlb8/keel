@@ -13,6 +13,7 @@ import {
   history,
   historyKeymap,
   indentWithTab,
+  selectAll,
 } from "@codemirror/commands";
 import { bracketMatching } from "@codemirror/language";
 import { searchKeymap } from "@codemirror/search";
@@ -26,17 +27,98 @@ import {
   lineNumbers,
 } from "@codemirror/view";
 
+import { ClipboardPaste, Copy, MessageSquareShare, TextSelect } from "lucide-react";
+
 import { gitGutter, setGitBase } from "@/components/editor/gitGutter";
 import { languageFor } from "@/components/editor/language";
 import { keelEditorTheme } from "@/components/editor/theme";
+import { ContextMenuEntries, type MenuEntry } from "@/components/menu/MenuEntries";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { selectedLines } from "@/lib/agentMessage";
 import { fromStore, syncTransaction } from "@/lib/editorSync";
 import { registerEditorView } from "@/lib/editorViews";
 import { gutterBaseKey } from "@/lib/git";
+import { bindingFor, matchesBinding, shortcutKeys } from "@/lib/keymap";
 import { gitBase, readOnlyContents } from "@/lib/workspace";
+import { openSendToAgent, projectAt } from "@/state/steer";
 import { useWorkspace } from "@/state/workspace";
 
 function editorLock(readOnly: boolean) {
   return [EditorView.editable.of(!readOnly), EditorState.readOnly.of(readOnly)];
+}
+
+/** "Send to agent…" with the selection, or the line the caret is on. */
+function sendSelection(view: EditorView, rel: string) {
+  const { doc, selection } = view.state;
+  const range = selection.main;
+  const start = doc.lineAt(range.from);
+  const end = doc.lineAt(range.to);
+  const lines = range.empty
+    ? { from: start.number, to: start.number }
+    : selectedLines({ line: start.number }, { line: end.number, column: range.to - end.from });
+  const text = range.empty ? start.text : doc.sliceString(range.from, range.to).replace(/\n$/, "");
+  openSendToAgent(
+    projectAt(useWorkspace.getState().root),
+    [{ kind: "lines", rel, from: lines.from, to: lines.to, text }],
+    () => view.focus(),
+  );
+}
+
+/** Right-clicking the code. */
+function editorMenu(view: EditorView | null, rel: string): MenuEntry[] {
+  if (!view) return [];
+  const range = view.state.selection.main;
+  // After the menu has closed and let go of the keyboard.
+  const refocus = () => requestAnimationFrame(() => view.focus());
+  return [
+    {
+      kind: "item",
+      label: "Send to agent…",
+      icon: MessageSquareShare,
+      shortcut: shortcutKeys("sendToAgent"),
+      onSelect: () => sendSelection(view, rel),
+    },
+    { kind: "separator" },
+    {
+      kind: "item",
+      label: "Copy",
+      icon: Copy,
+      shortcut: "Ctrl+C",
+      disabled: range.empty,
+      onSelect: () => {
+        void navigator.clipboard
+          .writeText(view.state.sliceDoc(range.from, range.to))
+          .catch(() => {});
+        refocus();
+      },
+    },
+    {
+      kind: "item",
+      label: "Paste",
+      icon: ClipboardPaste,
+      shortcut: "Ctrl+V",
+      disabled: view.state.readOnly,
+      onSelect: () => {
+        void navigator.clipboard
+          .readText()
+          .then((text) => {
+            if (text) view.dispatch(view.state.replaceSelection(text));
+            refocus();
+          })
+          .catch(() => {});
+      },
+    },
+    {
+      kind: "item",
+      label: "Select all",
+      icon: TextSelect,
+      shortcut: "Ctrl+A",
+      onSelect: () => {
+        selectAll(view);
+        refocus();
+      },
+    },
+  ];
 }
 
 export function CodeEditor({
@@ -83,6 +165,15 @@ export function CodeEditor({
               key: "Mod-s",
               run: () => {
                 void useWorkspace.getState().saveTab(id);
+                return true;
+              },
+            },
+            {
+              // Rebindable, so matched against the keymap rather than named
+              // here; the window's own handler leaves the editor's keys alone.
+              any: (current, event) => {
+                if (event.repeat || !matchesBinding(event, bindingFor("sendToAgent"))) return false;
+                sendSelection(current, rel);
                 return true;
               },
             },
@@ -165,5 +256,14 @@ export function CodeEditor({
     if (focused) viewRef.current?.focus();
   }, [focused, id, rel]);
 
-  return <div ref={hostRef} className="h-full min-h-0" />;
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div ref={hostRef} className="h-full min-h-0" />
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuEntries entries={() => editorMenu(viewRef.current, rel)} />
+      </ContextMenuContent>
+    </ContextMenu>
+  );
 }

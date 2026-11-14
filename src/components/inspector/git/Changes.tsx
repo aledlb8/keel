@@ -43,6 +43,7 @@ import {
   FolderTree,
   GitCommitHorizontal,
   List,
+  MessageSquareShare,
   Minus,
   Plus,
   Settings2,
@@ -82,6 +83,7 @@ import { ask } from "@/lib/ask";
 import { setPathDrag } from "@/lib/pathDrag";
 import { absolutePath } from "@/lib/preview";
 import type { GitFile, GitStatus } from "@/lib/workspace";
+import { openSendToAgent, projectAt } from "@/state/steer";
 import { useWorkspace } from "@/state/workspace";
 
 import {
@@ -1270,6 +1272,13 @@ function fileMenu(group: GroupId, file: GitFile): MenuEntry[] {
   }
   entries.push(
     { kind: "separator" },
+    {
+      kind: "item",
+      label: "Send to agent…",
+      icon: MessageSquareShare,
+      onSelect: () =>
+        openSendToAgent(projectAt(state.root), [{ kind: "path", rel: file.path, folder: file.folder === true }]),
+    },
     { kind: "item", label: "Show in Files", icon: Files, disabled: file.status === "deleted", onSelect: () => state.revealInTree(file.path) },
     { kind: "item", label: "Copy path", icon: Copy, onSelect: () => copy(file.path, "Copied the path") },
   );
@@ -1341,6 +1350,20 @@ function bulkMenu(items: { group: GroupId; file: GitFile }[]): MenuEntry[] {
         }),
     },
     { kind: "item", label: "Copy paths", icon: Copy, onSelect: () => copy(unique.join("\n"), "Copied the paths") },
+    {
+      kind: "item",
+      label: "Send to agent…",
+      icon: MessageSquareShare,
+      onSelect: () =>
+        openSendToAgent(
+          projectAt(state.root),
+          unique.map((rel) => ({
+            kind: "path" as const,
+            rel,
+            folder: items.some((item) => item.file.path === rel && item.file.folder === true),
+          })),
+        ),
+    },
     { kind: "separator" },
     {
       kind: "item",

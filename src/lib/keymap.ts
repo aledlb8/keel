@@ -64,6 +64,7 @@ export type ShortcutId =
   | "deckToWindow"
   | "focusWindow"
   | "sendDeck"
+  | "sendToAgent"
   | "followUp"
   | "openPreferences"
   | "quietMode";
@@ -295,6 +296,15 @@ export const SHORTCUTS: Shortcut[] = [
     group: "Panes",
     family: "single",
     defaults: bind("KeyQ", { ctrl: true, shift: true }),
+  },
+  {
+    // Only in the editor and the diff view, the way the tab chords are only
+    // in an editor; a terminal gets the chord as before. A for agent.
+    id: "sendToAgent",
+    label: "Send the selected lines to an agent",
+    group: "Panes",
+    family: "single",
+    defaults: bind("KeyA", { ctrl: true, shift: true }),
   },
   {
     // L for later. With Shift it is no key a shell or agent CLI reads.
@@ -655,6 +665,7 @@ export type ShortcutMatch =
   | { action: "deckToWindow" }
   | { action: "focusWindow"; direction: MoveDirection }
   | { action: "sendDeck"; direction: MoveDirection }
+  | { action: "sendToAgent" }
   | { action: "followUp" }
   | { action: "openPreferences" }
   | { action: "quietMode" };

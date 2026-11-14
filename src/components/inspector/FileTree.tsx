@@ -32,6 +32,7 @@ import {
   FilePlus,
   FolderOpen,
   FolderPlus,
+  MessageSquareShare,
   Pencil,
   RefreshCw,
   Search,
@@ -69,6 +70,7 @@ import { isRecent, recentAt } from "@/lib/recentFiles";
 import { bindingFor, matchesBinding } from "@/lib/keymap";
 import { cn } from "@/lib/utils";
 import type { GitFileStatus, WorkspaceEntry } from "@/lib/workspace";
+import { openSendToAgent, projectAt } from "@/state/steer";
 import { canMoveInto, useWorkspace } from "@/state/workspace";
 
 /** Dragged tree rows carry this type, so nothing else mistakes them for text. */
@@ -119,6 +121,12 @@ function fileMenu(rel: string): MenuEntry[] {
     },
     {
       kind: "item",
+      label: "Send to agent…",
+      icon: MessageSquareShare,
+      onSelect: () => openSendToAgent(projectAt(root), [{ kind: "path", rel }]),
+    },
+    {
+      kind: "item",
       label: "Reveal in Explorer",
       icon: FolderOpen,
       onSelect: () => {
@@ -165,8 +173,15 @@ function fileMenu(rel: string): MenuEntry[] {
 }
 
 function folderMenu(rel: string): MenuEntry[] {
-  const { startRename, startCreate, deleteEntry } = useWorkspace.getState();
+  const { root, startRename, startCreate, deleteEntry } = useWorkspace.getState();
   return [
+    {
+      kind: "item",
+      label: "Send to agent…",
+      icon: MessageSquareShare,
+      onSelect: () => openSendToAgent(projectAt(root), [{ kind: "path", rel, folder: true }]),
+    },
+    { kind: "separator" },
     {
       kind: "item",
       label: "New file",

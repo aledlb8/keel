@@ -34,6 +34,7 @@ import {
   FileText,
   Files,
   ListFilter,
+  MessageSquareShare,
   Regex,
   Replace,
   ReplaceAll,
@@ -51,6 +52,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/component
 import { fileName, parentRel } from "@/lib/git";
 import { cn } from "@/lib/utils";
 import type { GrepHit, GrepOptions } from "@/lib/workspace";
+import { openSendToAgent, projectAt } from "@/state/steer";
 import { useWorkspace } from "@/state/workspace";
 
 const workspace = useWorkspace.getState;
@@ -579,6 +581,12 @@ function fileMenu(group: FileGroup, replacing: boolean): MenuEntry[] {
   const state = workspace();
   return [
     { kind: "item", label: "Open file", icon: FileText, onSelect: () => void state.openFile(group.rel) },
+    {
+      kind: "item",
+      label: "Send to agent…",
+      icon: MessageSquareShare,
+      onSelect: () => openSendToAgent(projectAt(state.root), [{ kind: "path", rel: group.rel }]),
+    },
     ...(replacing
       ? [{ kind: "item" as const, label: "Replace in this file", icon: ReplaceAll, onSelect: () => void state.replaceGrep({ rel: group.rel }) }]
       : []),
@@ -674,7 +682,21 @@ function ResultLine({ hit, replacing }: { hit: GrepHit; replacing: boolean }) {
     void workspace().openFileAt(hit.rel, hit.line, hit.column, hit.length);
   };
   const dismiss = () => workspace().dismissGrep(`${hit.rel}:${hit.line}`);
-  return (
+  const menu = (): MenuEntry[] => [
+    { kind: "item", label: "Open", icon: FileText, onSelect: open },
+    {
+      kind: "item",
+      label: "Send to agent…",
+      icon: MessageSquareShare,
+      onSelect: () =>
+        openSendToAgent(projectAt(workspace().root), [
+          { kind: "lines", rel: hit.rel, from: hit.line, to: hit.line, text: hit.text },
+        ]),
+    },
+    { kind: "separator" },
+    { kind: "item", label: "Dismiss", icon: X, onSelect: dismiss },
+  ];
+  const row = (
     <div
       role="treeitem"
       tabIndex={0}
@@ -711,6 +733,14 @@ function ResultLine({ hit, replacing }: { hit: GrepHit; replacing: boolean }) {
         </RowButton>
       </span>
     </div>
+  );
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuEntries entries={menu} />
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 
