@@ -44,6 +44,7 @@ export type ShortcutId =
   | "jumpDeck"
   | "addTerminals"
   | "closePane"
+  | "paneMenu"
   | "reopenClosed"
   | "splitRight"
   | "splitDown"
@@ -200,6 +201,15 @@ export const SHORTCUTS: Shortcut[] = [
     group: "Panes",
     family: "single",
     defaults: bind("KeyW", { ctrl: true }),
+  },
+  {
+    // Shift+F10 is Windows' own "context menu" chord. The context-menu key
+    // does the same from a terminal whatever this is set to.
+    id: "paneMenu",
+    label: "Open the focused pane's menu",
+    group: "Panes",
+    family: "single",
+    defaults: bind("F10", { shift: true }),
   },
   {
     // The browser's "reopen closed tab", for the same reason it exists there.
@@ -625,15 +635,16 @@ export function matchesBinding(
 }
 
 /**
- * Which app action this keydown is, if any. Rename is handled separately
- * because it only fires from a terminal, not from sidebar rows or text fields.
+ * Which app action this keydown is, if any. Rename and the pane's menu are
+ * handled separately because they only fire from a terminal: sidebar rows and
+ * text fields answer the same keys for themselves.
  */
 export function matchShortcut(
   event: Chord,
   bindings: Bindings = active,
 ): ShortcutMatch | null {
   for (const shortcut of SHORTCUTS) {
-    if (shortcut.id === "rename") continue;
+    if (shortcut.id === "rename" || shortcut.id === "paneMenu") continue;
     if (!matchesBinding(event, bindings[shortcut.id], shortcut.family)) continue;
     if (shortcut.id === "jumpDeck") {
       return { action: "jumpDeck", index: deckIndexOf(event.code) ?? 0 };

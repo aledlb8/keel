@@ -210,7 +210,9 @@ describe("matchShortcut", () => {
 
   it("opens the menu bar on F10, the Windows convention", () => {
     assert.deepEqual(matchShortcut(chord("F10")), { action: "menuBar" });
+    // Shift+F10 is the pane's menu, which only a terminal answers to.
     assert.equal(matchShortcut(chord("F10", { shiftKey: true })), null);
+    assert.equal(shortcutKeys("paneMenu"), "Shift+F10");
   });
 
   it("leaves F2 to the rename handler", () => {

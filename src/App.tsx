@@ -34,6 +34,13 @@ import { DockSeam, useDockWidth } from "@/components/Dock";
 import { focusTerminal, Island } from "@/components/Island";
 import { LaunchDialog } from "@/components/LaunchDialog";
 import { Overview } from "@/components/Overview";
+import {
+  fromTerminal,
+  isPaneMenuKey,
+  openPaneMenu,
+  paneOfTarget,
+  startPaneMenuKey,
+} from "@/components/paneMenuKey";
 import { RestoreChrome } from "@/components/RestoreChrome";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { Inspector } from "@/components/inspector/Inspector";
@@ -238,6 +245,7 @@ export default function App() {
     const stopAssistant = startAssistant();
     const stopPanes = startPaneEvents();
     const stopRecency = startRecencyTracking();
+    const stopPaneMenu = startPaneMenuKey();
     // Another window went to one of this window's terminals.
     const stopFocusRequests = onFocusPaneRequest((paneId) => focusTerminal(paneId));
     const stopHost = onHostLost(() => useKeel.getState().noteHostLost());
@@ -257,6 +265,7 @@ export default function App() {
       stopAssistant();
       stopPanes();
       stopRecency();
+      stopPaneMenu();
       void stopFocusRequests.then((stop) => stop());
       stopHost();
       stopClose();
@@ -326,6 +335,21 @@ export default function App() {
         shortcuts: shortcutsOpen.current,
       });
       if (shouldIgnoreAppShortcut(event, { modalOpen })) return;
+
+      // The focused pane's menu: the context-menu key, or its chord. Only from
+      // a terminal — a sidebar row opens its own menu on the same keys.
+      if (isPaneMenuKey(event)) {
+        if (modalOpen || !fromTerminal(event.target)) return;
+        const project = keel.projects.find((item) => item.id === keel.activeProjectId);
+        const paneId =
+          paneOfTarget(event.target) ?? mainDeckOf(project, keel.screens)?.focused;
+        if (paneId && openPaneMenu(paneId)) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+        }
+        return;
+      }
 
       // Rename (F2 unless you changed it) renames the focused terminal — but
       // only when the keystroke comes from a terminal (or from nowhere in

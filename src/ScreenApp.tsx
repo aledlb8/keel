@@ -17,6 +17,13 @@ import { Canvas } from "@/components/Canvas";
 import { focusTerminal } from "@/components/Island";
 import { LaunchDialog } from "@/components/LaunchDialog";
 import { StatusDot } from "@/components/StatusDot";
+import {
+  fromTerminal as keyFromTerminal,
+  isPaneMenuKey,
+  openPaneMenu,
+  paneOfTarget,
+  startPaneMenuKey,
+} from "@/components/paneMenuKey";
 import { KeelMark, WindowButton } from "@/components/Titlebar";
 import {
   DropdownMenu,
@@ -79,7 +86,9 @@ export default function ScreenApp({ screenId }: { screenId: string }) {
     window.addEventListener("contextmenu", blockNativeMenu);
     const stopFocus = onFocusPaneRequest((paneId) => focusTerminal(paneId));
     const stopAdd = onAddTerminalsRequest(() => useKeel.getState().setLauncher(true));
+    const stopPaneMenu = startPaneMenuKey();
     return () => {
+      stopPaneMenu();
       void stopAdd.then((stop) => stop());
       window.removeEventListener("focus", report);
       window.removeEventListener("blur", report);
@@ -314,6 +323,15 @@ function useScreenShortcuts(label: string, screenId: string) {
           event.preventDefault();
           event.stopPropagation();
           state.startRename({ kind: "pane", id: deck.focused, where: "pane" });
+        }
+        return;
+      }
+      if (isPaneMenuKey(event)) {
+        const paneId = paneOfTarget(event.target) ?? deck.focused;
+        if (keyFromTerminal(event.target) && paneId && openPaneMenu(paneId)) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
         }
         return;
       }
