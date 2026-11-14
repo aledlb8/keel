@@ -1,6 +1,7 @@
 /** Everything else Rust exposes: agent detection, persistence, folders. */
 
 import { invoke } from "./invoke.ts";
+import type { CodexPeers } from "./sessionCapture.ts";
 import type { Agent, AgentSpec, PersistedState, VpnProfileInfo } from "./types";
 
 export function detectAgents(): Promise<Agent[]> {
@@ -28,6 +29,18 @@ export function grokPaneSession(
   accountId: string | null,
 ): Promise<string | null> {
   return invoke("grok_pane_session", { paneId, accountId });
+}
+
+/**
+ * The conversation this pane's Codex has open, matched by folder and start
+ * time on Windows, where Codex's hooks are off. Null when it can't be told.
+ */
+export function codexPaneSession(
+  paneId: string,
+  accountId: string | null,
+  peers: CodexPeers,
+): Promise<string | null> {
+  return invoke("codex_pane_session", { paneId, accountId, ...peers });
 }
 
 /** One pane whose conversation file Rust should follow for its trail. */

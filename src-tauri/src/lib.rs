@@ -101,6 +101,7 @@ pub fn run() {
             agents::agent_catalogue_save,
             store::state_load,
             sessions::grok_pane_session,
+            sessions::codex_pane_session,
             trail::trail_follow,
             store::state_save,
             store::state_path,

@@ -40,6 +40,7 @@ import { lookingAt, waitingPanes } from "../lib/island.ts";
 import type { FollowUpView, TurnEnd } from "../lib/followUps.ts";
 import { louder, type Attention } from "../lib/paneStatus.ts";
 import { nextTurnStart, quietSince } from "../lib/turnClock.ts";
+import { codexPeers } from "../lib/sessionCapture.ts";
 import type { PaneTrail } from "../lib/trail.ts";
 import {
   readKeybindingOverrides,
@@ -1263,17 +1264,22 @@ export const useKeel = create<KeelState>((set, get) => {
   }
 
   /**
-   * Grok's hooks cannot run on Windows without flashing a console, so read the
-   * chat its process in this pane has open. That also follows `/new`.
+   * Grok's and Codex's hooks cannot run on Windows without flashing a
+   * console, so ask which chat this pane's process has open: Grok's own
+   * registry says, and a Codex rollout is matched by folder and start time.
+   * That also follows `/new`.
    */
-  async function captureGrokSession(paneId: string) {
+  async function captureSession(paneId: string) {
     const pane = findPane(paneId);
     if (!pane?.agentId || !pane.resumeAgent) return;
     const agent = get().agents.find((entry) => entry.id === pane.agentId);
-    if (agent?.session?.store !== "grok") return;
-    const sessionId = await backend
-      .grokPaneSession(paneId, pane.accountId)
-      .catch(() => null);
+    const store = agent?.session?.store;
+    const peers = store === "codex" ? codexPeers(get().projects, paneId) : null;
+    if (!agent || (store !== "grok" && !peers)) return;
+    const sessionId = await (peers
+      ? backend.codexPaneSession(paneId, pane.accountId, peers)
+      : backend.grokPaneSession(paneId, pane.accountId)
+    ).catch(() => null);
     if (sessionId && findPane(paneId)?.agentId === agent.id) {
       get().bindSession(paneId, sessionId);
     }
@@ -3459,9 +3465,10 @@ export const useKeel = create<KeelState>((set, get) => {
 
       const signal = activity.get(paneId)?.input(data ?? "", performance.now());
       if (data === "\r" || data === "\r\n") {
-        // Grok registers a chat once its first message is sent.
+        // Grok registers a chat, and Codex writes its rollout, once the first
+        // message is sent.
         for (const delay of [2_000, 10_000]) {
-          setTimeout(() => void captureGrokSession(paneId), delay);
+          setTimeout(() => void captureSession(paneId), delay);
         }
       }
       if (signal === "report") return;

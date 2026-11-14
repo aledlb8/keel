@@ -1,6 +1,9 @@
 //! Conversation identity validation and a narrowly scoped legacy migration.
-//! Live ownership comes only from pane-scoped provider events, never timestamps
-//! or discovery in another application's private transcript/database schema.
+//! Live ownership comes from pane-scoped provider events, with two exceptions
+//! on Windows, where Grok's and Codex's hooks would flash a console window per
+//! event: Grok's registry of live chats names the owning process
+//! (`grok_pane_session`), and a Codex rollout is matched to the one Codex in
+//! its folder that could have begun it (`codex_pane_session`), or to nothing.
 
 use std::path::{Component, Path};
 use tauri::{AppHandle, Manager};
@@ -154,6 +157,213 @@ fn pane_session(
         })
         .max_by_key(|entry| opened(entry).unwrap_or(0))
         .map(|entry| entry.session_id.clone())
+}
+
+/// Clocks read by different processes, and a timestamp written a moment
+/// after the process that wrote it started.
+const SLACK_MS: u64 = 1_000;
+const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+/// A rollout's first line carries Codex's whole system prompt.
+const META_BYTES: u64 = 1024 * 1024;
+
+/// What the first line of a Codex rollout (`session_meta`) says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CodexSession {
+    id: String,
+    cwd: String,
+    started_ms: u64,
+}
+
+/// The conversation this pane's Codex has open. On Windows no Codex hook can
+/// report it without a console window per event, so after Enter the window
+/// asks here: the newest rollout recorded in this pane's folder since this
+/// pane's Codex started, that no other pane holds (`taken`). If another
+/// pane's Codex in the same folder (`rivals`) was already running when that
+/// session began, either could have begun it, and nothing is bound. Codex
+/// started outside Keel in the same folder is not seen.
+#[tauri::command]
+pub async fn codex_pane_session(
+    app: AppHandle,
+    pane_id: String,
+    account_id: Option<String>,
+    cwd: String,
+    rivals: Vec<String>,
+    taken: Vec<String>,
+) -> Result<Option<String>, String> {
+    // Elsewhere Codex's hooks report it.
+    if !cfg!(windows) {
+        return Ok(None);
+    }
+    let manager = app.state::<crate::pty::PtyManager>();
+    let Some(shell) = manager.shell_pid(&pane_id) else {
+        return Ok(None);
+    };
+    let rival_shells: Vec<u32> = rivals
+        .iter()
+        .filter(|id| **id != pane_id)
+        .filter_map(|id| manager.shell_pid(id))
+        .collect();
+    crate::blocking::run(move || {
+        let Some(home) = crate::usage::config_home(&app, "codex", account_id.as_deref()) else {
+            return Ok(None);
+        };
+        let rows = crate::procs::process_snapshot();
+        let needles = crate::agents::agent_needles(&app);
+        let started = |shell: u32| {
+            let found = crate::procs::attribute_agent(
+                &rows,
+                shell,
+                &needles,
+                Some("codex"),
+                None,
+                crate::procs::command_args,
+            )?;
+            if found.id != "codex" {
+                return None;
+            }
+            crate::procs::process_started_ms(found.pid?)
+        };
+        let Some(mine) = started(shell) else {
+            return Ok(None);
+        };
+        let rivals: Vec<u64> = rival_shells.into_iter().filter_map(started).collect();
+        let sessions = codex_sessions(&home.join("sessions"), mine.saturating_sub(SLACK_MS));
+        Ok(pick_codex_session(&sessions, &cwd, mine, &rivals, &taken))
+    })
+    .await
+}
+
+/// The newest session begun in `cwd` since `mine` started, unless a rival
+/// Codex in that folder was already running then.
+fn pick_codex_session(
+    sessions: &[CodexSession],
+    cwd: &str,
+    mine: u64,
+    rivals: &[u64],
+    taken: &[String],
+) -> Option<String> {
+    let newest = sessions
+        .iter()
+        .filter(|session| same_folder(&session.cwd, cwd))
+        .filter(|session| session.started_ms + SLACK_MS >= mine)
+        .filter(|session| !taken.contains(&session.id))
+        .max_by_key(|session| session.started_ms)?;
+    if rivals
+        .iter()
+        .any(|rival| *rival <= newest.started_ms + SLACK_MS)
+    {
+        return None;
+    }
+    Some(newest.id.clone())
+}
+
+fn same_folder(a: &str, b: &str) -> bool {
+    let key = |path: &str| {
+        let path = path
+            .trim()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_string();
+        if cfg!(windows) {
+            path.to_lowercase()
+        } else {
+            path
+        }
+    };
+    !a.trim().is_empty() && key(a) == key(b)
+}
+
+/// Rollouts begun since `since_ms`, from Codex's `sessions/YYYY/MM/DD`. Day
+/// folders are named for the local date, so a day before the UTC date covers
+/// every time zone; within them only files written to since then are opened,
+/// and only their first line is read.
+fn codex_sessions(root: &Path, since_ms: u64) -> Vec<CodexSession> {
+    let first_day = day_number(since_ms.saturating_sub(DAY_MS));
+    let since = std::time::UNIX_EPOCH + std::time::Duration::from_millis(since_ms);
+    let numbered = |dir: &Path| -> Vec<(u32, std::path::PathBuf)> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let number = entry.file_name().to_str()?.parse::<u32>().ok()?;
+                Some((number, entry.path()))
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    for (year, year_dir) in numbered(root) {
+        for (month, month_dir) in numbered(&year_dir) {
+            for (day, day_dir) in numbered(&month_dir) {
+                if year * 10_000 + month * 100 + day < first_day {
+                    continue;
+                }
+                for entry in std::fs::read_dir(&day_dir).into_iter().flatten().flatten() {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if !name.starts_with("rollout-") || !name.ends_with(".jsonl") {
+                        continue;
+                    }
+                    let fresh = entry
+                        .metadata()
+                        .and_then(|meta| meta.modified())
+                        .is_ok_and(|modified| modified >= since);
+                    if let Some(session) = fresh.then(|| codex_meta(&entry.path())).flatten() {
+                        if session.started_ms >= since_ms {
+                            out.push(session);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `YYYYMMDD` of a moment, in UTC.
+fn day_number(ms: u64) -> u32 {
+    let Ok(at) = time::OffsetDateTime::from_unix_timestamp((ms / 1_000) as i64) else {
+        return 0;
+    };
+    (at.year().max(0) as u32) * 10_000 + u32::from(at.month() as u8) * 100 + u32::from(at.day())
+}
+
+/// The session a rollout's first line describes, if it is one a person
+/// started at a terminal: not a subagent's, not `codex exec`'s.
+fn codex_meta(path: &Path) -> Option<CodexSession> {
+    use std::io::{BufRead, Read};
+    let file = std::fs::File::open(path).ok()?;
+    let mut line = Vec::new();
+    std::io::BufReader::new(file)
+        .take(META_BYTES)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    let record: serde_json::Value = serde_json::from_slice(&line).ok()?;
+    if record.get("type").and_then(|v| v.as_str()) != Some("session_meta") {
+        return None;
+    }
+    let payload = record.get("payload")?;
+    let text = |key: &str| payload.get(key).and_then(|v| v.as_str());
+    if !matches!(payload.get("source"), None | Some(serde_json::Value::Null))
+        && text("source") != Some("cli")
+    {
+        return None;
+    }
+    if !matches!(text("thread_source"), None | Some("user")) {
+        return None;
+    }
+    let id = text("id").or_else(|| text("session_id"))?;
+    let at = time::OffsetDateTime::parse(
+        text("timestamp")?,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .ok()?;
+    Some(CodexSession {
+        id: is_session_id(id).then(|| id.to_string())?,
+        cwd: text("cwd")?.to_string(),
+        started_ms: u64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()?,
+    })
 }
 
 fn grok_home(app: &AppHandle, account: Option<&str>) -> Option<std::path::PathBuf> {
@@ -310,6 +520,118 @@ mod tests {
         let stale = [entry("stale", 11, "2025-10-09T08:00:00Z")];
         assert_eq!(super::pane_session(&stale, &rows, 10, started), None);
         assert_eq!(super::pane_session(&entries, &rows, 30, started), None);
+    }
+
+    #[test]
+    fn codex_session_is_the_one_begun_in_this_folder_since_this_codex_started() {
+        let session = |id: &str, cwd: &str, started_ms: u64| super::CodexSession {
+            id: id.into(),
+            cwd: cwd.into(),
+            started_ms,
+        };
+        let mine = 1_760_000_000_000;
+        let sessions = [
+            // Left by a Codex that ran here before this one.
+            session("before", r"C:\code\app", mine - 60_000),
+            session("first", r"C:\code\app", mine + 3_000),
+            // `/new`, recorded with a trailing separator.
+            session("after-new", r"C:\code\app\", mine + 90_000),
+            session("elsewhere", r"C:\code\other", mine + 120_000),
+        ];
+        let pick = |sessions: &[super::CodexSession], rivals: &[u64], taken: &[&str]| {
+            let taken: Vec<String> = taken.iter().map(|id| id.to_string()).collect();
+            super::pick_codex_session(sessions, r"C:\code\app", mine, rivals, &taken)
+        };
+        assert_eq!(pick(&sessions, &[], &[]).as_deref(), Some("after-new"));
+        assert_eq!(
+            pick(&sessions, &[], &["after-new"]).as_deref(),
+            Some("first"),
+            "a session another pane holds is not this one"
+        );
+        // Another pane's Codex in this folder was running when it began.
+        assert_eq!(pick(&sessions, &[mine + 10_000], &[]), None);
+        // One that started after it began cannot have begun it.
+        assert_eq!(
+            pick(&sessions, &[mine + 100_000], &[]).as_deref(),
+            Some("after-new")
+        );
+        // Nothing begun since this Codex started: a resumed pane keeps its id.
+        assert_eq!(pick(&sessions[..1], &[], &[]), None);
+        if cfg!(windows) {
+            assert!(super::same_folder(r"c:\CODE\App", r"C:\code\app"));
+            assert!(super::same_folder(r"\\?\C:\code\app", r"C:\code\app"));
+        }
+        assert!(!super::same_folder("", ""));
+    }
+
+    #[test]
+    fn codex_rollouts_are_read_by_their_first_line() {
+        use time::format_description::well_known::Rfc3339;
+        let root = std::env::temp_dir().join(format!("keel-codex-sessions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let now = time::OffsetDateTime::now_utc();
+        let since_ms = u64::try_from(now.unix_timestamp() - 3_600).unwrap() * 1_000;
+        let stamp = |ms: u64| {
+            time::OffsetDateTime::from_unix_timestamp((ms / 1_000) as i64)
+                .unwrap()
+                .format(&Rfc3339)
+                .unwrap()
+        };
+        let today = root
+            .join(format!("{:04}", now.year()))
+            .join(format!("{:02}", now.month() as u8))
+            .join(format!("{:02}", now.day()));
+        std::fs::create_dir_all(&today).unwrap();
+        let meta = |id: &str, started: u64, thread: &str| {
+            serde_json::json!({
+                "timestamp": stamp(started),
+                "type": "session_meta",
+                "payload": {
+                    "id": id, "timestamp": stamp(started), "cwd": r"C:\code\app",
+                    "source": "cli", "thread_source": thread,
+                    "base_instructions": {"text": "x".repeat(50_000)},
+                },
+            })
+            .to_string()
+                + "\n{\"type\":\"response_item\",\"payload\":{}}\n"
+        };
+        let write = |dir: &std::path::Path, name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).unwrap()
+        };
+        write(
+            &today,
+            "rollout-2026-11-14T10-00-00-a1.jsonl",
+            &meta("a1", since_ms + 60_000, "user"),
+        );
+        write(
+            &today,
+            "rollout-2026-11-14T10-01-00-sub.jsonl",
+            &meta("sub", since_ms + 70_000, "subagent"),
+        );
+        write(
+            &today,
+            "rollout-2026-11-14T08-00-00-old.jsonl",
+            &meta("old", since_ms - 60_000, "user"),
+        );
+        write(&today, "notes.txt", "not a rollout");
+        let long_ago = root.join("2020").join("01").join("01");
+        std::fs::create_dir_all(&long_ago).unwrap();
+        write(
+            &long_ago,
+            "rollout-2020-01-01T00-00-00-z.jsonl",
+            &meta("z", since_ms + 80_000, "user"),
+        );
+
+        let sessions = super::codex_sessions(&root, since_ms);
+        assert_eq!(
+            sessions,
+            vec![super::CodexSession {
+                id: "a1".into(),
+                cwd: r"C:\code\app".into(),
+                started_ms: since_ms + 60_000,
+            }]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
