@@ -133,6 +133,9 @@ The main files are:
 - `agents.json` for changes to the built-in agent catalogue.
 - `assistant.json` for the Telegram bot token and the main agent's settings. Beside it, `assistant-reminders.json`, `assistant-panes.json`, `assistant-queue.json` and `assistant-log.json` carry the main agent's reminders, the panes it started, unsent messages and its activity log across a restart. The main agent itself runs in `assistant/`, which holds `SOUL.md`, `USER.md` and the attachments it was sent.
 - `handoff-folders.json` for the folders Keel has written handoffs in, so old handoffs can be cleared at startup.
+- `assistant-usage-notices.json` for the usage warnings already sent to the phone, by login and window, so each goes once across restarts and across two copies of Keel sharing the folder.
+- `usage-busy-<pid>.json`, one per running Keel, naming the logins its terminals are running (no secrets), so another Keel on the same folder never renews a sign-in that is in use. It is rewritten every minute and removed on exit.
+- `claude-hooks.json` for the port Claude Code posts its events to and whether that is switched on (see [docs/performance.md](docs/performance.md)).
 
 Screenshots pasted into a terminal and images dropped on one are saved in the application-cache directory (`%LOCALAPPDATA%\com.alede.keel\pasted-images` on Windows) and deleted after a week.
 
