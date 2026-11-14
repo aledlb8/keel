@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import type { AgentUsage, LoginUsage, UsageWindow } from "./usage.ts";
 import {
   alertMessage,
+  alertNotice,
   formatResetAt,
   usageAlerts,
   type AlertMemory,
@@ -148,6 +149,13 @@ describe("alertMessage", () => {
     const message = alertMessage(alert("hot", win(95, null, "Opus", 10_080)), "Work", now, clock);
     assert.equal(message.title, "Claude (Work) has used 95% of its Opus limit");
     assert.equal(message.description, "Its reset time isn't known.");
+  });
+
+  it("reads as one line for the phone", () => {
+    assert.equal(
+      alertNotice(alert("hot", win(92.4, now + 2.5 * HOUR)), "Work", now, clock),
+      "Claude (Work) has used 92% of its 5-hour limit. Resets today at 14:30.",
+    );
   });
 });
 

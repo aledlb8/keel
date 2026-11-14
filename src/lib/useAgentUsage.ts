@@ -44,7 +44,8 @@ import {
   type LoginUsage,
   type UsageSnapshot,
 } from "@/lib/usage";
-import { alertMessage, usageAlerts, type AlertMemory } from "@/lib/usageAlerts";
+import { assistantIpc } from "@/lib/assistant";
+import { alertMessage, alertNotice, usageAlerts, type AlertMemory } from "@/lib/usageAlerts";
 import { quietActive } from "@/lib/settings";
 
 let alertMemory: AlertMemory = new Map();
@@ -56,17 +57,23 @@ function warn(logins: Iterable<LoginUsage>, accounts: AgentAccount[]): void {
   const now = Date.now();
   const { alerts, memory } = usageAlerts(alertMemory, logins, now);
   alertMemory = memory;
-  // Quiet mode holds these back too. They still count as said, so ending
-  // quiet mode does not bring a pile of old warnings with it; the meter in
-  // the status bar shows the numbers either way.
-  if (quietActive(useKeel.getState().settings.alerts, now)) return;
+  // The same warnings reach a paired phone as plain notices: the decision
+  // above is the only one, so the phone hears each exactly when the toast
+  // shows. Rust checks pairing, pause and the setting again before sending.
+  const assistant = useAssistant.getState().snapshot;
+  const phone = Boolean(
+    assistant?.tokenSet && assistant.owner && assistant.enabled && assistant.usageNotices,
+  );
+  // Quiet mode holds the toasts back but not the phone, which it never
+  // covers. They still count as said, so ending quiet mode does not bring a
+  // pile of old warnings with it; the meter in the status bar shows the
+  // numbers either way.
+  const quiet = quietActive(useKeel.getState().settings.alerts, now);
   for (const alert of alerts) {
-    const { title, description } = alertMessage(
-      alert,
-      profileLabel(alert.accountId, accounts),
-      now,
-    );
-    toast.warning(title, { description, duration: WARNING_MS });
+    const login = profileLabel(alert.accountId, accounts);
+    const { title, description } = alertMessage(alert, login, now);
+    if (!quiet) toast.warning(title, { description, duration: WARNING_MS });
+    if (phone) void assistantIpc.usageNotice(alertNotice(alert, login, now)).catch(() => {});
   }
 }
 

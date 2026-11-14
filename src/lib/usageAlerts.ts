@@ -135,6 +135,20 @@ function limitName(label: string): string {
   return name === label ? label : name.toLowerCase();
 }
 
+/**
+ * The same alert as one line for the phone: "Claude Code (Work) has used 92%
+ * of its 5-hour limit. Resets today at 14:30."
+ */
+export function alertNotice(
+  alert: UsageAlert,
+  login: string,
+  now: number,
+  options: ClockOptions = {},
+): string {
+  const { title, description } = alertMessage(alert, login, now, options);
+  return `${title}. ${description}`;
+}
+
 /** The toast for an alert: who, which limit, and when it resets. */
 export function alertMessage(
   alert: UsageAlert,

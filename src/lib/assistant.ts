@@ -34,6 +34,8 @@ export interface AssistantSnapshot {
   voice: string | null;
   /** Languages voice messages may be in, as Whisper codes. Empty means any. */
   languages: string[];
+  /** Text the phone when a login nearly runs out of a usage limit. */
+  usageNotices: boolean;
   /**
    * Replies and notices that haven't reached the phone yet. Keel keeps them
    * and sends them when Telegram answers again.
@@ -75,6 +77,7 @@ export interface AssistantConfigure {
   forward?: AssistantForward;
   enabled?: boolean;
   languages?: string[];
+  usageNotices?: boolean;
 }
 
 /**
@@ -121,6 +124,11 @@ export const assistantIpc = {
   /** Pick option `choice` of question `question`, as a tap on the phone would. */
   answer: (question: number, choice: number) =>
     invoke<void>("assistant_answer", { question, choice }),
+  /**
+   * A usage warning the desktop just showed, for the phone as a plain notice.
+   * Rust sends it only to a paired phone, unpaused, with the setting on.
+   */
+  usageNotice: (text: string) => invoke<void>("assistant_usage_notice", { text }),
   /** Whether any Keel window has focus, whenever that changes. */
   focus: (focused: boolean) => invoke<void>("assistant_focus", { focused }),
   toolResult: (callId: string, ok: boolean, text: string) =>

@@ -290,6 +290,9 @@ struct Settings {
     /// Languages voice messages may be in, as Whisper codes. Empty: any.
     #[serde(default)]
     languages: Vec<String>,
+    /// Text the phone when a login nearly runs out of a usage limit.
+    #[serde(default = "enabled_default")]
+    usage_notices: bool,
 }
 
 fn enabled_default() -> bool {
@@ -308,11 +311,18 @@ impl Default for Settings {
             forward: Forward::default(),
             enabled: true,
             languages: Vec::new(),
+            usage_notices: true,
         }
     }
 }
 
 impl Settings {
+    /// A usage warning goes to the phone: one is paired, the bot isn't
+    /// paused, and the user hasn't turned these off.
+    fn usage_notices_go(&self) -> bool {
+        self.usage_notices && self.enabled && self.token.is_some() && self.owner.is_some()
+    }
+
     fn session_key(&self) -> Option<String> {
         let agent = self.agent_id.as_deref()?;
         Some(format!(
@@ -364,6 +374,7 @@ pub struct Snapshot {
     /// How voice messages get transcribed, or `None` when they can't be.
     voice: Option<String>,
     languages: Vec<String>,
+    usage_notices: bool,
     /// Replies and notices that haven't reached the phone yet.
     unsent: usize,
     /// The question waiting for an answer in Keel's window, with its options
@@ -712,6 +723,7 @@ impl Inner {
                 .ok()
                 .and_then(|whisper| whisper.as_ref().map(Whisper::describe)),
             languages: settings.languages.clone(),
+            usage_notices: settings.usage_notices,
             unsent: self.outbox.lock().map(|outbox| outbox.len()).unwrap_or(0),
             question: self.question.lock().ok().and_then(|open| {
                 ask::still_open(&open, now_ms())
@@ -3078,6 +3090,8 @@ pub struct Configure {
     enabled: Option<bool>,
     #[serde(default)]
     languages: Option<Vec<String>>,
+    #[serde(default)]
+    usage_notices: Option<bool>,
 }
 
 #[tauri::command]
@@ -3106,6 +3120,9 @@ pub fn assistant_configure(manager: Assistant<'_>, change: Configure) -> Result<
         }
         if let Some(languages) = change.languages {
             s.languages = media::clean_languages(&languages);
+        }
+        if let Some(usage_notices) = change.usage_notices {
+            s.usage_notices = usage_notices;
         }
     })?;
     if toggled {
@@ -3176,6 +3193,31 @@ pub async fn assistant_send(manager: Assistant<'_>, text: String) -> Result<(), 
         inner.log("in", text.clone());
         let message = Message::new(text, Vec::new(), None, now_ms()).via(Channel::Keel);
         inner.enqueue(|jobs| jobs.push_message(message));
+        Ok(())
+    })
+    .await
+}
+
+/// A login crossed 90% of a usage window, or is on course to run out before
+/// it resets: the same fact the desktop just toasted, sent to the phone as a
+/// plain Keel notice. No model turn, so it costs no tokens. The window decides
+/// when (once per window per login); this only decides whether it goes.
+/// Paused, nothing goes, and nothing is kept for later: by then it's old news.
+#[tauri::command]
+pub async fn assistant_usage_notice(manager: Assistant<'_>, text: String) -> Result<(), String> {
+    let inner = manager.inner.clone();
+    crate::blocking::run(move || {
+        let text = text.trim().to_string();
+        let goes = inner
+            .settings
+            .lock()
+            .map(|s| s.usage_notices_go())
+            .unwrap_or(false);
+        if text.is_empty() || !goes {
+            return Ok(());
+        }
+        inner.log("event", format!("Sent to your phone: {text}"));
+        inner.send_or_keep(&text);
         Ok(())
     })
     .await
@@ -3573,6 +3615,35 @@ mod tests {
         let change: Configure = serde_json::from_str(r#"{"accountId":null}"#).unwrap();
         assert!(matches!(change.account_id, Some(None)));
         assert!(change.agent_id.is_none());
+        let off: Configure = serde_json::from_str(r#"{"usageNotices":false}"#).unwrap();
+        assert_eq!(off.usage_notices, Some(false));
+    }
+
+    #[test]
+    fn usage_warnings_reach_a_paired_phone_unless_paused_or_turned_off() {
+        // On by default, also for a settings file from before the switch.
+        let old: Settings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(old.usage_notices);
+        assert!(!old.usage_notices_go(), "no phone to send them to");
+        let paired = Settings {
+            token: Some("123:abc".into()),
+            owner: Some(Owner {
+                id: 42,
+                name: "Ale".into(),
+            }),
+            ..Settings::default()
+        };
+        assert!(paired.usage_notices_go());
+        let paused = Settings {
+            enabled: false,
+            ..paired.clone()
+        };
+        assert!(!paused.usage_notices_go());
+        let off = Settings {
+            usage_notices: false,
+            ..paired
+        };
+        assert!(!off.usage_notices_go());
     }
 
     #[test]

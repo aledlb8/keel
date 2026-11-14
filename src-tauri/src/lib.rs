@@ -190,6 +190,7 @@ pub fn run() {
             assistant::assistant_send,
             assistant::assistant_focus,
             assistant::assistant_answer,
+            assistant::assistant_usage_notice,
             assistant::assistant_tool_result,
             assistant::assistant_pane_event,
             assistant::assistant_pane_status,

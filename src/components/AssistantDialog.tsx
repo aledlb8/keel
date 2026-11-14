@@ -796,6 +796,19 @@ function Rail({ snapshot, onSetUp }: { snapshot: AssistantSnapshot; onSetUp: () 
                 ))}
               </div>
             </RailSection>
+            <RailSection
+              title="Usage limits"
+              hint="When a login passes 90% of a limit, or will run out before it resets. Once per limit."
+            >
+              <div className="flex items-center gap-2 text-body">
+                <span className="min-w-0 flex-1 text-dim">Text me a warning</span>
+                <Toggle
+                  on={snapshot.usageNotices}
+                  label={snapshot.usageNotices ? "Stop usage warnings" : "Text usage warnings"}
+                  onChange={(usageNotices) => configure({ usageNotices })}
+                />
+              </div>
+            </RailSection>
           </>
         ) : null}
         <div className="flex-1" />
