@@ -43,6 +43,12 @@ export interface Turn {
   endMissing: string | null;
   /** The agent's own hooks said the turn ended on an error. */
   failed: boolean;
+  /**
+   * Other turns known to have run in the same work tree at some moment of
+   * this one, by id. Recorded when the overlap is seen (`noteOverlaps`), so
+   * it outlives those turns once their pane drops them past its cap.
+   */
+  sharedWith: string[];
 }
 
 /** Turns each pane keeps, newest first. */
@@ -137,6 +143,48 @@ export function overlapping(turns: readonly Turn[], turn: Turn, now: number): Tu
   );
 }
 
+/**
+ * Write down, on `id` and on each turn it overlaps, that they overlapped.
+ * `overlapping` decides it from the turns still listed, and a pane keeps only
+ * its last few: a short turn that ran during a long one can be dropped while
+ * the long one is still listed, and the long one would then pass for
+ * unshared. Called once a turn's work tree is known — the moment an overlap
+ * can first be seen. The same list when nothing new is learnt.
+ */
+export function noteOverlaps(turns: Turn[], id: string, now: number): Turn[] {
+  const turn = turns.find((item) => item.id === id);
+  if (!turn) return turns;
+  const others = new Set(overlapping(turns, turn, now).map((item) => item.id));
+  if (others.size === 0) return turns;
+  let changed = false;
+  const next = turns.map((item) => {
+    const learnt =
+      item.id === id
+        ? [...others].filter((other) => !item.sharedWith.includes(other))
+        : others.has(item.id) && !item.sharedWith.includes(id)
+          ? [id]
+          : [];
+    if (learnt.length === 0) return item;
+    changed = true;
+    return { ...item, sharedWith: [...item.sharedWith, ...learnt] };
+  });
+  return changed ? next : turns;
+}
+
+/**
+ * Who else worked in the work tree during a turn: the turns still listed,
+ * and how many there were in all, counting ones since dropped.
+ */
+export function sharers(
+  turns: readonly Turn[],
+  turn: Turn,
+  now: number,
+): { listed: Turn[]; count: number } {
+  const listed = overlapping(turns, turn, now);
+  const ids = new Set([...listed.map((item) => item.id), ...turn.sharedWith]);
+  return { listed, count: ids.size };
+}
+
 /** Why a turn another agent shared can't be rewound whole. */
 export const SHARED_TURN =
   "Another agent worked here during this turn, so rewinding it would undo that agent's edits too. Restore files one at a time instead.";
@@ -159,7 +207,7 @@ export function rewindBlock(turn: Turn, turns: readonly Turn[], now: number): st
   }
   if (turn.pendingEnd) return "The end of this turn is still being recorded.";
   if (!turn.end) return NO_END;
-  if (overlapping(turns, turn, now).length > 0) return SHARED_TURN;
+  if (sharers(turns, turn, now).count > 0) return SHARED_TURN;
   return null;
 }
 

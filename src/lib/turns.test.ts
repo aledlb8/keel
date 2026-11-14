@@ -7,6 +7,7 @@ import {
   headMoved,
   latestTurn,
   NO_END,
+  noteOverlaps,
   overlapping,
   patchTurn,
   repoKey,
@@ -16,6 +17,8 @@ import {
   rewindBlock,
   runningTurn,
   sameRepo,
+  SHARED_TURN,
+  sharers,
   totals,
   turnDiffRef,
   turnEdges,
@@ -50,6 +53,7 @@ function turn(paneId: string, startedAt: number, extra: Partial<Turn> = {}): Tur
     missing: null,
     endMissing: null,
     failed: false,
+    sharedWith: [],
     ...extra,
   };
 }
@@ -224,6 +228,42 @@ describe("rewindBlock", () => {
     assert.equal(rewindBlock(ended, [ended, later], now), NO_END);
     // Its files can still go back one at a time.
     assert.equal(restoreBlock(ended, [ended, later]), null);
+  });
+});
+
+describe("noteOverlaps", () => {
+  it("keeps an overlap on the turn once the other turn's pane has dropped it", () => {
+    // A runs long; B's turn starts in the same repository while it does.
+    const a = turn("one", 0, { endedAt: null, end: null });
+    let turns = addTurn([], a);
+    const b = turn("two", 5 * minute, { endedAt: null, end: null, repo: null });
+    turns = addTurn(turns, b);
+    // B's work tree becomes known when its start checkpoint comes back.
+    turns = noteOverlaps(patchTurn(turns, b.id, { repo: REPO }), b.id, 6 * minute);
+    assert.deepEqual(turns.find((item) => item.id === a.id)?.sharedWith, [b.id]);
+    assert.deepEqual(turns.find((item) => item.id === b.id)?.sharedWith, [a.id]);
+    // Both end; A has its checkpoints.
+    turns = patchTurn(turns, b.id, { endedAt: 8 * minute, end: "e".repeat(40) });
+    turns = patchTurn(turns, a.id, { endedAt: 20 * minute, end: "f".repeat(40) });
+    // Then B's pane runs ten more turns, after A's end, and drops the one
+    // that overlapped.
+    for (let i = 0; i < TURNS_PER_PANE; i++) {
+      turns = addTurn(turns, turn("two", (30 + i * 10) * minute));
+    }
+    assert.ok(!turns.some((item) => item.id === b.id));
+    const kept = turns.find((item) => item.id === a.id)!;
+    assert.equal(rewindBlock(kept, turns, 200 * minute), SHARED_TURN);
+    assert.deepEqual(sharers(turns, kept, 200 * minute), { listed: [], count: 1 });
+  });
+
+  it("changes nothing when there is no overlap or nothing new", () => {
+    const a = turn("one", 0, { endedAt: 5 * minute });
+    const b = turn("two", 10 * minute, { endedAt: 15 * minute });
+    const turns = [b, a];
+    assert.equal(noteOverlaps(turns, b.id, 20 * minute), turns);
+    const c = turn("three", 2 * minute, { endedAt: 3 * minute });
+    const once = noteOverlaps([c, ...turns], c.id, 20 * minute);
+    assert.equal(noteOverlaps(once, c.id, 20 * minute), once);
   });
 });
 

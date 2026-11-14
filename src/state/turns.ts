@@ -32,6 +32,7 @@ import {
   changedSince,
   headMoved,
   latestTurn,
+  noteOverlaps,
   patchTurn,
   restoreBlock,
   restorePaths,
@@ -66,7 +67,9 @@ export const useTurns = create<TurnsState>((set) => ({
 
 function patch(id: string, change: Partial<Turn>) {
   const turns = useTurns.getState().turns;
-  const next = patchTurn(turns, id, change);
+  let next = patchTurn(turns, id, change);
+  // Its work tree just became known: the first moment an overlap shows.
+  if (next !== turns && change.repo) next = noteOverlaps(next, id, Date.now());
   if (next !== turns) useTurns.setState({ turns: next });
 }
 
@@ -114,6 +117,7 @@ function beginTurn(state: KeelState, paneId: string, startedAt: number) {
     missing: null,
     endMissing: null,
     failed: false,
+    sharedWith: [],
   };
   useTurns.setState({ turns: addTurn(useTurns.getState().turns, turn) });
   void checkpointTake(folder)

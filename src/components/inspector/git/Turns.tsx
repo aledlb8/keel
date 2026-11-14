@@ -31,11 +31,11 @@ import { agentAccent } from "@/lib/tokens";
 import {
   headMoved,
   NO_END,
-  overlapping,
   repoTurns,
   restoreBlock,
   rewindBlock,
   SHARED_TURN,
+  sharers,
   totals,
   turnLength,
   type Turn,
@@ -270,7 +270,7 @@ function TurnCard({
   const agents = useKeel((state) => state.agents);
   const busy = useTurns((state) => state.busy);
   const running = turn.endedAt === null;
-  const others = overlapping(turns, turn, now);
+  const others = sharers(turns, turn, now);
   const blocked = rewindBlock(turn, turns, now);
   // A disabled button shows no tooltip, so the reason sits beside it; the
   // shared-turn and no-end ones are half said by the notes above already.
@@ -290,12 +290,14 @@ function TurnCard({
       `Its end has no checkpoint (${turn.endMissing ?? "none was taken"}), so this runs to the files as they are now and holds any changes made since. It can't be rewound as a whole.`,
     );
   }
-  if (others.length === 1) {
-    const other = others[0]!;
+  const other = others.count === 1 ? others.listed[0] : undefined;
+  if (other) {
     const name = agents.find((item) => item.id === other.agentId)?.name ?? "Another agent";
     notes.push(`${name} (${other.title}) was also working in this repository during this turn, so its edits are in this list too.`);
-  } else if (others.length > 1) {
-    notes.push(`${others.length} other agents were also working in this repository during this turn, so their edits are in this list too.`);
+  } else if (others.count === 1) {
+    notes.push("Another agent was also working in this repository during this turn, so its edits are in this list too.");
+  } else if (others.count > 1) {
+    notes.push(`${others.count} other agents were also working in this repository during this turn, so their edits are in this list too.`);
   }
   if (headMoved(turn)) notes.push("It made commits along the way. Rewinding changes the files back and keeps the commits.");
 
