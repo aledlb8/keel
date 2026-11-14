@@ -8,6 +8,7 @@ import {
   isTerminalTarget,
   isWindowManagementAction,
   nativeReloadGuard,
+  pausedByOverview,
   radixDialogOpen,
   shouldIgnoreAppShortcut,
   zoomStep,
@@ -376,6 +377,45 @@ describe("isWindowManagementAction", () => {
     assert.equal(isWindowManagementAction("findInFiles"), false);
     assert.equal(isWindowManagementAction("toggleSidebar"), false);
     assert.equal(isWindowManagementAction("menuBar"), false);
+  });
+});
+
+describe("pausedByOverview", () => {
+  it("stops pane chords acting on the deck hidden under the overview", () => {
+    for (const chord of [
+      key("KeyW", { ctrlKey: true }),
+      key("F11"),
+      key("KeyD", { ctrlKey: true, shiftKey: true }),
+      key("KeyS", { ctrlKey: true, shiftKey: true }),
+      key("KeyE", { ctrlKey: true, shiftKey: true }),
+      key("ArrowLeft", { ctrlKey: true, shiftKey: true }),
+      key("ArrowUp", { altKey: true }),
+      key("Tab", { ctrlKey: true }),
+      key("Tab", { ctrlKey: true, shiftKey: true }),
+      key("KeyQ", { ctrlKey: true, shiftKey: true }),
+      key("PageDown", { ctrlKey: true }),
+      key("KeyL", { ctrlKey: true, shiftKey: true }),
+      key("F2"),
+    ]) {
+      assert.equal(pausedByOverview(chord, false), true, chord.code);
+    }
+    assert.equal(pausedByOverview(key("ContextMenu"), true), true);
+  });
+
+  it("leaves the overview's own chords and the ones that leave it", () => {
+    for (const chord of [
+      key("KeyO", { ctrlKey: true }),
+      key("Digit2", { ctrlKey: true }),
+      key("KeyN", { ctrlKey: true }),
+      key("F8"),
+      key("F8", { shiftKey: true }),
+      key("KeyP", { ctrlKey: true }),
+      key("KeyB", { ctrlKey: true }),
+      key("Escape"),
+      key("KeyA"),
+    ]) {
+      assert.equal(pausedByOverview(chord, false), false, chord.code);
+    }
   });
 });
 

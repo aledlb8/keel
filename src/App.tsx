@@ -62,6 +62,7 @@ import {
   isBrowserChromeKey,
   isTerminalTarget,
   nativeReloadGuard,
+  pausedByOverview,
   radixDialogOpen,
   shouldIgnoreAppShortcut,
   zoomStep,
@@ -123,6 +124,11 @@ const SIDEBAR_KEY = "keel.sidebar";
 const INSPECTOR_KEY = "keel.inspector";
 const NATIVE_RELOAD_GUARD = nativeReloadGuard(navigator.userAgent);
 
+/** The keydown came from inside the deck overview. */
+function inOverview(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-overview]") !== null;
+}
+
 export default function App() {
   const launching = useKeel((state) => state.launcher);
   const setLaunching = useKeel((state) => state.setLauncher);
@@ -133,6 +139,8 @@ export default function App() {
   // A screen's Ctrl+, opens them here, in the window that owns them.
   useEffect(() => runsInMain(OPEN_PREFERENCES, () => setPreferences(true)), []);
   const [overview, setOverview] = useState(false);
+  const overviewOpen = useRef(false);
+  overviewOpen.current = overview;
   // Expanded or folded to the rail. A view preference, so it lives with the
   // window rather than in the saved projects.
   const [sidebar, setSidebar] = useState(() => {
@@ -369,6 +377,20 @@ export default function App() {
         shortcuts: shortcutsOpen.current,
       });
       if (shouldIgnoreAppShortcut(event, { modalOpen })) return;
+
+      // The overview hides the deck whose panes these chords act on, while the
+      // keyboard stays in a pane under it: they do nothing. Its own rename
+      // field keeps its keys.
+      if (
+        overviewOpen.current &&
+        !(isEditableTarget(event.target) && inOverview(event.target)) &&
+        pausedByOverview(event, isPaneMenuKey(event))
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        return;
+      }
 
       // The focused pane's menu: the context-menu key, or its chord. Only from
       // a terminal — a sidebar row opens its own menu on the same keys.

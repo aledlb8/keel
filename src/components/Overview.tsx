@@ -52,7 +52,11 @@ export function Overview({ project, agents, onClose }: OverviewProps) {
   }, [onClose, renaming]);
 
   return (
-    <div className="absolute inset-0 z-50 flex flex-col bg-[color:var(--keel-void)] animate-in fade-in-0 duration-150">
+    <div
+      // The window's key handler tells the overview's own fields by this.
+      data-overview
+      className="absolute inset-0 z-50 flex flex-col bg-[color:var(--keel-void)] animate-in fade-in-0 duration-150"
+    >
       <div className="flex h-[52px] shrink-0 items-center gap-3 pl-6 pr-3">
         <div className="flex min-w-0 items-baseline gap-2.5">
           <span className="truncate text-title font-semibold tracking-[-0.01em] text-foreground">

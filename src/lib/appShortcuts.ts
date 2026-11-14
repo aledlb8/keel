@@ -13,7 +13,13 @@
  *    (`chromeKeyGoesToTerminal`): there it is history search, not a reload.
  */
 
-import { deckIndexOf, matchShortcut, type Chord } from "./keymap.ts";
+import {
+  bindingFor,
+  deckIndexOf,
+  matchesBinding,
+  matchShortcut,
+  type Chord,
+} from "./keymap.ts";
 
 /** Enough of a keydown to recognise browser reload/zoom and app chords. */
 export type ShortcutEvent = Chord & { repeat?: boolean };
@@ -59,6 +65,41 @@ export const WINDOW_MANAGEMENT_ACTIONS = new Set<string>([
 
 export function isWindowManagementAction(action: string): boolean {
   return WINDOW_MANAGEMENT_ACTIONS.has(action);
+}
+
+/**
+ * Actions on the panes of the deck on screen: the focused pane, which pane has
+ * the focus, and how the deck is laid out.
+ */
+export const PANE_ACTIONS = new Set<string>([
+  "closePane",
+  "fullscreen",
+  "splitRight",
+  "splitDown",
+  "movePane",
+  "balance",
+  "nextPane",
+  "prevPane",
+  "focusDirection",
+  "passKey",
+  "nextTab",
+  "prevTab",
+  "followUp",
+]);
+
+/**
+ * A chord that does nothing while the deck overview is open. The overview is
+ * an opaque sheet over the canvas, and the keyboard stays in the pane under
+ * it, so a pane chord there would close, split, move or focus a pane you
+ * cannot see — Ctrl+W closed an idle shell without a word. Rename and the
+ * pane's menu are pane chords too (`paneMenu`: the caller's own test, since
+ * the context-menu key counts as well). The overview's own keys, and the
+ * chords that leave it (a deck number, Back), are not.
+ */
+export function pausedByOverview(event: Chord, paneMenu: boolean): boolean {
+  if (paneMenu || matchesBinding(event, bindingFor("rename"))) return true;
+  const matched = matchShortcut(event);
+  return matched !== null && PANE_ACTIONS.has(matched.action);
 }
 
 /**
