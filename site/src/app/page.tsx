@@ -1,4 +1,5 @@
 import { Agents } from "@/components/Agents";
+import { Board } from "@/components/Board";
 import { Closing } from "@/components/Closing";
 import { Features } from "@/components/Features";
 import { GridLab } from "@/components/GridLab";
@@ -16,6 +17,7 @@ export default function Home() {
       <main className="overflow-x-clip">
         <Hero />
         <Agents />
+        <Board />
         <GridLab />
         <Features />
         <Handoff />

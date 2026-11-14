@@ -10,6 +10,7 @@ import { GithubIcon, RELEASES, REPO } from "./ui";
 const LINKS = [
   ["Demo", "demo"],
   ["Agents", "agents"],
+  ["Board", "board"],
   ["Layout", "layout"],
   ["Features", "features"],
   ["Handoff", "handoff"],
@@ -74,7 +75,7 @@ export function Nav() {
         </a>
 
         <div
-          className="hidden items-center md:flex"
+          className="hidden items-center lg:flex"
           onPointerLeave={() => setHover(null)}
         >
           {LINKS.map(([label, id]) => {
@@ -85,7 +86,7 @@ export function Nav() {
                 href={`#${id}`}
                 aria-current={on ? "location" : undefined}
                 onPointerEnter={() => setHover(id)}
-                className={`relative isolate rounded-[10px] px-3.5 py-2 text-[14px] transition-colors duration-200 ${
+                className={`relative isolate rounded-[10px] px-3 py-2 text-[14px] transition-colors duration-200 xl:px-3.5 ${
                   on ? "text-ink" : "text-dim hover:text-ink"
                 }`}
               >
@@ -118,7 +119,7 @@ export function Nav() {
             className="flex h-9 items-center gap-2 rounded-[10px] px-3 text-[14px] text-dim transition-colors hover:bg-veil-2 hover:text-ink"
           >
             <GithubIcon size={16} />
-            <span className="hidden sm:inline">Source</span>
+            <span className="hidden sm:inline lg:hidden xl:inline">Source</span>
           </a>
           <ShimmerLink href={RELEASES} size="sm">
             Download
