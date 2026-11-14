@@ -242,6 +242,12 @@ export interface GitHunk {
   newStart: number;
   newLines: number;
   lines: DiffLine[];
+  /**
+   * What the hunk's lines were when git drew it (working tree and index
+   * diffs). Sent back with picked lines so they are never applied to text
+   * that changed under the same header.
+   */
+  fingerprint?: string;
 }
 
 export interface GitDiff {
@@ -570,19 +576,28 @@ export interface LineSelection {
 export type LineAction = "stage" | "unstage" | "discard";
 
 /**
- * Stage, unstage or discard some hunks or lines of one file. `headers` are
- * the hunk headers the selection was made against, so a diff that changed
- * underneath is refused rather than misapplied.
+ * Stage, unstage or discard some hunks or lines of one file. `hunks` are the
+ * diff's hunks the selection was made against — their headers and the
+ * fingerprints of their lines — so a diff that changed underneath, even
+ * without its line counts moving, is refused rather than misapplied.
  */
 export function gitApplyLines(
   root: string,
   path: string,
   action: LineAction,
   selection: LineSelection[],
-  headers: string[],
+  hunks: Pick<GitHunk, "header" | "fingerprint">[],
   context = 3,
 ): Promise<string> {
-  return invoke("git_apply_lines", { root, path, action, selection, headers, context });
+  return invoke("git_apply_lines", {
+    root,
+    path,
+    action,
+    selection,
+    headers: hunks.map((hunk) => hunk.header),
+    fingerprints: hunks.map((hunk) => hunk.fingerprint ?? ""),
+    context,
+  });
 }
 
 export function gitInit(root: string): Promise<void> {

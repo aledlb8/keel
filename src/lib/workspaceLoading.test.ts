@@ -219,6 +219,27 @@ it("reads fresh status after a mutation and releases busy without waiting for Gi
   await tick();
 });
 
+it("sends each hunk's fingerprint with picked lines, and redraws the diff after", async () => {
+  const hunk = {
+    header: "@@ -1,1 +1,1 @@", oldStart: 1, oldLines: 1, newStart: 1, newLines: 1,
+    lines: [], fingerprint: "abc123",
+  };
+  let applied: Record<string, unknown> | null = null;
+  let diffs = 0;
+  mockIPC((cmd, args) => {
+    if (cmd === "git_diff") { diffs++; return { ...diff, hunks: [hunk] }; }
+    if (cmd === "git_apply_lines") { applied = args as Record<string, unknown>; return "Staged"; }
+    if (cmd === "git_status") return status;
+    return [];
+  });
+  await state().openDiff("a.ts", false);
+  await state().applyLines(diffTabId("a.ts", false), "stage", [{ hunk: 0, lines: [0] }]);
+  assert.deepEqual(applied!.headers, ["@@ -1,1 +1,1 @@"]);
+  assert.deepEqual(applied!.fingerprints, ["abc123"]);
+  await tick();
+  assert.equal(diffs, 2);
+});
+
 function ipc(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
   mockIPC((cmd, args) => {
     const handler = handlers[cmd];

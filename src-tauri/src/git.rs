@@ -95,6 +95,11 @@ pub struct GitHunk {
     pub new_start: u32,
     pub new_lines: u32,
     pub lines: Vec<DiffLine>,
+    /// What the hunk's lines were when it was drawn, for a working-tree or
+    /// index diff (see `git_ops::hunk_fingerprints`); empty otherwise. Picked
+    /// lines come back with it, so they are never applied to a hunk whose
+    /// text changed under the same header.
+    pub fingerprint: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -671,6 +676,7 @@ pub(crate) fn parse_diff(raw: &str, path: &str) -> GitDiff {
                 new_start: ns,
                 new_lines: nl,
                 lines: Vec::new(),
+                fingerprint: String::new(),
             });
             continue;
         }
@@ -1156,7 +1162,11 @@ fn git_diff_blocking(
     }
     args.push("--");
     args.push(&rel);
-    let raw = git_ok(&root, &args)?;
+    let output = git(&root, &args)?;
+    // Fingerprinted as git wrote it, the way `git_apply_lines` reads it back;
+    // what is shown has credentials in URLs hidden.
+    let exact = String::from_utf8_lossy(&output.stdout).into_owned();
+    let raw = output_ok(output, &args)?;
     if raw.trim().is_empty() && !staged {
         // Untracked: show the whole file as added, with size/line caps.
         if let Ok(path) = resolve_existing(&root, &rel) {
@@ -1165,7 +1175,15 @@ fn git_diff_blocking(
             }
         }
     }
-    Ok(parse_diff(&raw, &rel))
+    let mut diff = parse_diff(&raw, &rel);
+    for (hunk, fingerprint) in diff
+        .hunks
+        .iter_mut()
+        .zip(crate::git_ops::hunk_fingerprints(&exact))
+    {
+        hunk.fingerprint = fingerprint;
+    }
+    Ok(diff)
 }
 
 /// The committed copy of a file, for the editor's change gutter.
@@ -1260,6 +1278,7 @@ fn untracked_file_diff(rel: String, path: &Path) -> GitDiff {
             new_start: 1,
             new_lines: count,
             lines,
+            fingerprint: String::new(),
         }],
     }
 }

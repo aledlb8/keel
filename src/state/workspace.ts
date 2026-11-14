@@ -1413,10 +1413,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const tab = get().editors.find((item) => item.id === id);
     const diff = get().diffs[id];
     if (!tab || !diff || tab.kind !== "diff" || tab.rev) return;
-    const headers = diff.hunks.map((hunk) => hunk.header);
     const context = get().diffContext;
     await runGit(set, get, (root) =>
-      api.gitApplyLines(root, tab.rel, action, selection, headers, context),
+      api.gitApplyLines(root, tab.rel, action, selection, diff.hunks, context),
     );
     // Both sides of this file move: what left one diff arrives in the other.
     for (const other of get().editors) {

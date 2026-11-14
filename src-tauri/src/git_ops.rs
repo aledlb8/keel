@@ -904,6 +904,30 @@ fn split_raw_diff(raw: &str) -> (Vec<&str>, Vec<RawHunk<'_>>) {
     (header, hunks)
 }
 
+/// What one hunk's lines say, every byte of them, as a short hex string.
+fn fingerprint(hunk: &RawHunk<'_>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for line in &hunk.body {
+        hasher.update(line.as_bytes());
+        hasher.update(b"\n");
+    }
+    hasher.finalize()[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A fingerprint of each hunk of `git diff` output, in order.
+///
+/// Headers alone can't tell two diffs apart: an agent that rewrites a line
+/// without adding or removing any leaves every `@@` line as it was, and the
+/// line numbers you picked would land on different text. The diff view gets
+/// these with the hunks and sends them back with what you picked.
+pub(crate) fn hunk_fingerprints(raw: &str) -> Vec<String> {
+    split_raw_diff(raw).1.iter().map(fingerprint).collect()
+}
+
 /// A patch holding only the chosen lines.
 ///
 /// Applied forwards (staging), an unchosen addition never happened and an
@@ -911,10 +935,14 @@ fn split_raw_diff(raw: &str) -> (Vec<&str>, Vec<RawHunk<'_>>) {
 /// reverse (unstaging, discarding) the roles swap: an unchosen addition stays
 /// as context and an unchosen removal drops out. Either way the side git
 /// matches against is untouched, so the hunk's start line still holds.
+///
+/// `expected` and `fingerprints` describe the diff the lines were picked
+/// from; if `raw` is not that diff any more, nothing is applied.
 pub(crate) fn build_partial_patch(
     raw: &str,
     selection: &[LineSelection],
     expected: &[String],
+    fingerprints: Option<&[String]>,
     forward: bool,
 ) -> Result<String, String> {
     let (header, hunks) = split_raw_diff(raw);
@@ -922,9 +950,18 @@ pub(crate) fn build_partial_patch(
         || hunks
             .iter()
             .zip(expected)
-            .any(|(hunk, header)| hunk.header != header.trim_end());
+            .any(|(hunk, header)| hunk.header != header.trim_end())
+        || fingerprints.is_some_and(|prints| {
+            prints.len() != hunks.len()
+                || hunks
+                    .iter()
+                    .zip(prints)
+                    .any(|(hunk, print)| fingerprint(hunk) != *print)
+        });
     if stale {
-        return Err("The file changed since this diff was drawn. Look again and retry.".into());
+        return Err(
+            "This file changed since the diff was drawn. Look at it again and retry.".into(),
+        );
     }
     let mut patch = String::new();
     for line in &header {
@@ -998,7 +1035,8 @@ pub(crate) fn build_partial_patch(
     Ok(patch)
 }
 
-/// Stage, unstage or discard chosen hunks or lines of one file.
+/// Stage, unstage or discard chosen hunks or lines of one file. `headers` and
+/// `fingerprints` are those of the diff the lines were picked from.
 #[tauri::command]
 pub async fn git_apply_lines(
     root: String,
@@ -1006,10 +1044,19 @@ pub async fn git_apply_lines(
     action: String,
     selection: Vec<LineSelection>,
     headers: Vec<String>,
+    fingerprints: Option<Vec<String>>,
     context: Option<u32>,
 ) -> Result<String, String> {
     crate::blocking::run(move || {
-        git_apply_lines_blocking(root, path, action, selection, headers, context)
+        git_apply_lines_blocking(
+            root,
+            path,
+            action,
+            selection,
+            headers,
+            fingerprints,
+            context,
+        )
     })
     .await
 }
@@ -1020,6 +1067,7 @@ fn git_apply_lines_blocking(
     action: String,
     selection: Vec<LineSelection>,
     headers: Vec<String>,
+    fingerprints: Option<Vec<String>>,
     context: Option<u32>,
 ) -> Result<String, String> {
     let root = crate::roots::require(&root)?;
@@ -1069,7 +1117,13 @@ fn git_apply_lines_blocking(
     if raw.contains("Binary files ") || raw.contains("GIT binary patch") {
         return Err("A binary file can only be staged whole.".into());
     }
-    let patch = build_partial_patch(&raw, &selection, &headers, action == "stage")?;
+    let patch = build_partial_patch(
+        &raw,
+        &selection,
+        &headers,
+        fingerprints.as_deref(),
+        action == "stage",
+    )?;
     run_git_stdin(&root, apply, &patch)?;
     Ok(match action.as_str() {
         "stage" => "Staged".into(),
@@ -1295,6 +1349,7 @@ mod tests {
                 lines: Some(vec![1, 3]),
             }],
             &header(),
+            None,
             true,
         )
         .unwrap();
@@ -1313,6 +1368,7 @@ mod tests {
                 lines: Some(vec![1, 3]),
             }],
             &header(),
+            None,
             false,
         )
         .unwrap();
@@ -1329,10 +1385,25 @@ mod tests {
                 lines: None,
             }],
             &["@@ -9,9 +9,9 @@".to_string()],
+            None,
             true,
         )
         .unwrap_err();
         assert!(err.contains("changed"));
+    }
+
+    #[test]
+    fn same_headers_with_other_lines_are_refused() {
+        let prints = hunk_fingerprints(RAW);
+        let pick = [LineSelection {
+            hunk: 0,
+            lines: Some(vec![1]),
+        }];
+        assert!(build_partial_patch(RAW, &pick, &header(), Some(&prints), true).is_ok());
+        let rewritten = RAW.replace("-old one", "-old ONE");
+        let err =
+            build_partial_patch(&rewritten, &pick, &header(), Some(&prints), true).unwrap_err();
+        assert!(err.contains("changed"), "{err}");
     }
 
     #[test]
@@ -1344,6 +1415,7 @@ mod tests {
                 lines: Some(vec![0]),
             }],
             &header(),
+            None,
             true,
         )
         .unwrap_err();
@@ -1397,11 +1469,100 @@ mod tests {
                 lines: Some(vec![4]),
             }],
             headers,
+            Some(hunk_fingerprints(&diff)),
             None,
         )
         .unwrap();
         let staged = run(&["show", ":f.txt"]);
         assert_eq!(staged, "a\r\nb\r\nc\r\nd\r\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_rewritten_under_the_same_header_is_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "keel-rewritten-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let out = git(&dir, args).unwrap();
+            assert!(out.status.success(), "{args:?}: {}", user_err(&out.stderr));
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "user.name", "T"]);
+        run(&["config", "core.autocrlf", "false"]);
+        std::fs::write(dir.join("f.txt"), "a\nb\nc\nd\n").unwrap();
+        run(&["add", "f.txt"]);
+        run(&["commit", "-qm", "first"]);
+        std::fs::write(dir.join("f.txt"), "a\nB\nc\nd\n").unwrap();
+        crate::roots::register(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+
+        // The diff as the view drew it, fingerprints and all.
+        let drawn = tauri::async_runtime::block_on(crate::git::git_diff(
+            root.clone(),
+            "f.txt".into(),
+            false,
+            None,
+        ))
+        .unwrap();
+        let headers: Vec<String> = drawn.hunks.iter().map(|h| h.header.clone()).collect();
+        let prints: Vec<String> = drawn.hunks.iter().map(|h| h.fingerprint.clone()).collect();
+        assert!(prints.iter().all(|print| !print.is_empty()));
+
+        // An agent rewrites the same line: same counts, same header.
+        std::fs::write(dir.join("f.txt"), "a\nX\nc\nd\n").unwrap();
+        // Discard the "+B" picked on the old drawing (body: " a", "-b", "+B", …).
+        let pick = || {
+            vec![LineSelection {
+                hunk: 0,
+                lines: Some(vec![1, 2]),
+            }]
+        };
+        let err = git_apply_lines_blocking(
+            root.clone(),
+            "f.txt".into(),
+            "discard".into(),
+            pick(),
+            headers.clone(),
+            Some(prints),
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("f.txt")).unwrap(),
+            "a\nX\nc\nd\n"
+        );
+
+        // Drawn again, the same pick goes through.
+        let fresh = tauri::async_runtime::block_on(crate::git::git_diff(
+            root.clone(),
+            "f.txt".into(),
+            false,
+            None,
+        ))
+        .unwrap();
+        git_apply_lines_blocking(
+            root,
+            "f.txt".into(),
+            "discard".into(),
+            pick(),
+            fresh.hunks.iter().map(|h| h.header.clone()).collect(),
+            Some(fresh.hunks.iter().map(|h| h.fingerprint.clone()).collect()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("f.txt")).unwrap(),
+            "a\nb\nc\nd\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
