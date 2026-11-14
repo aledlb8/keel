@@ -73,6 +73,7 @@ import { monogram } from "@/lib/monogram";
 import { needsYouPhrase, type NeedsYou } from "@/lib/paneStatus";
 import { agentAccent } from "@/lib/tokens";
 import { turnLabel } from "@/lib/turnClock";
+import { useForegroundNow } from "@/lib/useForegroundNow";
 import { cn } from "@/lib/utils";
 import type { Agent } from "@/lib/types";
 import { orderedProjects, workspaceOf } from "@/lib/workspaces";
@@ -697,13 +698,8 @@ function Switcher({
   const quietSince = useKeel((state) => state.quietSince);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const [now, setNow] = useState(() => Date.now());
+  const now = useForegroundNow();
   const list = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, []);
 
   const entries = useMemo<Entry[]>(() => {
     const mark = (ref: PaneRef) => {
