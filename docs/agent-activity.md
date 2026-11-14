@@ -417,7 +417,8 @@ denied, and Rust tests. Relevant behavior coverage:
 
 - `attentionTracking.test.ts`: five regressions first demonstrated failing against
   the old implementation, plus store/timer, focus, hidden-deck and generation
-  tests, a failure reached by F8, the wait tone, quiet mode and the turn clock.
+  tests, a failure reached by F8, the wait tone, quiet mode, the turn clock, and
+  an answered permission ending the wait before its tone.
 - `agentRuntime.test.ts`: watcher ordering across all four providers, retired
   processes and turns, interruption, paste and malformed events, failure,
   cancellation after an interrupt, and `lastTurn`.
@@ -427,12 +428,22 @@ denied, and Rust tests. Relevant behavior coverage:
   `turnClock.test.ts`: turn starts, quiet and labels.
 - `trail.test.ts` and `trailFollow.test.ts`: trail phrases, truncation, context
   fill, and which panes are followed.
-- `sessionCapture.test.ts`: Codex rivals and IDs already taken. `piHooks.test.ts`
-  runs the embedded Pi extension: event order, aborted against errored runs, a
-  new session. `opencodeHooks.test.ts`: an abort counts as a cancellation.
+- `sessionCapture.test.ts`: Codex rivals and IDs already taken, the closed list
+  included. `codexCaptureStore.test.ts`: the store sends the Enter time, rivals'
+  Enters and taken IDs, and binds, or unlinks only on the last look.
+  `piHooks.test.ts` runs the embedded Pi extension: event order, aborted against
+  errored runs, prompts outside a run, a new session. `opencodeHooks.test.ts`: an abort counts as a cancellation.
 - `followUps.test.ts`: when a queued message sends, holds and is dropped.
-  `parking.test.ts` and `parkingStore.test.ts`: parked panes out of the
-  supervisor, tracker and board.
+  `composerDraft.test.ts`: what starts and clears a draft. `typingGuard.test.ts`:
+  an agent never seen running is treated as a shell, drafts against Keel's own
+  typing, and the main agent's refusals. `typingLock.test.ts`: two typers take
+  turns from paste to Enter.
+- `parking.test.ts`, `parkingStore.test.ts` and `parkedStore.test.ts`: parked
+  panes out of the supervisor, tracker, board and every list of agents to act
+  on, even after a late sighting of their agent.
+- `claudeHttpCheck.test.ts`: screens read until an `http` event, two missed
+  turns turning the switch off, Enters without a turn, helper events and other
+  agents ignored. `backend.test.ts`: trail follow requests are numbered.
 - `persistRestore.test.ts`: eight concurrent panes written to a temporary disk
   file and reloaded, separate accounts, replacement processes, stale events,
   failed writes and recovery.
@@ -441,11 +452,17 @@ denied, and Rust tests. Relevant behavior coverage:
 - Rust hook tests: real child processes, open stdin, loopback HTTP, process-tree
   checks, Tauri serialization, identity, isolation and revocation. The test
   executable stands in for a provider; this does not test its hook loader.
-  `hook_config.rs` also covers where Pi's extension is written.
+  `hook_config.rs` also covers where Pi's extension is written, and switching
+  Claude's groups to `http` hooks and back to the same bytes. `agent_hooks.rs`:
+  an `http` event delivered with a neutral reply, a sender outside the pane's
+  Claude refused, another Keel's pane relayed. `tcp_owner.rs`: the process on
+  the other end of a real loopback connection. `claude_http.rs`: the saved port,
+  version judging and settings restrictions.
 - Rust trail tests (`trail.rs`, `trail_read.rs`): line-at-a-time reading, a
   replaced file, the 4 MB tail, the once-a-second throttle and the model's
-  window. `sessions.rs`: a Codex rollout is the one begun in that folder since
-  that Codex started, read by its first line.
+  window. `sessions.rs`: a Codex rollout's first line must follow the pane's
+  Enter, another pane's earlier conversation is never taken, an ambiguous pick
+  unlinks. `usage.rs`: a CLI home variable wins over the home folder.
 - OpenCode tests execute the exact embedded plugin. Config tests preserve user
   hook groups, Codex trust and disabled settings.
 
