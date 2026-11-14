@@ -666,6 +666,14 @@ pub struct PtySpawned {
 ///
 /// A pane that is restarted keeps its terminal: the new process writes below
 /// what the old one left, the way it does in a terminal you rerun something in.
+///
+/// Deliberately a synchronous command, which Tauri runs on the main thread,
+/// so it is ordered against every other call the webview makes. That is what
+/// keeps a `pty_kill` sent after it (a pane closed while it is still starting)
+/// from running first and leaving the new shell orphaned, and two generations
+/// of a pane restarted in quick succession from landing in the wrong order.
+/// Moving it off the main thread needs a per-pane gate that spawn and kill
+/// both take, and a kill that arrives first has to be remembered.
 #[tauri::command]
 pub fn pty_spawn(
     app: AppHandle,
