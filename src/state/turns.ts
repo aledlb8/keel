@@ -208,7 +208,8 @@ export function repoOf(root: string): Promise<string | null> {
 
 /**
  * A finished turn's files never change, so they are read once per project
- * folder. A running one's are read fresh every time.
+ * folder. A running one's are read fresh every time, as a listing: a
+ * snapshot that gives way to any turn's checkpoint (see `checkpointFiles`).
  */
 const finishedFiles = new Map<string, TurnFiles>();
 
@@ -218,7 +219,7 @@ export async function turnFiles(turn: Turn, root: string): Promise<TurnFiles> {
   const key = `${turn.id}|${turn.start}..${turn.end ?? "now"}|${root}`;
   const cached = settled ? finishedFiles.get(key) : undefined;
   if (cached) return cached;
-  const files = await checkpointFiles(root, turn.start, settled ? turn.end : null);
+  const files = await checkpointFiles(root, turn.start, settled ? turn.end : null, !settled);
   if (settled) finishedFiles.set(key, files);
   return files;
 }
@@ -423,7 +424,7 @@ export async function restoreTurnFile(
     confirm: "Restore",
     destructive: true,
   });
-  if (!ok || !turn.start) return;
+  if (!ok || !turn.start || useTurns.getState().busy) return;
   // Asking took time: the agent may have started again meanwhile.
   const again = restoreBlock(findTurn(id) ?? turn, useTurns.getState().turns);
   if (again) {

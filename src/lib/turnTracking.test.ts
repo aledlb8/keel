@@ -5,7 +5,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import type { Turn } from "./turns.ts";
 import type { Pane, Project } from "./types.ts";
 import { useKeel } from "../state/store.ts";
-import { restoreTurnFile, startTurnCheckpoints, useTurns } from "../state/turns.ts";
+import { restoreTurnFile, startTurnCheckpoints, turnFiles, useTurns } from "../state/turns.ts";
 import { useWorkspace } from "../state/workspace.ts";
 
 function pane(id: string, extra: Partial<Pane> = {}): Pane {
@@ -225,6 +225,25 @@ describe("restoring one file", () => {
     changedSince = false;
     await restoreTurnFile("one:1000", { path: "a.ts", origPath: null, status: "modified" });
     assert.doesNotMatch(asked[1]!, /later changes/);
+  });
+
+  it("reads a running turn's files as a listing that gives way to checkpoints", async () => {
+    const asked: Record<string, unknown>[] = [];
+    mockIPC((cmd, args) => {
+      if (cmd === "checkpoint_files") asked.push(args as Record<string, unknown>);
+      return { files: [], truncated: false };
+    });
+    await turnFiles({ ...finished(), endedAt: null, end: null }, "/code/web");
+    await turnFiles({ ...finished(), end: null }, "/code/web");
+    await turnFiles(finished(), "/code/web");
+    assert.deepEqual(
+      asked.map((args) => [args.rev, args.listing]),
+      [
+        [null, true],
+        [null, true],
+        ["b".repeat(40), false],
+      ],
+    );
   });
 
   it("warns that later changes go too when the turn's end has no checkpoint", async () => {

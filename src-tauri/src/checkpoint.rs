@@ -17,9 +17,11 @@
 //!
 //! Taking one is bounded. It has a few seconds at most, and only one runs per
 //! repository at a time: a turn that finds one running shares it if it began
-//! within the last second, and otherwise goes without rather than queueing.
-//! Whatever goes wrong — no git, no repository, a merge halfway, a timeout —
-//! the turn simply has no checkpoint.
+//! within the last second, and otherwise waits a moment for it and takes its
+//! own — going without only once that moment has passed. The panel's live
+//! list of a running turn's files takes snapshots too, and gives way to
+//! every one of these. Whatever goes wrong — no git, no repository, a merge
+//! halfway, a timeout — the turn simply has no checkpoint.
 //!
 //! Paths in and out are relative to the project folder the frontend names
 //! (`--relative`), which may sit below the repository's top.
@@ -51,6 +53,13 @@ const SNAPSHOT_TIMEOUT: Duration = if cfg!(test) {
 };
 /// Snapshots of one repository asked for this close together are one snapshot.
 const SHARE_WINDOW: Duration = Duration::from_secs(1);
+/// How long a turn's start waits for someone else's snapshot to finish
+/// before going without: long enough for one of a big repository, short
+/// enough that the turn's first edits are unlikely to be in its start.
+const START_WAIT: Duration = Duration::from_secs(2);
+/// The panel's list of a running turn's files makes do with a snapshot this
+/// recent, whoever took it.
+const LISTING_FRESH: Duration = Duration::from_secs(5);
 /// Files listed for one turn; past this the list says it was cut short.
 const MAX_TURN_FILES: usize = 1000;
 
@@ -351,12 +360,17 @@ fn commit_tree(
 
 // ---- One snapshot per repository at a time ----------------------------------------
 
+/// What to do when someone else's snapshot of the repository is being taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Busy {
-    /// Go without rather than wait for someone else's snapshot to finish.
-    Skip,
-    /// Wait for it, then take one's own: for something you asked for.
+    /// A turn's start: wait `START_WAIT` at most for it, then take one's own
+    /// — or go without, since by then the agent is at work.
+    Start,
+    /// Wait for it, then take one's own: a turn's end, a rewind, an undo.
     Wait,
+    /// The panel's list of a running turn's files: wait for it too, and
+    /// never start a snapshot while a checkpoint is waiting for the gate.
+    Listing,
 }
 
 struct Finished {
@@ -371,6 +385,8 @@ struct Gate {
     running: Option<(Instant, u64)>,
     last: Option<Finished>,
     next: u64,
+    /// Checkpoints waiting for the gate; a listing lets them all go first.
+    waiting: usize,
 }
 
 struct Gates {
@@ -449,27 +465,52 @@ fn take(repo: &Repo, fresh: Duration, busy: Busy, deadline: Instant) -> Result<S
                 }
             }
         }
-        let Some((started, running)) = gate.running else {
-            let id = gate.next;
-            gate.next += 1;
-            let started = Instant::now();
-            gate.running = Some((started, id));
-            break (id, started);
+        // A listing is for looking at; a checkpoint left waiting is a turn
+        // that can't be shown or taken back.
+        let yields = busy == Busy::Listing && gate.waiting > 0;
+        let current = gate.running;
+        let running = match current {
+            None if !yields => {
+                let id = gate.next;
+                gate.next += 1;
+                let started = Instant::now();
+                gate.running = Some((started, id));
+                break (id, started);
+            }
+            running => running,
         };
-        let shared = started + fresh >= asked;
-        if !shared && busy == Busy::Skip {
-            return Err(BUSY.into());
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
+        // One that began recently enough is this caller's snapshot too.
+        let shared = running
+            .filter(|(started, _)| *started + fresh >= asked)
+            .map(|(_, id)| id);
+        let until = if busy == Busy::Start && shared.is_none() {
+            (asked + START_WAIT).min(deadline)
+        } else {
+            deadline
+        };
+        let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err("git timed out".into());
+            return Err(if until < deadline {
+                BUSY.into()
+            } else {
+                "git timed out".into()
+            });
+        }
+        let counted = busy != Busy::Listing;
+        if counted {
+            gate.waiting += 1;
         }
         repos = gates
             .finished
             .wait_timeout(repos, left)
             .unwrap_or_else(|poison| poison.into_inner())
             .0;
-        if shared {
+        if counted {
+            if let Some(gate) = repos.get_mut(&key) {
+                gate.waiting = gate.waiting.saturating_sub(1);
+            }
+        }
+        if let Some(running) = shared {
             // Whatever it found is this caller's answer too, a failure included.
             let done = repos
                 .get(&key)
@@ -515,7 +556,8 @@ pub struct Checkpoint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Edge {
     /// Panes starting in one repository within a second share a snapshot,
-    /// and a start that finds an older one still running goes without.
+    /// and a start that finds an older one still running waits a moment for
+    /// it, then takes its own — or goes without once the moment has passed.
     Start,
     /// Only a snapshot begun after the turn ended will do: an older one could
     /// miss its last edits. One still running is waited for (within the
@@ -560,7 +602,7 @@ fn checkpoint_of(repo: Repo, edge: Edge, deadline: Instant) -> Checkpoint {
         return missing(Some(repo.top), format!("a {op} was in progress"));
     }
     let taken = match edge {
-        Edge::Start => take(&repo, SHARE_WINDOW, Busy::Skip, deadline),
+        Edge::Start => take(&repo, SHARE_WINDOW, Busy::Start, deadline),
         Edge::End => take(&repo, Duration::ZERO, Busy::Wait, deadline),
     };
     match taken {
@@ -645,11 +687,18 @@ fn numstat(root: &Path, base: &str, target: &str) -> HashMap<String, LineStat> {
         .unwrap_or_default()
 }
 
-/// The work tree as it is now, as a tree object, through the same gate.
-fn now_tree(root: &Path) -> Result<String, String> {
+/// The work tree as it is now, as a tree object, through the same gate. A
+/// `listing` — the panel's "so far" — gives way to checkpoints, and makes
+/// do with any snapshot from the last few seconds.
+fn now_tree(root: &Path, listing: bool) -> Result<String, String> {
     let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
     let repo = require_repo(root, deadline)?;
-    take(&repo, SHARE_WINDOW, Busy::Wait, deadline)
+    let (fresh, busy) = if listing {
+        (LISTING_FRESH, Busy::Listing)
+    } else {
+        (SHARE_WINDOW, Busy::Wait)
+    };
+    take(&repo, fresh, busy, deadline)
         .map(|snapshot| snapshot.tree)
         .map_err(|err| format!("Couldn't read the work tree: {}.", plain(err)))
 }
@@ -660,17 +709,23 @@ pub async fn checkpoint_files(
     root: String,
     base: String,
     rev: Option<String>,
+    listing: Option<bool>,
 ) -> Result<TurnFiles, String> {
-    crate::blocking::run(move || turn_files(root, base, rev)).await
+    crate::blocking::run(move || turn_files(root, base, rev, listing.unwrap_or(false))).await
 }
 
-fn turn_files(root: String, base: String, rev: Option<String>) -> Result<TurnFiles, String> {
+fn turn_files(
+    root: String,
+    base: String,
+    rev: Option<String>,
+    listing: bool,
+) -> Result<TurnFiles, String> {
     let base = checked_oid(&base)?;
     let rev = rev.as_deref().map(checked_oid).transpose()?;
     let root = crate::roots::require(&root)?;
     let target = match rev {
         Some(rev) => rev.to_string(),
-        None => now_tree(&root)?,
+        None => now_tree(&root, listing)?,
     };
     let mut files = changes(&root, base, &target, true)?;
     let stats = numstat(&root, base, &target);
@@ -1444,7 +1499,7 @@ mod tests {
         repo.write("untracked-before.txt", "was here, then edited\n");
         let end = repo.checkpoint().commit.unwrap();
 
-        let files = turn_files(repo.root(), start.clone(), Some(end.clone())).unwrap();
+        let files = turn_files(repo.root(), start.clone(), Some(end.clone()), false).unwrap();
         assert!(!files.truncated);
         assert_eq!(
             paths_of(&files.files),
@@ -1473,7 +1528,7 @@ mod tests {
         // While the turn runs: start to now, untracked files included.
         repo.write("later.txt", "after the end\n");
         forget(&repo.0);
-        let now = turn_files(repo.root(), start.clone(), None).unwrap();
+        let now = turn_files(repo.root(), start.clone(), None, true).unwrap();
         assert!(now.files.iter().any(|file| file.path == "later.txt"));
 
         let diff = turn_diff(
@@ -1525,7 +1580,7 @@ mod tests {
         forget(&app);
         let end = take_checkpoint(&app_root, Edge::End).commit.unwrap();
 
-        let files = turn_files(app_root.clone(), start.clone(), Some(end.clone())).unwrap();
+        let files = turn_files(app_root.clone(), start.clone(), Some(end.clone()), false).unwrap();
         assert_eq!(
             paths_of(&files.files),
             vec![("main.txt".into(), "modified".into())]
@@ -1702,7 +1757,7 @@ mod tests {
         repo.write("made.txt", "made by the turn\n");
         let end = repo.checkpoint().commit.unwrap();
         // Ignored now, so to the turn's change set .env was deleted.
-        let files = turn_files(repo.root(), start.clone(), Some(end.clone())).unwrap();
+        let files = turn_files(repo.root(), start.clone(), Some(end.clone()), false).unwrap();
         assert!(files
             .files
             .iter()
@@ -1942,6 +1997,7 @@ mod tests {
                     }),
                 }),
                 next: 1,
+                waiting: 0,
             },
         );
         // This turn's last edit, a moment after it began.
@@ -1989,12 +2045,36 @@ mod tests {
         assert_eq!(plain(err), "git took too long");
         // Out of time before it began, a turn's checkpoint says why.
         let before = repo.untouchables();
-        assert!(take(&located, SHARE_WINDOW, Busy::Skip, Instant::now()).is_err());
+        assert!(take(&located, SHARE_WINDOW, Busy::Start, Instant::now()).is_err());
         assert_eq!(repo.untouchables(), before);
     }
 
+    fn same_repo(repo: &Repo) -> Repo {
+        Repo {
+            top: repo.top.clone(),
+            git_dir: repo.git_dir.clone(),
+            index: repo.index.clone(),
+        }
+    }
+
+    /// Someone else's snapshot of `key`, begun `ago` and still going.
+    fn plant_running(key: &str, ago: Duration, id: u64) {
+        let mut repos = lock_repos(gates());
+        let gate = repos.entry(key.to_string()).or_default();
+        gate.last = None;
+        gate.running = Some((Instant::now() - ago, id));
+    }
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(Instant::now() < until, "never: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
-    fn a_busy_repository_is_skipped_or_shared_never_queued() {
+    fn a_busy_repository_is_waited_for_a_moment_or_shared() {
         let repo = Scratch::repo("busy");
         repo.write("a.txt", "one\n");
         repo.commit_all("first");
@@ -2003,23 +2083,23 @@ mod tests {
             .unwrap();
         let key = repo_key(&located.top);
 
-        // Someone else's snapshot, started two seconds ago and still going.
-        {
-            let mut repos = lock_repos(gates());
-            let gate = repos.entry(key.clone()).or_default();
-            gate.last = None;
-            gate.running = Some((Instant::now() - Duration::from_secs(2), 900));
-        }
+        // Someone else's snapshot, started two seconds ago and never done: a
+        // start waits a moment for it, then goes without.
+        plant_running(&key, Duration::from_secs(2), 900);
         let started = Instant::now();
         let err = take(
             &located,
             SHARE_WINDOW,
-            Busy::Skip,
+            Busy::Start,
             started + SNAPSHOT_TIMEOUT,
         )
         .unwrap_err();
         assert_eq!(err, BUSY);
-        assert!(started.elapsed() < Duration::from_millis(500), "it waited");
+        assert!(started.elapsed() >= START_WAIT, "it didn't wait");
+        assert!(
+            started.elapsed() < SNAPSHOT_TIMEOUT,
+            "it waited past its moment"
+        );
         // Asked for, it waits — but never past its deadline.
         let err = take(
             &located,
@@ -2037,19 +2117,12 @@ mod tests {
             gate.running = Some((Instant::now(), 901));
         }
         let waiter = {
-            let top = located.top.clone();
-            let git_dir = located.git_dir.clone();
-            let index = located.index.clone();
+            let repo = same_repo(&located);
             std::thread::spawn(move || {
-                let repo = Repo {
-                    top,
-                    git_dir,
-                    index,
-                };
                 take(
                     &repo,
                     SHARE_WINDOW,
-                    Busy::Skip,
+                    Busy::Start,
                     Instant::now() + SNAPSHOT_TIMEOUT,
                 )
             })
@@ -2072,13 +2145,119 @@ mod tests {
         lock_repos(gates()).remove(&key);
     }
 
+    /// The live list of a running turn's files used to take a snapshot on
+    /// every status change; a start that found one running for more than a
+    /// second went without a checkpoint.
+    #[test]
+    fn a_start_waits_for_a_snapshot_already_running_and_takes_its_own() {
+        let repo = Scratch::repo("start-waits");
+        repo.write("a.txt", "one\n");
+        repo.commit_all("first");
+        let located = locate(&repo.0, Instant::now() + SNAPSHOT_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        let key = repo_key(&located.top);
+        let begun = Instant::now() - Duration::from_secs(3);
+        plant_running(&key, Duration::from_secs(3), 910);
+        let finisher = {
+            let key = key.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(Slot {
+                    key: &key,
+                    id: 910,
+                    started: begun,
+                    snapshot: Some(Snapshot {
+                        commit: "a".repeat(40),
+                        tree: "b".repeat(40),
+                        head: None,
+                    }),
+                });
+            })
+        };
+        let got = take(
+            &located,
+            SHARE_WINDOW,
+            Busy::Start,
+            Instant::now() + SNAPSHOT_TIMEOUT,
+        )
+        .unwrap();
+        finisher.join().unwrap();
+        // Not the old one, begun before this turn: a snapshot of its own.
+        assert_ne!(got.commit, "a".repeat(40));
+        assert_eq!(
+            repo.git(&["show", &format!("{}:a.txt", got.commit)]),
+            "one\n"
+        );
+        lock_repos(gates()).remove(&key);
+    }
+
+    #[test]
+    fn the_listing_gives_way_to_a_checkpoint_waiting_for_the_gate() {
+        let repo = Scratch::repo("listing");
+        repo.write("a.txt", "one\n");
+        repo.commit_all("first");
+        let located = locate(&repo.0, Instant::now() + SNAPSHOT_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        let key = repo_key(&located.top);
+        // Too old for even the list to count as its own.
+        let begun = Instant::now() - Duration::from_secs(10);
+        plant_running(&key, Duration::from_secs(10), 920);
+
+        // A turn's end waits for the gate…
+        let end = {
+            let repo = same_repo(&located);
+            std::thread::spawn(move || {
+                take(
+                    &repo,
+                    Duration::ZERO,
+                    Busy::Wait,
+                    Instant::now() + SNAPSHOT_TIMEOUT,
+                )
+            })
+        };
+        wait_until("the end waits", || {
+            lock_repos(gates())
+                .get(&key)
+                .is_some_and(|gate| gate.waiting > 0)
+        });
+        // …and the panel asks for its list meanwhile.
+        let listing = {
+            let repo = same_repo(&located);
+            std::thread::spawn(move || {
+                take(
+                    &repo,
+                    LISTING_FRESH,
+                    Busy::Listing,
+                    Instant::now() + SNAPSHOT_TIMEOUT,
+                )
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        // The old snapshot ends with nothing to share.
+        drop(Slot {
+            key: &key,
+            id: 920,
+            started: begun,
+            snapshot: None,
+        });
+        let ended = end.join().unwrap().unwrap();
+        let listed = listing.join().unwrap().unwrap();
+        // The end went first, and the list made do with its snapshot rather
+        // than taking another.
+        assert_eq!(listed.commit, ended.commit);
+        lock_repos(gates()).remove(&key);
+    }
+
     #[test]
     fn a_checkpoint_git_has_collected_says_so() {
         let repo = Scratch::repo("gone");
         repo.write("a.txt", "one\n");
         repo.commit_all("first");
-        let err = turn_files(repo.root(), "1234567".into(), Some("abcdef0".into())).unwrap_err();
+        let err =
+            turn_files(repo.root(), "1234567".into(), Some("abcdef0".into()), false).unwrap_err();
         assert!(err.contains("no longer"), "{err}");
-        assert!(turn_files(repo.root(), "--output=x".into(), None).is_err());
+        assert!(turn_files(repo.root(), "--output=x".into(), None, false).is_err());
     }
 }

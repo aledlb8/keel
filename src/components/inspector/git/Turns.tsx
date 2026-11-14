@@ -14,7 +14,7 @@
  * rather than pretending to tell them apart.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Bot, FileDiff, FileText, Undo2 } from "lucide-react";
 
 import { AgentMark } from "@/components/AgentMark";
@@ -42,6 +42,7 @@ import {
 } from "@/lib/turns";
 import { formatElapsed } from "@/lib/turnClock";
 import { useForegroundNow } from "@/lib/useForegroundNow";
+import { startForegroundClock } from "@/lib/windowFocus";
 import { cn } from "@/lib/utils";
 import type { CommitFile } from "@/lib/workspace";
 import { useKeel } from "@/state/store";
@@ -123,18 +124,50 @@ export function TurnsView() {
 
 // ---- One turn -------------------------------------------------------------------
 
-/** Read a turn's files: a finished one's once, a running one's while open and on every status change. */
-function useTurnFiles(turn: Turn, open: boolean): { files: TurnFiles | null; error: string | null } {
+/**
+ * How often an open running turn reads its files again. Each read is a
+ * snapshot of the whole work tree, through the same one-at-a-time gate as
+ * every turn's start and end checkpoints. Following every status change —
+ * every couple of seconds while an agent works — kept other agents' turns
+ * from getting checkpoints in a big repository.
+ */
+const LIVE_FILES_MS = 15_000;
+
+/** Whether an element is in view in its scroller; true where that can't be told. */
+function useInView(ref: RefObject<HTMLElement | null>, active: boolean): boolean {
+  const [inView, setInView] = useState(true);
+  useEffect(() => {
+    const element = ref.current;
+    if (!active || !element || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) =>
+      setInView(entries.some((entry) => entry.isIntersecting)),
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref, active]);
+  return inView;
+}
+
+/**
+ * Read a turn's files: a finished one's once; a running one's — or one whose
+ * end has no checkpoint — when it is opened, then every `LIVE_FILES_MS`
+ * while it stays open, on screen and in front.
+ */
+function useTurnFiles(turn: Turn, open: boolean, inView: boolean): { files: TurnFiles | null; error: string | null } {
   const root = useWorkspace((state) => state.root);
-  const git = useWorkspace((state) => state.git);
   const running = turn.endedAt === null || turn.end === null;
   const [state, setState] = useState<{ files: TurnFiles | null; error: string | null }>({
     files: null,
     error: null,
   });
-  const follow = running ? git : null;
+  const watching = running && open && inView;
+  const [tick, setTick] = useState(0);
   useEffect(() => {
-    if (!root || !turn.start || turn.pendingEnd || (running && !open)) return;
+    if (!watching) return;
+    return startForegroundClock(() => setTick((count) => count + 1), LIVE_FILES_MS);
+  }, [watching]);
+  useEffect(() => {
+    if (!root || !turn.start || turn.pendingEnd || (running && !watching)) return;
     let live = true;
     turnFiles(turn, root)
       .then((files) => live && setState({ files, error: null }))
@@ -143,7 +176,7 @@ function useTurnFiles(turn: Turn, open: boolean): { files: TurnFiles | null; err
       live = false;
     };
     // `turn` is replaced on every change to it; these are the parts that matter.
-  }, [root, turn.id, turn.start, turn.end, turn.endedAt, turn.pendingEnd, running, open, follow]);
+  }, [root, turn.id, turn.start, turn.end, turn.endedAt, turn.pendingEnd, running, watching, tick]);
   return state;
 }
 
@@ -172,7 +205,9 @@ function TurnItem({
     return null;
   }) ?? turn.title;
   const status = useKeel((state) => state.status[turn.paneId]);
-  const { files, error } = useTurnFiles(turn, open);
+  const card = useRef<HTMLDivElement | null>(null);
+  const inView = useInView(card, open);
+  const { files, error } = useTurnFiles(turn, open, inView);
   const running = turn.endedAt === null;
   const elapsed = formatElapsed(now - turn.startedAt);
   // Measured to now — still running, or ended without a checkpoint — its
@@ -244,7 +279,7 @@ function TurnItem({
         </span>
       </div>
       <Fold open={open}>
-        <div className="mx-[var(--keel-inset)] pr-1">
+        <div ref={card} className="mx-[var(--keel-inset)] pr-1">
           <TurnCard turn={turn} turns={turns} now={now} files={files} error={error} agentName={agent?.name ?? null} />
         </div>
       </Fold>

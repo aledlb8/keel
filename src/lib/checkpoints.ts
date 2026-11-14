@@ -60,9 +60,19 @@ export function checkpointRepo(root: string): Promise<string | null> {
   return invoke("checkpoint_repo", { root });
 }
 
-/** What changed from `base` to `rev`, or to the work tree now when `rev` is null. */
-export function checkpointFiles(root: string, base: string, rev: string | null): Promise<TurnFiles> {
-  return invoke("checkpoint_files", { root, base, rev });
+/**
+ * What changed from `base` to `rev`, or to the work tree now when `rev` is
+ * null. `listing` is for the panel's "so far" list of a running turn: its
+ * snapshot of now steps aside for any turn's checkpoint, and makes do with
+ * one taken in the last few seconds.
+ */
+export function checkpointFiles(
+  root: string,
+  base: string,
+  rev: string | null,
+  listing = false,
+): Promise<TurnFiles> {
+  return invoke("checkpoint_files", { root, base, rev, listing });
 }
 
 export function checkpointDiff(
