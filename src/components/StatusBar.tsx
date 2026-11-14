@@ -22,12 +22,15 @@
  * Subscription meters dock on the right, one chip per signed-in agent.
  */
 
-import { Grid2X2, Plus } from "lucide-react";
+import { ArrowUpRight, Grid2X2, Plus } from "lucide-react";
 
 import { assistantView } from "@/components/AssistantDialog";
+import { StatusDot } from "@/components/StatusDot";
 import { UsageMeter } from "@/components/UsageMeter";
 import { StatusLight, vpnView } from "@/components/VpnDialog";
 import { deckShortcutKeys, withShortcut } from "@/lib/keymap";
+import { mostUrgent, needsYouPhrase } from "@/lib/paneStatus";
+import { screenOfDeck } from "@/lib/screens";
 import { statusPlace } from "@/lib/statusPath";
 import { cn } from "@/lib/utils";
 import type { Deck, Project } from "@/lib/types";
@@ -126,6 +129,13 @@ function Place({ project, cwd }: { project: Project; cwd: string | null }) {
   );
 }
 
+/**
+ * A deck's number. A small status mark in its corner says one of its agents
+ * is waiting on you — asked something, stopped on an error, or finished
+ * unseen — in the same colours and shapes as everywhere else; the deck you
+ * are on does without, as in the sidebar. An arrow after the number says the
+ * deck is in a window of its own, which is where clicking it takes you.
+ */
 function DeckPill({
   deck,
   index,
@@ -137,21 +147,35 @@ function DeckPill({
   active: boolean;
   onSelect: () => void;
 }) {
+  // Primitive selections: the pill re-renders when its own mark changes, not
+  // on every status change anywhere, and the rest of the bar not at all.
+  const needs = useKeel((state) =>
+    mostUrgent(Object.keys(deck.panes).map((id) => state.status[id])),
+  );
+  const away = useKeel((state) => screenOfDeck(state.screens, deck.id) !== null);
   // The chord follows the keymap: deck jumping can be rebound, or unbound.
   const keys = deckShortcutKeys(index);
+  const mark = needs && !active ? needs : null;
+  const name = [
+    deck.name,
+    away ? "in its own window" : null,
+    mark ? `an agent ${needsYouPhrase(mark)}` : null,
+  ].filter(Boolean).join(" · ");
   return (
     <button
       type="button"
-      title={keys ? `${deck.name} (${keys})` : deck.name}
+      title={keys ? `${name} (${keys})` : name}
       onClick={onSelect}
       className={cn(
-        "h-[18px] min-w-[18px] rounded-chip px-1.5 text-small font-medium tabular-nums transition-colors",
+        "relative flex h-[18px] min-w-[18px] items-center justify-center gap-px rounded-chip px-1.5 text-small font-medium tabular-nums transition-colors",
         active
           ? "bg-veil-3 text-foreground shadow-[inset_0_1px_0_0_var(--keel-sheen)]"
           : "text-faint hover:bg-veil-2 hover:text-foreground",
       )}
     >
       {index + 1}
+      {away ? <ArrowUpRight aria-hidden className="-mr-0.5 size-2.5" /> : null}
+      {mark ? <StatusDot status={mark} className="absolute -right-0.5 -top-0.5" /> : null}
     </button>
   );
 }
