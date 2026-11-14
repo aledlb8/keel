@@ -16,12 +16,21 @@
 //!   write a temporary file beside it and rename it into place.
 //! - **The vendor refuses the refresh:** the sign-in really has expired.
 //!
+//! Each credential state gets one try. Keel remembers, per file and in memory
+//! only, an access token the vendor turned down after a renewal was tried for
+//! it — the refresh was refused, or the fresh token was turned down too — and
+//! does not spend a refresh token for that file again until the token on disk
+//! changes (the CLI signed in again, or renewed it). Without that, a login the
+//! vendor keeps refusing would rotate its pair on every poll.
+//!
 //! One Keel at a time renews a given file (a dev build often runs beside the
 //! installed one), through a lock file in the temp folder.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use reqwest::blocking::Client;
@@ -393,13 +402,51 @@ impl Drop for RenewLock {
     }
 }
 
-enum Refusal {
+/// Access tokens a renewal could not get past, by sign-in file, as hashes.
+static REFUSED: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
+
+fn refused_map() -> std::sync::MutexGuard<'static, HashMap<PathBuf, u64>> {
+    REFUSED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn token_hash(token: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    token.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Renewing did not get `access` (the token in `path`) accepted: the refresh
+/// was refused, or its fresh replacement was turned down as well. Keel will
+/// not try again for this file until its token changes.
+pub(super) fn remember_refused(path: &Path, access: &str) {
+    refused_map().insert(path.to_path_buf(), token_hash(access));
+}
+
+/// Whether `access`, the token in `path` now, already had its one try. A
+/// different token there means the file changed, and the memory is dropped.
+pub(super) fn already_refused(path: &Path, access: &str) -> bool {
+    let mut map = refused_map();
+    match map.get(path) {
+        Some(hash) if *hash == token_hash(access) => true,
+        Some(_) => {
+            map.remove(path);
+            false
+        }
+        None => false,
+    }
+}
+
+pub(super) enum Refusal {
     /// The vendor turned the refresh token down: the sign-in has expired.
     Refused,
     Failed(String),
 }
 
-fn request_refresh(cli: Cli, client: &Client, refresh: &str) -> Result<Value, Refusal> {
+/// Ask the vendor for a fresh pair. `renew` takes this as a parameter so the
+/// rules around it can be tested without reaching any vendor.
+pub(super) fn request_refresh(cli: Cli, client: &Client, refresh: &str) -> Result<Value, Refusal> {
     let request = match cli {
         Cli::Claude => client.post(CLAUDE_REFRESH_URL).json(&json!({
             "grant_type": "refresh_token",
@@ -427,10 +474,17 @@ fn request_refresh(cli: Cli, client: &Client, refresh: &str) -> Result<Value, Re
         .send()
         .map_err(|_| Refusal::Failed(UNREACHABLE.into()))?;
     let status = response.status().as_u16();
-    let value = response.json::<Value>().unwrap_or(Value::Null);
+    refresh_answer(status, response.json::<Value>().unwrap_or(Value::Null))
+}
+
+fn refresh_answer(status: u16, value: Value) -> Result<Value, Refusal> {
     match status {
         200..=299 => Ok(value),
-        400 | 401 | 403 => Err(Refusal::Refused),
+        // How token endpoints say the refresh token is dead (invalid_grant)
+        // or not theirs. A 403 is more often bot protection in front of
+        // them — usage requests go through Keel's tunnel — and says nothing
+        // about the sign-in.
+        400 | 401 => Err(Refusal::Refused),
         _ => Err(Refusal::Failed(http_message(status))),
     }
 }
@@ -439,13 +493,13 @@ fn request_refresh(cli: Cli, client: &Client, refresh: &str) -> Result<Value, Re
 ///
 /// `rejected` is a token the vendor just turned down although its recorded
 /// expiry had not passed; without one, a token on disk that has not expired is
-/// taken as good.
+/// taken as good. `request` asks the vendor (`request_refresh`).
 pub(super) fn renew(
     cli: Cli,
-    client: &Client,
     path: &Path,
     name: &str,
     rejected: Option<&str>,
+    request: &dyn Fn(&str) -> Result<Value, Refusal>,
 ) -> Result<String, String> {
     let Some(_lock) = RenewLock::take(path) else {
         return Err(format!(
@@ -460,10 +514,17 @@ pub(super) fn renew(
     if !current.expired(now) && Some(current.access.as_str()) != rejected {
         return Ok(current.access);
     }
+    // This very token already had its one try: wait for the file to change.
+    if already_refused(path, &current.access) {
+        return Err(expired_message(name));
+    }
     let spent = current.refresh.ok_or_else(|| expired_message(name))?;
-    let value = match request_refresh(cli, client, &spent) {
+    let value = match request(&spent) {
         Ok(value) => value,
-        Err(Refusal::Refused) => return Err(expired_message(name)),
+        Err(Refusal::Refused) => {
+            remember_refused(path, &current.access);
+            return Err(expired_message(name));
+        }
         Err(Refusal::Failed(reason)) => return Err(reason),
     };
     let now = now_ms();
@@ -760,12 +821,45 @@ mod tests {
             &json!({ "default": { "key": "renewed-by-grok", "refresh_token": "r", "expires_at": rfc3339(now_ms() + HOUR) } }),
         );
         let before = fingerprint(&path);
-        // No request should be made; if one were, it could not reach a vendor.
-        let client = super::super::tests::offline_client();
-        let token = renew(Cli::Grok, &client, &path, "Grok", None).unwrap();
+        // No request may be made.
+        let token = renew(Cli::Grok, &path, "Grok", None, &|_| {
+            panic!("the refresh token was spent")
+        })
+        .unwrap();
         assert_eq!(token, "renewed-by-grok");
         assert_eq!(fingerprint(&path), before);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn only_a_dead_refresh_token_counts_as_refused() {
+        assert!(matches!(
+            refresh_answer(400, json!({ "error": "invalid_grant" })),
+            Err(Refusal::Refused)
+        ));
+        assert!(matches!(
+            refresh_answer(401, Value::Null),
+            Err(Refusal::Refused)
+        ));
+        // Bot protection in front of the endpoint is not the sign-in expiring.
+        assert!(matches!(
+            refresh_answer(403, Value::Null),
+            Err(Refusal::Failed(reason)) if reason.contains("HTTP 403")
+        ));
+        assert!(matches!(refresh_answer(200, json!({})), Ok(_)));
+    }
+
+    #[test]
+    fn a_refused_token_is_remembered_until_the_file_changes() {
+        let path = scratch("refused").join("auth.json");
+        assert!(!already_refused(&path, "a"));
+        remember_refused(&path, "a");
+        assert!(already_refused(&path, "a"));
+        assert!(already_refused(&path, "a"));
+        // Another token there: the CLI signed in again, so it gets its try.
+        assert!(!already_refused(&path, "b"));
+        assert!(!already_refused(&path, "a"));
+        fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 
     #[test]

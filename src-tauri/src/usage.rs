@@ -19,6 +19,12 @@
 //!   writing the expiry with the tokens, and replacing the file atomically;
 //! - if the vendor refuses the refresh, the sign-in really has expired.
 //!
+//! Only a 401 from a usage request means the token is not accepted; any other
+//! refusal (a 403 from an account without access, or from bot protection in
+//! front of the service) is reported as it is and never leads to a renewal.
+//! A token turned down after renewing gets no second renewal until the file
+//! changes (see `renew`).
+//!
 //! Gemini's Google sign-in does not rotate its refresh token, so Keel gets
 //! itself a short-lived access token from it, in memory only; that file is
 //! never touched.
@@ -145,15 +151,28 @@ enum Call<T> {
     Failed(String),
 }
 
+/// A usage request that did not answer 200. Only a 401 says the token is not
+/// accepted, and only that may lead to a renewal. A 403 is a refusal of
+/// something else — an account without access to its usage, or bot
+/// protection in front of the service (usage requests go through Keel's
+/// tunnel) — and renewing would spend the refresh token for nothing.
+fn denied<T>(status: u16) -> Call<T> {
+    match status {
+        401 => Call::Unauthorized,
+        _ => Call::Failed(http_message(status)),
+    }
+}
+
 /// Run a usage request with a working token: the CLI's own while it is good;
 /// for an idle login whose token has expired, one Keel renewed; and never a
 /// renewal while that login's CLI is running (see the module comment).
+/// `refresh` asks the vendor for a fresh pair (`renew::request_refresh`).
 fn with_sign_in<T>(
     cli: renew::Cli,
-    client: &Client,
     home: &Path,
     creds: &Creds,
     query: &UsageAgentQuery,
+    refresh: &dyn Fn(&str) -> Result<Value, renew::Refusal>,
     mut call: impl FnMut(&str) -> Call<T>,
 ) -> Result<T, String> {
     use renew::SignIn;
@@ -164,19 +183,24 @@ fn with_sign_in<T>(
         SignIn::Use => creds.access.clone(),
         SignIn::Wait => return Err(renew::waiting_message(name)),
         SignIn::Expired => return Err(expired_message(name)),
-        SignIn::Renew => renew::renew(cli, client, &path, name, None)?,
+        SignIn::Renew => renew::renew(cli, &path, name, None, refresh)?,
     };
     let mut renewed = token != creds.access;
     loop {
         match call(&token) {
             Call::Done(value) => return Ok(value),
             Call::Failed(reason) => return Err(reason),
-            Call::Unauthorized if renewed => return Err(expired_message(name)),
+            // A fresh token turned down too: renewing again would only rotate
+            // the pair once more. Not until the file changes.
+            Call::Unauthorized if renewed => {
+                renew::remember_refused(&path, &token);
+                return Err(expired_message(name));
+            }
             // Turned down before its recorded expiry: treat it as expired.
             Call::Unauthorized => match renew::sign_in(true, query.running, can_renew) {
                 SignIn::Wait => return Err(renew::waiting_message(name)),
                 SignIn::Renew => {
-                    token = renew::renew(cli, client, &path, name, Some(&token))?;
+                    token = renew::renew(cli, &path, name, Some(&token), refresh)?;
                     renewed = true;
                 }
                 SignIn::Use | SignIn::Expired => return Err(expired_message(name)),
@@ -201,6 +225,7 @@ fn expired_message(name: &str) -> String {
 
 fn http_message(status: u16) -> String {
     match status {
+        403 => format!("Couldn't read usage for this login (HTTP {status})."),
         429 => "Too many usage checks. Trying again shortly.".into(),
         500..=599 => format!("The usage service is having trouble (HTTP {status})."),
         _ => format!("Usage check failed (HTTP {status})."),
@@ -853,16 +878,17 @@ fn claude_call(client: &Client, token: &str, query: &UsageAgentQuery) -> Call<Ag
             Some(usage) => Call::Done(usage),
             None => Call::Failed("Claude's answer had no usage windows in it.".into()),
         },
-        Ok((401, _)) => Call::Unauthorized,
-        Ok((status, _)) => Call::Failed(http_message(status)),
+        Ok((status, _)) => denied(status),
         Err(_) => Call::Failed(UNREACHABLE.into()),
     }
 }
 
 fn fetch_claude(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
+    let cli = renew::Cli::Claude;
+    let refresh = |token: &str| renew::request_refresh(cli, client, token);
     let failure = match claude_creds(home) {
         Some(creds) => {
-            match with_sign_in(renew::Cli::Claude, client, home, &creds, query, |token| {
+            match with_sign_in(cli, home, &creds, query, &refresh, |token| {
                 claude_call(client, token, query)
             }) {
                 Ok(usage) => return Some(usage),
@@ -928,15 +954,16 @@ fn codex_call(
             let (plan, windows) = parse_codex_usage(&value);
             Call::Done(ok(query, plan, windows))
         }
-        Ok((401, _)) => Call::Unauthorized,
-        Ok((status, _)) => Call::Failed(http_message(status)),
+        Ok((status, _)) => denied(status),
         Err(_) => Call::Failed(UNREACHABLE.into()),
     }
 }
 
 fn fetch_codex(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
     let creds = codex_creds(home)?;
-    match with_sign_in(renew::Cli::Codex, client, home, &creds, query, |token| {
+    let cli = renew::Cli::Codex;
+    let refresh = |token: &str| renew::request_refresh(cli, client, token);
+    match with_sign_in(cli, home, &creds, query, &refresh, |token| {
         codex_call(client, token, &creds.extra, query)
     }) {
         Ok(usage) => usage,
@@ -1059,9 +1086,10 @@ fn gemini_quota(
         &headers,
         Some(&quota_body),
     ) {
-        // No quota buckets is nothing to meter.
+        // No quota buckets is nothing to meter. A 403 is not the token (see
+        // `denied`).
         Ok((200, quota)) => Ok(ok(query, plan, parse_gemini_quota(&quota))),
-        Ok((401 | 403, _)) => Err(Denied::Auth),
+        Ok((401, _)) => Err(Denied::Auth),
         Ok((status, _)) => Err(Denied::Other(http_message(status))),
         Err(_) => Err(Denied::Other(UNREACHABLE.into())),
     }
@@ -1150,15 +1178,18 @@ fn grok_call(client: &Client, token: &str, query: &UsageAgentQuery) -> Call<Opti
             // No billing windows is nothing to meter.
             Call::Done(ok(query, plan, windows))
         }
-        Ok((401 | 403, _)) => Call::Unauthorized,
-        Ok((status, _)) => Call::Failed(http_message(status)),
+        // Grok's billing call answers 403 for an account without billing
+        // access, and bot protection can too; neither is the token.
+        Ok((status, _)) => denied(status),
         Err(_) => Call::Failed(UNREACHABLE.into()),
     }
 }
 
 fn fetch_grok(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
     let creds = grok_creds(home)?;
-    match with_sign_in(renew::Cli::Grok, client, home, &creds, query, |token| {
+    let cli = renew::Cli::Grok;
+    let refresh = |token: &str| renew::request_refresh(cli, client, token);
+    match with_sign_in(cli, home, &creds, query, &refresh, |token| {
         grok_call(client, token, query)
     }) {
         Ok(usage) => usage,
@@ -1623,6 +1654,144 @@ pub(crate) mod tests {
             assert_eq!(fingerprint(&file), before, "{name}");
             fs::remove_dir_all(&dir).ok();
         }
+    }
+
+    /// A stand-in for a vendor's token endpoint that counts what it is asked.
+    struct Vendor {
+        asked: std::cell::Cell<u32>,
+        answer: Box<dyn Fn(u32) -> Result<Value, renew::Refusal>>,
+    }
+
+    impl Vendor {
+        fn new(answer: impl Fn(u32) -> Result<Value, renew::Refusal> + 'static) -> Self {
+            Self {
+                asked: std::cell::Cell::new(0),
+                answer: Box::new(answer),
+            }
+        }
+
+        fn refresh(&self, _token: &str) -> Result<Value, renew::Refusal> {
+            let n = self.asked.get() + 1;
+            self.asked.set(n);
+            (self.answer)(n)
+        }
+    }
+
+    fn poll<T>(
+        cli: renew::Cli,
+        home: &Path,
+        vendor: &Vendor,
+        call: impl FnMut(&str) -> Call<T>,
+    ) -> Result<T, String> {
+        let creds = Creds::from_file(cli, home).expect("creds");
+        let query = sample_query(match cli {
+            renew::Cli::Claude => "Claude",
+            renew::Cli::Codex => "Codex",
+            renew::Cli::Grok => "Grok",
+        });
+        with_sign_in(
+            cli,
+            home,
+            &creds,
+            &query,
+            &|token| vendor.refresh(token),
+            call,
+        )
+    }
+
+    const LATER_MS: u64 = 4_000_000_000_000;
+
+    #[test]
+    fn a_refusal_that_is_not_about_the_token_never_spends_it() {
+        // Grok's billing call refused the account (or bot protection did):
+        // not a reason to renew, and not an expired sign-in either.
+        let dir = scratch_dir("forbidden");
+        let file = dir.join("auth.json");
+        write_json(
+            &file,
+            &json!({ "default": { "key": "good", "refresh_token": "r", "expires_at": rfc3339_ms(LATER_MS) } }),
+        );
+        let before = fingerprint(&file);
+        let vendor = Vendor::new(|_| panic!("the refresh token was spent"));
+        for _ in 0..3 {
+            let result = poll(renew::Cli::Grok, &dir, &vendor, |_| denied::<()>(403));
+            assert_eq!(
+                result.unwrap_err(),
+                "Couldn't read usage for this login (HTTP 403)."
+            );
+        }
+        assert_eq!(vendor.asked.get(), 0);
+        assert_eq!(fingerprint(&file), before);
+        assert!(matches!(denied::<()>(401), Call::Unauthorized));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_token_turned_down_after_renewing_is_renewed_once_until_the_file_changes() {
+        let dir = scratch_dir("turned-down");
+        let file = dir.join(".credentials.json");
+        // Good for another half hour by its own record.
+        let signed_in = |access: &str, refresh: &str| json!({ "claudeAiOauth": { "accessToken": access, "refreshToken": refresh, "expiresAt": now_ms() + 1_800_000 } });
+        write_json(&file, &signed_in("a1", "r1"));
+        let vendor = Vendor::new(|n| {
+            Ok(
+                json!({ "access_token": format!("fresh-{n}"), "refresh_token": format!("rot-{n}"), "expires_in": 3600 }),
+            )
+        });
+        // The service turns every token down.
+        let refused = |_: &str| Call::<()>::Unauthorized;
+        let expired = "Sign-in expired. Run Claude to renew it.";
+        assert_eq!(
+            poll(renew::Cli::Claude, &dir, &vendor, refused).unwrap_err(),
+            expired
+        );
+        assert_eq!(vendor.asked.get(), 1);
+        let after_first = fingerprint(&file);
+        for _ in 0..3 {
+            assert_eq!(
+                poll(renew::Cli::Claude, &dir, &vendor, refused).unwrap_err(),
+                expired
+            );
+        }
+        assert_eq!(vendor.asked.get(), 1, "renewed again with nothing changed");
+        assert_eq!(fingerprint(&file), after_first);
+        // The CLI signs in again: that new state gets its one try.
+        write_json(&file, &signed_in("a2", "r2"));
+        assert_eq!(
+            poll(renew::Cli::Claude, &dir, &vendor, refused).unwrap_err(),
+            expired
+        );
+        assert_eq!(vendor.asked.get(), 2);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_refresh_the_vendor_refused_is_not_tried_again_with_the_same_token() {
+        for (dir, file, name) in expired_logins("refused", true) {
+            let cli = match name {
+                "Claude" => renew::Cli::Claude,
+                "Grok" => renew::Cli::Grok,
+                _ => renew::Cli::Codex,
+            };
+            let vendor = Vendor::new(|_| Err(renew::Refusal::Refused));
+            let before = fingerprint(&file);
+            for _ in 0..3 {
+                let result = poll(cli, &dir, &vendor, |_| -> Call<()> {
+                    panic!("an expired token was used")
+                });
+                assert_eq!(
+                    result.unwrap_err(),
+                    format!("Sign-in expired. Run {name} to renew it.")
+                );
+            }
+            assert_eq!(vendor.asked.get(), 1, "{name}");
+            assert_eq!(fingerprint(&file), before, "{name}");
+            fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    fn rfc3339_ms(ms: u64) -> String {
+        renew::rfc3339(ms)
     }
 
     #[test]
