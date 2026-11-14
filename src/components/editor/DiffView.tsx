@@ -54,9 +54,12 @@ import type { ChangeHunk, ChangeSource } from "@/lib/agentMessage";
 import { ask } from "@/lib/ask";
 import { bindingFor, matchesBinding, withShortcut } from "@/lib/keymap";
 import { scrollMotion } from "@/lib/motion";
+import { turnChangeSource, turnOfDiff } from "@/lib/turns";
 import { cn } from "@/lib/utils";
 import { FULL_CONTEXT, type DiffLine, type GitDiff, type LineAction, type LineSelection } from "@/lib/workspace";
 import { openSendToAgent, projectAt } from "@/state/steer";
+import { useKeel } from "@/state/store";
+import { useTurns } from "@/state/turns";
 import { useWorkspace, type EditorTab } from "@/state/workspace";
 
 import { highlightHunks, syntaxStyle } from "./diffSyntax";
@@ -205,6 +208,10 @@ export function DiffBody({
   const layout = useWorkspace((state) => state.diffLayout);
   const context = useWorkspace((state) => state.diffContext);
   const busy = useWorkspace((state) => state.busy);
+  const turn = useTurns((state) => (tab.base ? turnOfDiff(state.turns, tab.base, tab.rev) : undefined));
+  const turnAgent = useKeel((state) =>
+    turn ? (state.agents.find((item) => item.id === turn.agentId)?.name ?? null) : null,
+  );
   const [selection, setSelection] = useState<Set<string>>(() => new Set());
   const [current, setCurrent] = useState<number | null>(null);
   const anchor = useRef<{ hunk: number; line: number } | null>(null);
@@ -270,9 +277,18 @@ export function DiffBody({
   };
 
   // "Send to agent": a hunk, the lines picked, or the whole file's changes,
-  // as they are here — which need not be what is on disk.
+  // as they are here — which need not be what is on disk. A turn's diff is
+  // named by whose turn it was and when: its checkpoints are Keel's, and an
+  // agent handed one would read everything uncommitted as the turn.
   const changeSource: ChangeSource =
-    source ?? (tab.rev ? { kind: "commit", rev: tab.rev } : tab.staged ? { kind: "staged" } : { kind: "working" });
+    source ??
+    (tab.base
+      ? turnChangeSource(turn, turnAgent, tab.rev)
+      : tab.rev
+        ? { kind: "commit", rev: tab.rev }
+        : tab.staged
+          ? { kind: "staged" }
+          : { kind: "working" });
   const sendChange = (hunks: ChangeHunk[], whole = false) =>
     openSendToAgent(
       projectAt(workspace().root),

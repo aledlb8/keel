@@ -21,6 +21,7 @@ import {
   SHARED_TURN,
   sharers,
   totals,
+  turnChangeSource,
   turnDiffRef,
   turnEdges,
   turnId,
@@ -296,6 +297,29 @@ describe("turnDiffRef", () => {
     assert.equal(turnOfDiff([done, running], "a".repeat(40), "b".repeat(40)), done);
     assert.equal(turnOfDiff([done, running], "d".repeat(40), undefined), running);
     assert.equal(turnOfDiff([done], "e".repeat(40), undefined), undefined);
+  });
+});
+
+describe("turnChangeSource", () => {
+  it("tells a turn's diff by agent and time, to its end or to now", () => {
+    const done = turnChangeSource(turn("one", 0), "Claude", "b".repeat(40));
+    assert.equal(done.kind, "turn");
+    if (done.kind !== "turn") return;
+    assert.equal(done.agent, "Claude");
+    assert.equal(done.untilNow, false);
+    assert.ok(done.from && done.to);
+    assert.ok(!JSON.stringify(done).includes("a".repeat(7)), "no checkpoint id");
+
+    const live = turnChangeSource(turn("one", 0, { endedAt: null, end: null }), "Claude", undefined);
+    assert.ok(live.kind === "turn" && live.untilNow && live.from && live.to === null);
+
+    assert.deepEqual(turnChangeSource(undefined, null, "b".repeat(40)), {
+      kind: "turn",
+      agent: null,
+      from: null,
+      to: null,
+      untilNow: false,
+    });
   });
 });
 

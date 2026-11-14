@@ -96,6 +96,34 @@ describe("refLabel", () => {
     );
   });
 
+  it("names a turn's change by whose turn and when, never by checkpoint", () => {
+    const change: AgentRef = {
+      kind: "change",
+      rel: "src/t.ts",
+      source: { kind: "turn", agent: "Claude", from: "14:02", to: "14:09", untilNow: false },
+      hunks: [{ lines: HUNK }],
+    };
+    assert.equal(refLabel(change, AT_ROOT), "src/t.ts:120-123 (change Claude made in one turn, 14:02 to 14:09)");
+    assert.equal(
+      refLabel({ ...change, whole: true }, AT_ROOT),
+      "src/t.ts (changes Claude made in one turn, 14:02 to 14:09)",
+    );
+    // Running, or its end never recorded: the diff runs to now, and says so.
+    assert.equal(
+      refLabel({ ...change, source: { kind: "turn", agent: "Codex", from: "9:15", to: null, untilNow: true } }, AT_ROOT),
+      "src/t.ts:120-123 (change since Codex's turn began at 9:15)",
+    );
+    // A turn from before a restart is no longer known by name.
+    assert.equal(
+      refLabel({ ...change, source: { kind: "turn", agent: null, from: null, to: null, untilNow: false } }, AT_ROOT),
+      "src/t.ts:120-123 (change an agent made in one turn)",
+    );
+    assert.equal(
+      refLabel({ ...change, source: { kind: "turn", agent: null, from: null, to: null, untilNow: true } }, AT_ROOT),
+      "src/t.ts:120-123 (change since an agent's turn began)",
+    );
+  });
+
   it("says where removed lines were when nothing of them is left", () => {
     const removed: AgentRef = {
       kind: "change",

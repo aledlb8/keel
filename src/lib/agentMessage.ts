@@ -24,6 +24,15 @@ export type ChangeSource =
   | { kind: "working" }
   | { kind: "staged" }
   | { kind: "commit"; rev: string }
+  /**
+   * What happened to a file during one agent turn: start to end, or start
+   * to now (`untilNow`) while it runs or when its end has no checkpoint. Told
+   * by agent and clock time, never by checkpoint: those commits are Keel's,
+   * and `git show` of one shows everything uncommitted, not the turn.
+   * `from` and `to` are times as the clock reads them; null when the turn is
+   * no longer known (one from before a restart).
+   */
+  | { kind: "turn"; agent: string | null; from: string | null; to: string | null; untilNow: boolean }
   /** Unsaved edits in the editor against the file on disk. */
   | { kind: "unsaved" };
 
@@ -108,9 +117,25 @@ function sourceWords(source: ChangeSource, many: boolean): string {
       return `staged change${s}`;
     case "commit":
       return `change${s} from commit ${source.rev.slice(0, 7)}`;
+    case "turn":
+      return turnWords(source, s);
     case "unsaved":
       return `unsaved edit${s}`;
   }
+}
+
+/** "changes Claude made in one turn, 14:02 to 14:09", "change since Codex's turn began at 9:15". */
+function turnWords(source: Extract<ChangeSource, { kind: "turn" }>, s: string): string {
+  const whose = source.agent ? `${source.agent}'s` : "an agent's";
+  if (source.untilNow) {
+    return source.from
+      ? `change${s} since ${whose} turn began at ${source.from}`
+      : `change${s} since ${whose} turn began`;
+  }
+  const who = source.agent ?? "an agent";
+  return source.from && source.to
+    ? `change${s} ${who} made in one turn, ${source.from} to ${source.to}`
+    : `change${s} ${who} made in one turn`;
 }
 
 function span(from: number, to: number): string {

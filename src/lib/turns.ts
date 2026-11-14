@@ -10,6 +10,7 @@
  * undo the other agent's work as well — is refused.
  */
 
+import type { ChangeSource } from "./agentMessage.ts";
 import { formatElapsed } from "./turnClock.ts";
 import type { EditorRef } from "./types.ts";
 import type { CommitFile } from "./workspace.ts";
@@ -291,6 +292,26 @@ export function turnLength(turn: Turn, now: number): string {
 
 function clock(at: number): string {
   return new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+/**
+ * How "Send to agent" names a change from a turn's diff: whose turn and when,
+ * start to end — or since its start, for a diff that runs to now.
+ */
+export function turnChangeSource(
+  turn: Turn | undefined,
+  agent: string | null,
+  rev: string | null | undefined,
+): ChangeSource {
+  const untilNow = !rev;
+  if (!turn) return { kind: "turn", agent: null, from: null, to: null, untilNow };
+  return {
+    kind: "turn",
+    agent,
+    from: clock(turn.startedAt),
+    to: !untilNow && turn.endedAt !== null ? clock(turn.endedAt) : null,
+    untilNow,
+  };
 }
 
 /** "14:02 – 14:09", or "14:02 – now" while it runs or when its end has no checkpoint. */
