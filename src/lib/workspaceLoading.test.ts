@@ -241,6 +241,20 @@ it("does not write a truncated file and skips a generic save error", async () =>
   assert.deepEqual(writes, []);
 });
 
+it("never writes a file that isn't UTF-8 back over itself", async () => {
+  const writes: string[] = [];
+  ipc({
+    workspace_read: () => ({ ...contents, lossy: true, text: "caf�" }),
+    workspace_write: () => {
+      writes.push("workspace_write");
+    },
+  });
+  await state().openFile("latin1.txt");
+  state().setBuffer(fileTabId("latin1.txt"), "café");
+  await state().saveTab(fileTabId("latin1.txt"));
+  assert.deepEqual(writes, []);
+});
+
 it("passes the snapshot mtime when saving and stores the new one", async () => {
   const writes: Record<string, unknown>[] = [];
   ipc({

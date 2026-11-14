@@ -31,7 +31,7 @@ import { languageFor } from "@/components/editor/language";
 import { keelEditorTheme } from "@/components/editor/theme";
 import { fromStore, syncTransaction } from "@/lib/editorSync";
 import { registerEditorView } from "@/lib/editorViews";
-import { gitBase } from "@/lib/workspace";
+import { gitBase, readOnlyContents } from "@/lib/workspace";
 import { useWorkspace } from "@/state/workspace";
 
 function editorLock(readOnly: boolean) {
@@ -56,8 +56,7 @@ export function CodeEditor({
     if (!host) return;
 
     const state = useWorkspace.getState();
-    const snapshot = state.snapshots[id];
-    let readOnly = Boolean(snapshot?.binary || snapshot?.truncated);
+    let readOnly = readOnlyContents(state.snapshots[id]);
     const language = languageFor(rel);
     const lock = new Compartment();
     /** The buffer as this surface last wrote or received it. */
@@ -132,8 +131,7 @@ export function CodeEditor({
     // Another pane showing this file typed into it, or the file was read from
     // disk again. Only what differs is replaced (see editorSync.ts).
     const unsubscribe = useWorkspace.subscribe((next, previous) => {
-      const snap = next.snapshots[id];
-      const nextReadOnly = Boolean(snap?.binary || snap?.truncated);
+      const nextReadOnly = readOnlyContents(next.snapshots[id]);
       if (nextReadOnly !== readOnly) {
         readOnly = nextReadOnly;
         view.dispatch({ effects: lock.reconfigure(editorLock(readOnly)) });

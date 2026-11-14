@@ -17,6 +17,16 @@ export interface FileContents {
   mtimeMs: number;
   /** What a binary file's first bytes say it is: `image`, `sqlite`, … */
   format?: string | null;
+  /**
+   * Text that isn't UTF-8: `text` has U+FFFD where bytes couldn't be read, so
+   * the file opens read-only — saving would write those stand-ins back.
+   */
+  lossy?: boolean;
+}
+
+/** A file the editor shows but must not let you change. */
+export function readOnlyContents(contents: FileContents | undefined): boolean {
+  return Boolean(contents?.binary || contents?.truncated || contents?.lossy);
 }
 
 /**

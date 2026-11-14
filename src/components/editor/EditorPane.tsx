@@ -483,6 +483,7 @@ export function EditorBody({
             tab={active}
             id={id}
             truncated={Boolean(snapshot?.truncated && !snapshot.binary)}
+            lossy={Boolean(snapshot?.lossy && !snapshot.binary && !snapshot.truncated)}
             stats={active.kind === "diff" && diff ? diffStats(diff) : null}
             preview={known && !loading && !error ? preview : null}
           />
@@ -538,12 +539,15 @@ function PathBar({
   tab,
   id,
   truncated,
+  lossy,
   stats,
   preview,
 }: {
   tab: EditorRef;
   id: string;
   truncated: boolean;
+  /** Not UTF-8: shown as best it reads, and not editable. */
+  lossy: boolean;
   stats: { added: number; removed: number } | null;
   preview: PreviewState | null;
 }) {
@@ -578,6 +582,14 @@ function PathBar({
         {truncated ? (
           <span className="text-faint">Showing the start of a large file</span>
         ) : null}
+        {lossy ? (
+          <span
+            className="text-faint"
+            title="This file isn't UTF-8 text. Characters Keel can't read show as �, and saving would write those over the real ones, so editing is off."
+          >
+            Read-only: not UTF-8 text
+          </span>
+        ) : null}
         {preview ? (
           <PreviewControls preview={preview} />
         ) : tab.kind === "diff" ? (
@@ -592,7 +604,7 @@ function PathBar({
               {tab.rev ? tab.rev.slice(0, 7) : tab.staged ? "Staged" : "Working tree"}
             </span>
           </>
-        ) : dirty && !truncated ? (
+        ) : lossy ? null : dirty && !truncated ? (
           <>
             <span className="text-faint">Unsaved</span>
             <button

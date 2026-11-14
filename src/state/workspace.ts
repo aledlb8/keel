@@ -1775,7 +1775,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     if (!root || !tab || tab.kind !== "file") return;
     const snapshot = state.snapshots[id];
     if (!snapshot || state.editorLoading[id] || state.editorErrors[id]) return;
-    if (snapshot.binary || snapshot.truncated) return;
+    // Binary, cut short or not UTF-8: what the editor shows is not the file.
+    if (api.readOnlyContents(snapshot)) return;
     const edited = state.buffers[id] ?? "";
     // The file's own line endings go back on: the buffer only ever has "\n".
     const written = restoreLineEndings(edited, snapshot.text);

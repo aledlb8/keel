@@ -40,6 +40,10 @@ pub struct FileContents {
     /// What a binary file looks like it is (`image`, `sqlite`, …), from its
     /// first bytes. `None` for text and for binary nothing recognises.
     pub format: Option<&'static str>,
+    /// Text that is not UTF-8. `text` shows what could be read, with U+FFFD
+    /// standing in for the rest, so it is for reading only: saving would write
+    /// those stand-ins over the bytes they replaced.
+    pub lossy: bool,
 }
 
 fn mtime_ms(meta: &fs::Metadata) -> u64 {
@@ -216,6 +220,7 @@ fn workspace_read_blocking(root: String, rel: String) -> Result<FileContents, St
         size,
         mtime_ms,
         format,
+        lossy: false,
     };
     let file = fs::File::open(&path).map_err(|err| err.to_string())?;
     let mut reader = file.take(MAX_READ);
@@ -236,7 +241,7 @@ fn workspace_read_blocking(root: String, rel: String) -> Result<FileContents, St
     if looks_binary(&bytes) {
         return Ok(binary(format));
     }
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let (text, lossy) = decode_text(bytes, size > MAX_READ);
     Ok(FileContents {
         text,
         binary: false,
@@ -244,7 +249,26 @@ fn workspace_read_blocking(root: String, rel: String) -> Result<FileContents, St
         size,
         mtime_ms,
         format: None,
+        lossy,
     })
+}
+
+/// Text as UTF-8, and whether some of it was not. A file cut short at
+/// [`MAX_READ`] can stop halfway through a character; that is the cut, not
+/// another encoding, so the partial character is dropped instead.
+fn decode_text(bytes: Vec<u8>, truncated: bool) -> (String, bool) {
+    match String::from_utf8(bytes) {
+        Ok(text) => (text, false),
+        Err(err) => {
+            let cause = err.utf8_error();
+            if truncated && cause.error_len().is_none() {
+                let mut bytes = err.into_bytes();
+                bytes.truncate(cause.valid_up_to());
+                return (String::from_utf8(bytes).unwrap_or_default(), false);
+            }
+            (String::from_utf8_lossy(err.as_bytes()).into_owned(), true)
+        }
+    }
 }
 
 #[tauri::command]
@@ -279,6 +303,13 @@ fn workspace_write_blocking(
             if mtime_ms(&meta) != expected {
                 return Err("This file changed on disk. Reload it before saving.".into());
             }
+        }
+        // The editor shows such a file with stand-ins for what it couldn't
+        // read; saving would write those over the real bytes. The same rule
+        // as search and replace (`grep::replace_in_file`).
+        let current = fs::read(&path).map_err(|err| err.to_string())?;
+        if std::str::from_utf8(&current).is_err() {
+            return Err("This file isn't UTF-8 text, so it can't be saved from the editor.".into());
         }
     }
     write_atomic(&path, &contents)?;
@@ -656,6 +687,41 @@ mod tests {
         let text = block_read(&root, "BM.txt").expect("text");
         assert_eq!((text.binary, text.format), (false, None));
         assert!(text.text.starts_with("BM is"));
+    }
+
+    #[test]
+    fn text_that_is_not_utf8_reads_as_lossy_and_is_never_saved_over() {
+        let dir = Scratch::new("latin1");
+        // "café" in Latin-1: the é is one byte UTF-8 can't read.
+        let latin1 = b"caf\xe9\r\n".to_vec();
+        fs::write(dir.0.join("old.txt"), &latin1).unwrap();
+        fs::write(dir.0.join("new.txt"), "café\n").unwrap();
+        let root = dir.root_str();
+
+        let old = block_read(&root, "old.txt").expect("read latin-1");
+        assert!(old.lossy && !old.binary);
+        assert!(old.text.contains('\u{FFFD}'));
+        let err = block_write(&root, "old.txt", &old.text, Some(old.mtime_ms))
+            .expect_err("saving stand-ins over real bytes");
+        assert!(err.contains("isn't UTF-8"), "{err}");
+        assert_eq!(fs::read(dir.0.join("old.txt")).unwrap(), latin1);
+
+        let new = block_read(&root, "new.txt").expect("read utf-8");
+        assert!(!new.lossy);
+        block_write(&root, "new.txt", "café au lait\n", Some(new.mtime_ms)).expect("save utf-8");
+    }
+
+    #[test]
+    fn a_large_file_cut_inside_a_character_is_not_lossy() {
+        let dir = Scratch::new("cut-char");
+        // Put a two-byte character across the MAX_READ boundary.
+        let mut bytes = vec![b'a'; MAX_READ as usize - 1];
+        bytes.extend("é tail".as_bytes());
+        fs::write(dir.0.join("big.txt"), &bytes).unwrap();
+        let file = block_read(&dir.root_str(), "big.txt").expect("read");
+        assert!(file.truncated);
+        assert!(!file.lossy);
+        assert_eq!(file.text.len(), MAX_READ as usize - 1);
     }
 
     #[test]
