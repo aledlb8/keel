@@ -95,22 +95,31 @@ Common shortcuts:
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+P` | Go to a terminal, deck, or action |
+| `Ctrl+P` | Go to a terminal, deck, project, file or action |
 | `Ctrl+Shift+F` | Find in files |
 | `Ctrl+F` | Find in the focused editor or terminal scrollback |
 | `Ctrl+T` | Add terminals |
-| `Ctrl+W` | Close the focused pane |
-| `Ctrl+1…9` | Jump to a deck |
-| `Ctrl+O` | Open deck overview |
-| `Ctrl+N` | Create a deck |
-| `Ctrl+Shift+N` | Open the deck in its own window |
-| `Ctrl+Alt+←/→` | Go to the Keel window on the next monitor |
-| `Ctrl+Alt+Shift+←/→` | Send the deck to the next monitor |
+| `Ctrl+W` / `Ctrl+Shift+T` | Close the focused pane / reopen the last one closed |
+| `Ctrl+1…9` / `Alt+1…9` | Jump to a deck / to a project in the sidebar |
+| `Ctrl+O` | Overview of every deck |
+| `Ctrl+N` | New deck |
+| `Ctrl+Shift+N` | Open the deck in a window of its own |
+| `Ctrl+Alt+Shift+←/→/↑/↓` | Send the deck to the next screen |
 | `Ctrl+Shift+D` / `Ctrl+Shift+S` | Split right / split down |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Focus next / previous pane |
-| `F8` | Focus the next waiting agent |
-| `F11` | Toggle focused-pane fullscreen |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Focus the next / previous pane |
+| `Alt+←/→/↑/↓` | Focus the pane in that direction |
+| `F11` | Fullscreen the focused pane |
+| `F8` | Next waiting agent |
+| `Shift+F8` / `Ctrl+Shift+F8` | Go back to where you were / forward again |
+| `Ctrl+Shift+A` | Send the selected lines to an agent (editor and diff) |
+| `Ctrl+Shift+L` | Send a message when the agent finishes |
+| `Ctrl+Shift+M` | Send one prompt to several panes |
+| `Ctrl+Shift+Q` | Send the next key to the terminal |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Terminal text bigger / smaller / back to 15 px |
+| `Ctrl+,` | Open preferences |
 | `F2` | Rename the focused item |
+
+**Help › Keyboard shortcuts** lists the rest and can rebind any of them; `Ctrl+F` and the text-size keys stay as they are. Keys inside a terminal are in [docs/terminals.md](docs/terminals.md).
 
 ## Local data
 
