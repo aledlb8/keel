@@ -115,7 +115,7 @@ Common shortcuts:
 | `Ctrl+Shift+L` | Send a message when the agent finishes |
 | `Ctrl+Shift+M` | Send one prompt to several panes |
 | `Ctrl+Shift+Q` | Send the next key to the terminal |
-| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Terminal text bigger / smaller / back to 15 px |
+| `Ctrl+plus` / `Ctrl+minus` / `Ctrl+0` | Terminal text bigger / smaller / back to 15 px, on any keyboard layout |
 | `Ctrl+,` | Open preferences |
 | `F2` | Rename the focused item |
 

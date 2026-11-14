@@ -76,9 +76,13 @@ image from a path. Saved images older than a week are deleted at startup.
 
 ## Text size and look
 
-`Ctrl+=` (or `Ctrl++`, or the numpad's plus) and `Ctrl+-` change the terminal
-text by a pixel, from 10 to 24, in every window; `Ctrl+0` puts it back to 15. A
-pill under the top bar shows the new size. The editor follows two pixels
+Ctrl+plus and Ctrl+minus change the terminal text by a pixel, from 10 to 24, in
+every terminal; `Ctrl+0` puts it back to 15. They go by the character the key
+types, so they work on any layout: `+` or `=` grows the text, `-` or `_` shrinks
+it, `0` resets it, and the numpad's plus, minus and 0 do the same. The digit
+row's 1 to 9 stay the deck keys even where they type `-` or `_`, and nothing
+happens with Alt held, since AltGr types characters with these keys on some
+layouts. A pill under the top bar shows the new size. The editor follows two pixels
 smaller unless it has a size of its own. These keys can't be rebound: they stand
 where the browser's page zoom would be. The font, line height, cursor and how
 links open are in [Preferences](preferences.md); changes reach every terminal in

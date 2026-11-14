@@ -9,7 +9,7 @@ defaults** once something in it differs.
 | Section | Setting | Default |
 | --- | --- | --- |
 | Terminal | **Font**: the installed ones among Cascadia Code, Cascadia Mono, JetBrains Mono, Fira Code, Hack, Source Code Pro, Iosevka and Consolas. A live preview sits above. | Default (Hack when installed, else JetBrains Mono) |
-| | **Text size**, 10 to 24 px. `Ctrl+=` and `Ctrl+-` change it from anywhere, `Ctrl+0` resets it. | 15 px |
+| | **Text size**, 10 to 24 px. Ctrl+plus and Ctrl+minus change it from anywhere, `Ctrl+0` resets it. | 15 px |
 | | **Line height**, 1.00 to 1.40. Above 1, the boxes and bars agents draw show gaps. | 1.00 |
 | | **Cursor**: Bar, Block or Underline, and **Blinking cursor** (it holds still while Windows shows fewer animations). | Bar, blinking |
 | | **Open links and paths with**: **Ctrl+click** or **Click**. | Ctrl+click |
