@@ -54,6 +54,7 @@ import { displaysInOrder } from "@/lib/screens";
 import { listPanes } from "@/lib/tree";
 import { displays, windowBounds } from "@/lib/windows";
 import type { Pane, Project } from "@/lib/types";
+import { handOff } from "@/state/handoff";
 import { keelFocused, useKeel } from "@/state/store";
 
 const LOG_LIMIT = 300;
@@ -327,6 +328,27 @@ async function runTool(call: AssistantToolCall): Promise<string> {
       return ready
         ? `Started ${name} in pane ${paneId} (project ${project.name}) and gave it the prompt. You'll get a [Keel] message when it finishes.`
         : `Opened ${name} in pane ${paneId} (project ${project.name}), but it was still starting after 30 seconds; the prompt was typed anyway. Check it with read_pane.`;
+    }
+
+    case "hand_off": {
+      const paneId = text(args, "pane_id");
+      const { project, pane } = terminalPane(paneId);
+      const agentId = text(args, "agent").trim();
+      const agent = keel.agents.find((item) => item.id === agentId);
+      if (!agent || !agent.installed || agent.hidden) {
+        throw new Error(
+          `Unknown agent "${agentId}". Installed: ${keel.agents
+            .filter((item) => item.installed && !item.hidden)
+            .map((item) => item.id)
+            .join(", ")}.`,
+        );
+      }
+      const result = await handOff(project.id, paneId, agent.id, undefined, args.ask_for_notes === true);
+      if (!result) throw new Error("Keel's main window didn't take the handoff.");
+      if (!result.ok) throw new Error(result.reason);
+      // The new pane carries on the work for the user: its outcome is owed.
+      mark("delegated", result.paneId, true);
+      return `Handed "${pane.title}" to ${result.target} in pane ${result.paneId} (project ${project.name}). ${result.summary} You'll get a [Keel] message when it finishes.`;
     }
 
     case "send_to_pane": {

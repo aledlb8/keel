@@ -26,6 +26,28 @@ export function canHandOff(pane: Pane): boolean {
   );
 }
 
+/**
+ * Why a handoff can't start, or `null` when it can. The menu never offers one
+ * that would fail here, so these are for callers that ask by id (the main
+ * agent's `hand_off`) and need the reason in words.
+ */
+export function handoffProblem(
+  paneId: string,
+  pane: Pane | undefined,
+  source: Agent | undefined,
+  targetId: string,
+  target: Agent | undefined,
+  running: boolean,
+): string | null {
+  if (!pane) return `There is no pane ${paneId}.`;
+  if (!target) return `Keel doesn't know the agent ${targetId}.`;
+  if (!source || !canHandOff(pane)) {
+    return `${paneId} has no conversation Keel can read and hand off.`;
+  }
+  if (running) return `${paneId} is already handing off.`;
+  return null;
+}
+
 /** One agent, and the profiles it could start on. */
 export interface HandoffTarget {
   agent: Agent;

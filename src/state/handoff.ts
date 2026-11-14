@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { create } from "zustand";
 
 import { terminalSettled, terminalType } from "@/components/TerminalSurface";
-import { canHandOff, handoffTitle, targetLabel } from "@/lib/handoff";
+import { handoffProblem, handoffTitle, targetLabel } from "@/lib/handoff";
 import { invoke } from "@/lib/invoke";
 import { askMain, inScreen, runsInMain } from "@/lib/mirror";
 import { isParked } from "@/lib/parking";
@@ -138,19 +138,30 @@ function waitForNotes(
 }
 
 /**
+ * How a handoff came out, for a caller that needs more than the toasts (the
+ * main agent's `hand_off`): the new pane, or why there is none.
+ */
+export type HandoffResult =
+  | { ok: true; paneId: string; target: string; summary: string }
+  | { ok: false; reason: string };
+
+/**
  * Hand the conversation in `paneId` to `targetId`, in a new pane beside it.
- * `accountId` left out starts the target on the profile new terminals use.
+ * `accountId` left out starts the target on the profile new terminals use;
+ * `askNotes` left out follows the remembered preference. Resolves with how it
+ * came out, or `null` from a screen, which passes the work to the main window.
  */
 export async function handOff(
   projectId: string,
   paneId: string,
   targetId: string,
   accountId?: string | null,
-): Promise<void> {
+  askNotes?: boolean,
+): Promise<HandoffResult | null> {
   // It opens a pane and then types into it; only the main window can.
   if (inScreen()) {
     askMain("handOff", [projectId, paneId, targetId, accountId ?? null]);
-    return;
+    return null;
   }
   const keel = useKeel.getState();
   const project = keel.projects.find((item) => item.id === projectId);
@@ -159,12 +170,25 @@ export async function handOff(
   const source = keel.agents.find((item) => item.id === pane?.agentId);
   const target = keel.agents.find((item) => item.id === targetId);
   // A parked pane has no agent to ask for notes and no deck to open beside.
-  if (!project || !deck || !pane || !source || !target || !canHandOff(pane) || isParked(project)) return;
-  if (useHandoff.getState().running[paneId]) return;
+  if (project && isParked(project)) {
+    return { ok: false, reason: `${project.name} is parked. Wake it first.` };
+  }
+  // No toast for these: the menu never offers a handoff that would hit them.
+  const problem = handoffProblem(
+    paneId,
+    project && deck ? pane : undefined,
+    source,
+    targetId,
+    target,
+    Boolean(useHandoff.getState().running[paneId]),
+  );
+  if (problem !== null || !project || !deck || !pane || !source || !target) {
+    return { ok: false, reason: problem ?? `There is no pane ${paneId}.` };
+  }
 
   const cwd = pane.cwd ?? project.path;
   const targetName = targetLabel(target, source.id);
-  const notesWanted = useHandoff.getState().askNotes;
+  const notesWanted = askNotes ?? useHandoff.getState().askNotes;
   const toastId = toast.loading(`Handing off to ${targetName}…`, {
     description: `Reading ${source.name}'s conversation.`,
   });
@@ -249,17 +273,21 @@ export async function handOff(
           : notes === "skipped"
             ? `. ${source.name}'s notes didn't arrive, so it went without`
             : "";
+    const summary = `Passed on ${carried.join(", ")}${aside}. Saved in ${written.folder}.`;
     toast.success(`Handed off to ${targetName}`, {
       id: toastId,
-      description: `Passed on ${carried.join(", ")}${aside}. Saved in ${written.folder}.`,
+      description: summary,
       action: undefined,
     });
+    return { ok: true, paneId: opened, target: targetName, summary };
   } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
     toast.error(`Couldn't hand off to ${targetName}`, {
       id: toastId,
-      description: error instanceof Error ? error.message : String(error),
+      description: reason,
       action: undefined,
     });
+    return { ok: false, reason };
   } finally {
     setPhase(paneId, null);
   }

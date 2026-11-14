@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { canHandOff, handoffTargets, handoffTitle, targetLabel } from "./handoff.ts";
+import {
+  canHandOff,
+  handoffProblem,
+  handoffTargets,
+  handoffTitle,
+  targetLabel,
+} from "./handoff.ts";
 import type { Agent, Pane } from "./types.ts";
 
 function agent(id: string, extra: Partial<Agent> = {}): Agent {
@@ -50,6 +56,31 @@ describe("canHandOff", () => {
 
   it("still works once the agent has exited, since the conversation is on disk", () => {
     assert.equal(canHandOff(pane({ resumeAgent: false })), true);
+  });
+});
+
+describe("handoffProblem", () => {
+  const claude = agent("claude");
+  const codex = agent("codex");
+
+  it("is nothing for a pane the menu would offer", () => {
+    assert.equal(handoffProblem("p1", pane(), claude, "codex", codex, false), null);
+  });
+
+  it("says in words why a handoff asked for by id can't start", () => {
+    assert.equal(handoffProblem("p9", undefined, undefined, "codex", codex, false), "There is no pane p9.");
+    assert.equal(
+      handoffProblem("p1", pane(), claude, "aider", undefined, false),
+      "Keel doesn't know the agent aider.",
+    );
+    assert.equal(
+      handoffProblem("p1", pane({ sessionReady: false }), claude, "codex", codex, false),
+      "p1 has no conversation Keel can read and hand off.",
+    );
+    assert.equal(
+      handoffProblem("p1", pane(), claude, "codex", codex, true),
+      "p1 is already handing off.",
+    );
   });
 });
 
