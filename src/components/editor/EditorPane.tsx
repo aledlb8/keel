@@ -278,7 +278,8 @@ export function EditorHeader({
       <div
         className={cn(
           "flex shrink-0 items-center gap-px transition-opacity duration-100",
-          focused ? "opacity-100" : "opacity-60 group-hover/pane:opacity-100",
+          // As quiet as the terminal header's: 75% keeps a faint icon at 3.2:1.
+          focused ? "opacity-100" : "opacity-75 group-hover/pane:opacity-100",
         )}
       >
         <HeaderButton

@@ -326,7 +326,7 @@ export function PaneHeader({
 
       {exited ? (
         <>
-          <span className="ml-1 shrink-0 text-small text-faint">
+          <span className="k-pane-note ml-1 shrink-0 text-small">
             Exited
           </span>
           <HeaderButton label="Relaunch" onClick={onRestart}>
@@ -348,10 +348,11 @@ export function PaneHeader({
           "flex shrink-0 items-center gap-px transition-opacity duration-100",
           // Quieter on panes you are not using, unless there's a finished
           // agent to hand off or a handoff under way. Purely visual: the
-          // buttons take clicks at every opacity.
+          // buttons take clicks at every opacity. 75% is as quiet as a faint
+          // icon can go on the slab and still read (3.2:1; 60% was 2.5:1).
           focused || finished || handoffPhase
             ? "opacity-100"
-            : "opacity-60 group-hover/pane:opacity-100",
+            : "opacity-75 group-hover/pane:opacity-100",
         )}
       >
         {handoff ? (

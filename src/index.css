@@ -182,6 +182,14 @@
     --keel-text: #ededed;
     --keel-text-dim: #a1a1a1;
     --keel-text-faint: #808080;
+    /*
+     * `faint` on the top of the stack. Every step lighter a ground gets costs
+     * faint some contrast, and on chrome-strong — menus, dialogs, popovers —
+     * #808080 measured 4.36:1. One notch up clears AA there (4.67:1) and keeps
+     * its step down from `dim`. Applied by the rule after this block; nothing
+     * paints with it directly.
+     */
+    --keel-text-faint-raised: #858585;
 
     /*
      * Six sizes, and every one of them is a whole pixel. The scale used to run
@@ -346,6 +354,32 @@
     /* The primitives' own focus ring, on the same token as everything else. */
     --ring: var(--keel-focus);
     --radius: var(--keel-r-window);
+}
+
+/*
+ * Faint, held to AA wherever it sits on something lighter than the chrome.
+ * `text-faint` reads `--keel-text-faint` where it is drawn, so a ground that
+ * would sink it below 4.5:1 sets the variable for everything on it:
+ *
+ *  - Menus, dialogs and popovers (chrome-strong) take `faint-raised`.
+ *  - A lit row — the selected row in a dock, an open commit, the item the
+ *    keyboard or pointer is on in a menu or a list — and the island measured
+ *    3.0–3.8:1. They borrow `dim` (4.65–5.75:1): the row's own name is full
+ *    white there, so a count or a shortcut beside it is still a step down.
+ */
+:where([data-slot="dialog-content"], [data-radix-popper-content-wrapper]) {
+    --keel-text-faint: var(--keel-text-faint-raised);
+}
+
+.k-row[data-selected="true"],
+.k-commit[data-open="true"],
+.k-island,
+:is([role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]):is(
+        :focus,
+        [data-state="open"]
+    ),
+[role="option"]:is([aria-selected="true"], [data-highlighted]) {
+    --keel-text-faint: var(--keel-text-dim);
 }
 
 @layer base {
@@ -699,6 +733,16 @@
 
     .k-pane-head[data-focused="true"] .k-pane-title {
         color: var(--keel-text);
+    }
+
+    /* A word riding in the strip ("Exited"). Faint on the slab; on the lifted
+     * strip faint falls to 3.5:1, so it comes up to dim there. */
+    .k-pane-note {
+        color: var(--keel-text-faint);
+    }
+
+    .k-pane-head[data-focused="true"] .k-pane-note {
+        color: var(--keel-text-dim);
     }
 
     /* A closing pane shrinks back into the ground before it is removed. */

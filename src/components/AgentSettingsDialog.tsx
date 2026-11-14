@@ -963,7 +963,7 @@ function PanePreview({
           </span>
         ) : null}
         <span className="flex-1" />
-        <span className="flex items-center gap-px text-faint opacity-60">
+        <span className="flex items-center gap-px text-faint opacity-75">
           <span className="grid size-6 place-items-center">
             <SplitSquareHorizontal className="size-3.5" />
           </span>
