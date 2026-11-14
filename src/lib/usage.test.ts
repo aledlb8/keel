@@ -3,13 +3,15 @@ import { describe, it } from "node:test";
 
 import type { Agent, AgentAccount } from "./types.ts";
 import {
+  USAGE_STALE_MS,
   aheadOfPace,
   buildUsageQueries,
+  foldUsage,
   formatPercent,
   formatReset,
   isReady,
+  isStale,
   profileLabel,
-  retainUsage,
   tightestWindow,
   usageKey,
   usageLevel,
@@ -17,9 +19,11 @@ import {
   usageRouteChanged,
   windowElapsed,
   windowName,
+  windowNow,
   windowShortName,
+  windowsNow,
   type AgentUsage,
-  type KeptUsage,
+  type LoginUsage,
   type UsageWindow,
 } from "./usage.ts";
 
@@ -54,40 +58,114 @@ describe("isReady", () => {
   });
 });
 
-describe("retainUsage", () => {
+describe("foldUsage", () => {
   const live = new Set([usageKey("claude", null), usageKey("codex", "cx")]);
+  const failing = (agentId: string, accountId: string | null, error: string, at = 0) =>
+    reading(agentId, accountId, { status: "error", windows: [], error, updatedAt: at });
 
-  it("shows only logins that answered with numbers", () => {
-    const kept = retainUsage(
+  it("gives each login its own as-of time and its own error", () => {
+    const kept = foldUsage(
       new Map(),
       [
-        reading("claude", null),
-        reading("codex", "cx", { status: "error", windows: [] }),
+        reading("claude", null, { updatedAt: 1_000 }),
+        failing("codex", "cx", "Sign-in expired. Run Codex to renew it."),
       ],
-      1_000,
       live,
     );
-    assert.deepEqual([...kept.keys()], ["claude:"]);
+    assert.equal(kept.get("claude:")?.asOf, 1_000);
+    assert.equal(kept.get("claude:")?.error, null);
+    // A failing login stays, with its reason, instead of vanishing.
+    assert.equal(kept.get("codex:cx")?.asOf, null);
+    assert.equal(kept.get("codex:cx")?.error, "Sign-in expired. Run Codex to renew it.");
   });
 
-  it("keeps the last good reading through a failed poll", () => {
-    const first = retainUsage(new Map(), [reading("claude", null)], 1_000, live);
-    const after = retainUsage(
-      first,
-      [reading("claude", null, { status: "error", windows: [] })],
-      2_000,
-      live,
-    );
-    assert.equal(after.get("claude:")?.at, 1_000);
+  it("keeps the last numbers through a failed poll, with the reason, and their own time", () => {
+    const first = foldUsage(new Map(), [reading("claude", null, { updatedAt: 1_000 })], live);
+    const after = foldUsage(first, [failing("claude", null, "Couldn't reach the usage service.", 9_000)], live);
+    const login = after.get("claude:");
+    assert.equal(login?.asOf, 1_000);
+    assert.equal(login?.usage.windows[0]?.usedPercent, 40);
+    assert.equal(login?.error, "Couldn't reach the usage service.");
+    // The next good poll clears the reason.
+    const healed = foldUsage(after, [reading("claude", null, { updatedAt: 12_000 })], live);
+    assert.equal(healed.get("claude:")?.error, null);
+    assert.equal(healed.get("claude:")?.asOf, 12_000);
   });
 
-  it("lets a reading go once it is stale, or no longer asked about", () => {
-    const kept = new Map<string, KeptUsage>([
-      ["claude:", { usage: reading("claude", null), at: 0 }],
-      ["gemini:", { usage: reading("gemini", null), at: 5_000 }],
+  it("never lets an older saved reading replace newer numbers", () => {
+    const live1 = foldUsage(new Map(), [reading("claude", null, { updatedAt: 5_000, windows: [window(70, "5h")] })], live);
+    const saved = reading("claude", null, {
+      updatedAt: 2_000,
+      windows: [window(30, "5h")],
+      error: "Sign-in expired. Run Claude to renew it.",
+    });
+    const after = foldUsage(live1, [saved], live);
+    assert.equal(after.get("claude:")?.usage.windows[0]?.usedPercent, 70);
+    assert.equal(after.get("claude:")?.asOf, 5_000);
+    assert.equal(after.get("claude:")?.error, "Sign-in expired. Run Claude to renew it.");
+  });
+
+  it("dates a saved reading by when it was written, not when it was read", () => {
+    const saved = reading("claude", null, { updatedAt: 2_000, error: "Not signed in." });
+    const kept = foldUsage(new Map(), [saved], live);
+    assert.equal(kept.get("claude:")?.asOf, 2_000);
+    assert.equal(isStale(kept.get("claude:")!, 2_000 + USAGE_STALE_MS + 1), true);
+  });
+
+  it("drops a login the backend no longer reports, or no longer asked about", () => {
+    const kept = new Map<string, LoginUsage>([
+      ["claude:", { key: "claude:", usage: reading("claude", null), asOf: 0, error: null }],
+      ["gemini:", { key: "gemini:", usage: reading("gemini", null), asOf: 0, error: null }],
     ]);
-    assert.deepEqual([...retainUsage(kept, [], 5_000, live, 1_000).keys()], []);
-    assert.deepEqual([...retainUsage(kept, [], 500, live, 1_000).keys()], ["claude:"]);
+    assert.deepEqual([...foldUsage(kept, [], live).keys()], []);
+  });
+
+  it("changes nothing when the whole poll failed", () => {
+    const kept = new Map<string, LoginUsage>([
+      ["claude:", { key: "claude:", usage: reading("claude", null), asOf: 7, error: null }],
+      ["gemini:", { key: "gemini:", usage: reading("gemini", null), asOf: 7, error: null }],
+    ]);
+    const after = foldUsage(kept, null, live);
+    assert.deepEqual([...after.keys()], ["claude:"]);
+    assert.equal(after.get("claude:"), kept.get("claude:"));
+  });
+});
+
+describe("staleness and resets", () => {
+  const now = 1_000_000_000;
+  const login = (asOf: number | null): LoginUsage => ({
+    key: "claude:",
+    usage: reading("claude", null),
+    asOf,
+    error: null,
+  });
+
+  it("calls numbers stale once they are older than the threshold", () => {
+    assert.equal(isStale(login(now - 60_000), now), false);
+    assert.equal(isStale(login(now - USAGE_STALE_MS - 1), now), true);
+    assert.equal(isStale(login(null), now), false);
+  });
+
+  it("shows a window whose reset has passed as reset, not at its old percentage", () => {
+    const passed = windowNow({ ...window(88, "5h"), resetsAt: now - 1 }, now);
+    assert.equal(passed.reset, true);
+    assert.equal(passed.usedPercent, 0);
+    assert.equal(passed.resetsAt, null);
+    assert.equal(formatReset(passed.resetsAt, now), "");
+    const running = windowNow({ ...window(88, "5h"), resetsAt: now + 1 }, now);
+    assert.equal(running.reset, false);
+    assert.equal(running.usedPercent, 88);
+  });
+
+  it("does not let a reset window decide the footer ring", () => {
+    const windows = windowsNow(
+      [
+        { ...window(95, "5h"), resetsAt: now - 1 },
+        { ...window(40, "wk"), resetsAt: now + 3_600_000 },
+      ],
+      now,
+    );
+    assert.equal(tightestWindow(windows)?.label, "wk");
   });
 });
 

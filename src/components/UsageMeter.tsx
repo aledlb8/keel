@@ -17,9 +17,12 @@
  * still shows each window at a glance; clicking a line opens it and folds
  * whichever was open before.
  *
- * Nothing here ever waits in public. A login that has not answered, or answered
- * with an error, is not drawn at all until it has real numbers (see
- * `useAgentUsage`), and with none the cluster is gone — divider included.
+ * Nothing here pretends. Each login says how old its numbers are; past a few
+ * polls they are dimmed with their age instead of looking live. A window whose
+ * reset has passed reads as reset, not at its old percentage. A login that is
+ * failing stays in the card with a short reason. The footer only ever draws
+ * logins that have numbers, and with none the cluster is gone — divider
+ * included.
  */
 
 import { Fragment, useEffect, useState, type ReactNode } from "react";
@@ -34,16 +37,17 @@ import {
   aheadOfPace,
   formatPercent,
   formatReset,
+  isStale,
   profileLabel,
   tightestWindow,
-  usageKey,
   usageLevel,
   windowElapsed,
   windowName,
   windowShortName,
+  windowsNow,
   type AgentUsage,
   type UsageLevel,
-  type UsageWindow,
+  type WindowNow,
 } from "@/lib/usage";
 import { cn } from "@/lib/utils";
 
@@ -64,6 +68,14 @@ function clampPercent(value: number): number {
 interface Row {
   key: string;
   usage: AgentUsage;
+  /** Its windows as they stand now: any whose reset has passed read as reset. */
+  windows: WindowNow[];
+  /** When the numbers were true; null for a login that only has an error. */
+  asOf: number | null;
+  /** Old enough to dim, so it never passes for live. */
+  stale: boolean;
+  /** Why the latest poll brought no live numbers. */
+  error: string | null;
   accent: string;
   profile: string;
   /** More than one login of this agent is on the bar. */
@@ -73,31 +85,36 @@ interface Row {
 }
 
 export function UsageMeter() {
-  const { agents, fetching, fetchedAt, accounts, activeKey, refresh } =
-    useAgentUsage();
-  if (agents.length === 0) return null;
+  const { logins, fetching, accounts, activeKey, refresh } = useAgentUsage();
+  const now = useNow();
 
   const perAgent = new Map<string, number>();
-  for (const usage of agents) {
-    perAgent.set(usage.agentId, (perAgent.get(usage.agentId) ?? 0) + 1);
+  for (const login of logins) {
+    const agentId = login.usage.agentId;
+    perAgent.set(agentId, (perAgent.get(agentId) ?? 0) + 1);
   }
-  const rows: Row[] = agents.map((usage) => {
-    const key = usageKey(usage.agentId, usage.accountId);
-    return {
-      key,
-      usage,
-      accent: agentAccent(usage.accent),
-      profile: profileLabel(usage.accountId, accounts),
-      showProfile: (perAgent.get(usage.agentId) ?? 0) > 1,
-      active: key === activeKey,
-    };
-  });
+  const rows: Row[] = logins.map((login) => ({
+    key: login.key,
+    usage: login.usage,
+    windows: login.asOf === null ? [] : windowsNow(login.usage.windows, now),
+    asOf: login.asOf,
+    stale: isStale(login, now),
+    error: login.error,
+    accent: agentAccent(login.usage.accent),
+    profile: profileLabel(login.usage.accountId, accounts),
+    showProfile: (perAgent.get(login.usage.agentId) ?? 0) > 1,
+    active: login.key === activeKey,
+  }));
+  // The footer only draws numbers; a login with nothing but an error waits in the card.
+  const onBar = rows.filter((row) => row.asOf !== null);
+  if (onBar.length === 0) return null;
   const inCard = [...rows].sort((a, b) => Number(b.active) - Number(a.active));
 
-  const summary = rows
+  const summary = onBar
     .map((row) => {
-      const tightest = tightestWindow(row.usage.windows);
-      return `${row.usage.name}${row.showProfile ? ` ${row.profile}` : ""} ${formatPercent(tightest?.usedPercent ?? 0)} used`;
+      const tightest = tightestWindow(row.windows);
+      const age = row.stale && row.asOf !== null ? ` as of ${sinceLabel(row.asOf, now)}` : "";
+      return `${row.usage.name}${row.showProfile ? ` ${row.profile}` : ""} ${formatPercent(tightest?.usedPercent ?? 0)} used${age}`;
     })
     .join(", ");
 
@@ -111,7 +128,7 @@ export function UsageMeter() {
             aria-label={`Usage: ${summary}`}
             className="flex h-[var(--keel-h-chip)] items-center rounded-chip px-0.5 transition-colors duration-100 hover:bg-veil-2 focus-visible:bg-veil-2 data-[state=open]:bg-veil-2"
           >
-            {rows.map((row, index) => (
+            {onBar.map((row, index) => (
               <Fragment key={row.key}>
                 {index > 0 ? (
                   <span aria-hidden className="h-2.5 w-px shrink-0 bg-line" />
@@ -136,8 +153,8 @@ export function UsageMeter() {
           >
             <UsageCard
               rows={inCard}
+              now={now}
               fetching={fetching}
-              fetchedAt={fetchedAt}
               onRefresh={refresh}
             />
           </HoverCard.Content>
@@ -147,14 +164,19 @@ export function UsageMeter() {
   );
 }
 
-/** One login on the footer: ring, mark, percentage. */
+/** One login on the footer: ring, mark, percentage. Dimmed once its numbers are old. */
 function Segment({ row }: { row: Row }) {
-  const tightest = tightestWindow(row.usage.windows);
+  const tightest = tightestWindow(row.windows);
   const used = clampPercent(tightest?.usedPercent ?? 0);
   const level = usageLevel(used);
 
   return (
-    <span className="flex items-center gap-1.5 px-1.5 animate-in fade-in-0 zoom-in-95 duration-300">
+    <span
+      className={cn(
+        "flex items-center gap-1.5 px-1.5 animate-in fade-in-0 zoom-in-95 duration-300 transition-opacity",
+        row.stale && "opacity-60",
+      )}
+    >
       <Ring percent={used} color={toneFor(used, row.accent)}>
         <AgentMark
           agentId={row.usage.agentId}
@@ -241,16 +263,15 @@ function Ring({
 
 function UsageCard({
   rows,
+  now,
   fetching,
-  fetchedAt,
   onRefresh,
 }: {
   rows: Row[];
+  now: number;
   fetching: boolean;
-  fetchedAt: number | null;
   onRefresh: () => void;
 }) {
-  const now = useNow();
   // Everything starts folded; at most one login is open at a time.
   const folding = true;
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -258,18 +279,15 @@ function UsageCard({
   const anyMarker = rows.some(
     (row) =>
       isOpen(row) &&
-      row.usage.windows.some((window) => windowElapsed(window, now) !== null),
+      row.windows.some((window) => windowElapsed(window, now) !== null),
   );
 
   return (
     <div className="w-[348px] overflow-hidden rounded-window border border-line-strong bg-popover text-foreground shadow-[var(--keel-lift-strong)]">
+      {/* Each login says how old its own numbers are; one time for all of
+          them would vouch for logins that did not answer. */}
       <header className="flex h-11 items-center gap-2 pl-4 pr-2">
         <h2 className="text-row font-semibold tracking-[-0.01em]">Usage</h2>
-        {fetchedAt ? (
-          <span className="text-small text-faint">
-            Updated {sinceLabel(fetchedAt, now)}
-          </span>
-        ) : null}
         <span className="flex-1" />
         <button
           type="button"
@@ -324,6 +342,10 @@ function Login({
   onToggle?: (() => void) | undefined;
 }) {
   const { usage } = row;
+  const numbers = row.asOf !== null;
+  // Folded, a line only mentions age or trouble when there is some.
+  const note =
+    !open && numbers && row.stale && row.asOf !== null ? sinceLabel(row.asOf, now) : null;
 
   const heading = (
     <>
@@ -332,6 +354,7 @@ function Login({
         name={usage.name}
         accent={row.accent}
         size={22}
+        muted={!numbers || row.stale}
       />
       <span
         className="min-w-0 flex-1 truncate text-left text-row font-medium"
@@ -349,14 +372,24 @@ function Login({
           // tells four Claude logins apart.
           row.profile
         )}
+        {note ? <span className="ml-1.5 font-normal text-faint">{note}</span> : null}
       </span>
       {open ? (
         <span className="flex shrink-0 items-center gap-1.5 animate-in fade-in-0 duration-200">
           {row.active ? <Tag strong>In use</Tag> : null}
           {usage.plan ? <Tag>{usage.plan}</Tag> : null}
         </span>
+      ) : numbers ? (
+        <span className={cn("transition-opacity", row.stale && "opacity-60")}>
+          <Glance windows={row.windows} accent={row.accent} />
+        </span>
       ) : (
-        <Glance windows={usage.windows} accent={row.accent} />
+        <span
+          className="max-w-[150px] shrink-0 truncate text-small text-faint"
+          title={row.error ?? undefined}
+        >
+          {row.error}
+        </span>
       )}
       {onToggle ? (
         <ChevronDown
@@ -405,14 +438,16 @@ function Login({
             )}
             aria-hidden={!open}
           >
-            {usage.windows.map((window) => (
+            {row.windows.map((window) => (
               <WindowRow
                 key={window.label}
                 window={window}
                 accent={row.accent}
                 now={now}
+                dim={row.stale}
               />
             ))}
+            <AsOf row={row} now={now} />
           </ul>
         </div>
       </div>
@@ -421,10 +456,29 @@ function Login({
 }
 
 /**
+ * The last line of an open login: how old its numbers are, and why they are
+ * not live when they are not.
+ */
+function AsOf({ row, now }: { row: Row; now: number }) {
+  const age =
+    row.asOf === null
+      ? "No numbers yet."
+      : row.stale
+        ? `From ${sinceLabel(row.asOf, now)}.`
+        : `Updated ${sinceLabel(row.asOf, now)}.`;
+  return (
+    <li className="flex flex-col gap-0.5 text-small text-faint">
+      <span>{age}</span>
+      {row.error ? <span className="select-text text-dim">{row.error}</span> : null}
+    </li>
+  );
+}
+
+/**
  * Every window of a folded login on one line: "5h ▬ 42%  Wk ▬ 81%". Enough to
  * compare logins without opening them; the two tightest if there are more.
  */
-function Glance({ windows, accent }: { windows: UsageWindow[]; accent: string }) {
+function Glance({ windows, accent }: { windows: WindowNow[]; accent: string }) {
   const shown =
     windows.length > 2
       ? [...windows]
@@ -472,10 +526,13 @@ function WindowRow({
   window,
   accent,
   now,
+  dim,
 }: {
-  window: UsageWindow;
+  window: WindowNow;
   accent: string;
   now: number;
+  /** The numbers are old: draw them quieter so they do not pass for live. */
+  dim: boolean;
 }) {
   const used = clampPercent(window.usedPercent);
   const level = usageLevel(used);
@@ -485,7 +542,7 @@ function WindowRow({
   const ahead = aheadOfPace(window, now);
 
   return (
-    <li className="flex flex-col gap-1.5">
+    <li className={cn("flex flex-col gap-1.5 transition-opacity", dim && "opacity-60")}>
       <div className="flex items-baseline gap-3">
         <span className="flex-1 text-body text-dim">{windowName(window.label)}</span>
         <span
@@ -517,10 +574,16 @@ function WindowRow({
         ) : null}
       </div>
 
-      {reset || ahead ? (
+      {window.reset || reset || ahead ? (
         <div className="flex items-center gap-3 text-small text-faint">
           <span className="flex-1">
-            {reset === "now" ? "Resetting now" : reset ? `Resets in ${reset}` : ""}
+            {window.reset
+              ? "Reset. Next reset not known yet."
+              : reset === "now"
+                ? "Resetting now"
+                : reset
+                  ? `Resets in ${reset}`
+                  : ""}
           </span>
           {ahead ? (
             <span style={{ color: "var(--keel-working)" }}>Ahead of pace</span>
@@ -545,7 +608,10 @@ function Tag({ children, strong }: { children: ReactNode; strong?: boolean }) {
   );
 }
 
-/** A clock for countdowns, ticking while the card is open. */
+/**
+ * A clock for countdowns, ages and resets. It ticks with the footer too: a
+ * window can reset, or a reading turn stale, between two polls.
+ */
 function useNow(): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

@@ -1,11 +1,12 @@
 /**
  * Quota for every signed-in login, polled in the background.
  *
- * Only logins with real numbers are handed out. One that has not answered yet,
- * or whose answer was an error or empty, is simply absent — the footer never
- * draws a blank gauge or a dash while it waits. One that did answer keeps its
- * last good reading through a failed poll, so a flaky request does not make it
- * blink out; it only goes once that reading is properly stale.
+ * Each login carries its own numbers, the time those numbers were true, and
+ * its own latest error (see `foldUsage`). A login that answered keeps its last
+ * numbers through failed polls — they age on screen and read as stale once old
+ * enough, rather than vanishing or passing for live. A login that fails is
+ * kept with its reason. Only a login the backend no longer reports at all (no
+ * sign-in, nothing to meter) goes.
  *
  * Bringing the private tunnel up or down changes which logins can answer at
  * all, so a poll that ran mid-transition gives only half the picture. A phase
@@ -22,13 +23,11 @@ import type { AgentAccount, Pane, Project } from "@/lib/types";
 import {
   USAGE_POLL_MS,
   buildUsageQueries,
-  retainUsage,
+  foldUsage,
   usageKey,
   usageQueryKey,
   usageRouteChanged,
-  isReady,
-  type AgentUsage,
-  type KeptUsage,
+  type LoginUsage,
   type UsageSnapshot,
 } from "@/lib/usage";
 
@@ -42,11 +41,9 @@ function focusedPaneOf(
 }
 
 export function useAgentUsage(): {
-  /** Logins with a good reading, in catalogue order. */
-  agents: AgentUsage[];
+  /** Every login with numbers or a current failure, in catalogue order. */
+  logins: LoginUsage[];
   fetching: boolean;
-  /** When a poll last brought back good numbers. */
-  fetchedAt: number | null;
   accounts: AgentAccount[];
   /** `usageKey` of the login the focused terminal is using. */
   activeKey: string;
@@ -56,9 +53,9 @@ export function useAgentUsage(): {
   const accounts = useKeel((state) => state.accounts);
   const projects = useKeel((state) => state.projects);
   const activeProjectId = useKeel((state) => state.activeProjectId);
-  const [kept, setKept] = useState<Map<string, KeptUsage>>(() => new Map());
+  const [kept, setKept] = useState<Map<string, LoginUsage>>(() => new Map());
+  const keptRef = useRef(kept);
   const [fetching, setFetching] = useState(false);
-  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const pullNow = useRef<() => void>(() => {});
 
   const focused = useMemo(
@@ -80,8 +77,14 @@ export function useAgentUsage(): {
     const live = new Set(
       queryRef.current.map((item) => usageKey(item.id, item.accountId)),
     );
+    const update = (fresh: Parameters<typeof foldUsage>[1]) => {
+      const next = foldUsage(keptRef.current, fresh, live);
+      keptRef.current = next;
+      setKept(next);
+      return next;
+    };
     // A login that is no longer asked about leaves at once.
-    setKept((previous) => retainUsage(previous, [], Date.now(), live));
+    update(null);
     if (live.size === 0) return;
 
     let cancelled = false;
@@ -103,15 +106,9 @@ export function useAgentUsage(): {
           agents: queryRef.current,
         });
         if (cancelled) return;
-        const fresh = next?.agents ?? [];
-        const now = Date.now();
-        setKept((previous) => retainUsage(previous, fresh, now, live));
-        if (fresh.some(isReady)) setFetchedAt(now);
+        update(next?.agents ?? []);
       } catch {
-        // Keep what is on screen; it ages out by itself if this persists.
-        if (!cancelled) {
-          setKept((previous) => retainUsage(previous, [], Date.now(), live));
-        }
+        // Keep what is on screen; it reads as stale by itself if this persists.
       } finally {
         inFlight = false;
         if (!cancelled) setFetching(false);
@@ -147,11 +144,11 @@ export function useAgentUsage(): {
     if (usageRouteChanged(previous, vpnPhase)) pullNow.current();
   }, [vpnPhase]);
 
-  const ready = useMemo(
+  const logins = useMemo(
     () =>
       query.flatMap((item) => {
         const entry = kept.get(usageKey(item.id, item.accountId));
-        return entry ? [entry.usage] : [];
+        return entry ? [entry] : [];
       }),
     [query, kept],
   );
@@ -159,9 +156,8 @@ export function useAgentUsage(): {
   const refresh = useCallback(() => pullNow.current(), []);
 
   return {
-    agents: ready,
+    logins,
     fetching,
-    fetchedAt,
     accounts,
     activeKey,
     refresh,

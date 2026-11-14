@@ -62,7 +62,7 @@ export function formatPercent(used: number): string {
 }
 
 /** The window closest to empty — that is the one that will stop you first. */
-export function tightestWindow(windows: UsageWindow[]): UsageWindow | null {
+export function tightestWindow<W extends UsageWindow>(windows: W[]): W | null {
   if (windows.length === 0) return null;
   return windows.reduce((best, window) =>
     window.usedPercent >= best.usedPercent ? window : best,
@@ -105,10 +105,10 @@ export function windowShortName(label: string): string {
 export const USAGE_POLL_MS = 120_000;
 
 /**
- * How long a good reading outlives failed polls. Long enough that one flaky
- * request never makes a login blink out of the footer; short enough that a
- * login that has really gone away (signed out, token expired) stops claiming
- * numbers it no longer has.
+ * Past this age a reading is shown as stale — dimmed, with how old it is —
+ * instead of looking live. Several polls long, so one flaky request never
+ * makes a login flicker; short enough that numbers which stopped updating
+ * (expired sign-in, network gone) never pass for current ones.
  */
 export const USAGE_STALE_MS = 10 * 60_000;
 
@@ -125,33 +125,83 @@ export function isReady(usage: AgentUsage): boolean {
   );
 }
 
-export interface KeptUsage {
+/** One login as the meter knows it: its latest numbers and its latest trouble. */
+export interface LoginUsage {
+  key: string;
+  /** The newest reading with windows; until one arrives, the latest failure. */
   usage: AgentUsage;
-  /** When this reading arrived, on our clock. */
-  at: number;
+  /** When `usage.windows` were true; null while there are none. */
+  asOf: number | null;
+  /** Why the latest poll brought no live numbers, or null when it did. */
+  error: string | null;
 }
 
+const NO_READING = "Couldn't read usage.";
+
 /**
- * Fold a poll into what is already on screen. Good readings replace the old
- * ones; an error or an empty answer never does — the last good reading stays
- * until it is older than `maxAgeMs`. Logins no longer being asked about go.
+ * Fold a poll into what is on screen, login by login.
+ *
+ * Numbers are only ever replaced by newer numbers: an error, or an older
+ * reading (a CLI's saved file), keeps the numbers already shown and adds its
+ * reason. Each login keeps its own "as of" time — the backend's, which for a
+ * saved file is when the file was written — and its own error, so one login
+ * failing never makes another look stale or fresh.
+ *
+ * A login the backend left out has no sign-in, or nothing to meter, and goes.
+ * A login that fails stays, with its reason. `fresh` is null when the whole
+ * poll failed: nothing changes, and the numbers age on screen.
  */
-export function retainUsage(
-  kept: Map<string, KeptUsage>,
-  fresh: AgentUsage[],
-  now: number,
+export function foldUsage(
+  kept: Map<string, LoginUsage>,
+  fresh: AgentUsage[] | null,
   live: Set<string>,
-  maxAgeMs = USAGE_STALE_MS,
-): Map<string, KeptUsage> {
-  const next = new Map<string, KeptUsage>();
-  for (const [key, entry] of kept) {
-    if (live.has(key) && now - entry.at <= maxAgeMs) next.set(key, entry);
+): Map<string, LoginUsage> {
+  const next = new Map<string, LoginUsage>();
+  if (fresh === null) {
+    for (const [key, entry] of kept) if (live.has(key)) next.set(key, entry);
+    return next;
   }
   for (const usage of fresh) {
     const key = usageKey(usage.agentId, usage.accountId);
-    if (live.has(key) && isReady(usage)) next.set(key, { usage, at: now });
+    if (!live.has(key)) continue;
+    const before = kept.get(key);
+    const ready = isReady(usage);
+    const error = usage.error ?? (ready ? null : NO_READING);
+    if (ready && !(before?.asOf != null && before.asOf > usage.updatedAt)) {
+      next.set(key, { key, usage, asOf: usage.updatedAt, error });
+    } else if (before && before.asOf !== null) {
+      next.set(key, { ...before, error });
+    } else {
+      next.set(key, { key, usage, asOf: null, error });
+    }
   }
   return next;
+}
+
+/** Old enough that it must not pass for live numbers. */
+export function isStale(login: LoginUsage, now: number, after = USAGE_STALE_MS): boolean {
+  return login.asOf !== null && now - login.asOf > after;
+}
+
+export interface WindowNow extends UsageWindow {
+  /** Its reset time has passed since the reading: it is back to zero. */
+  reset: boolean;
+}
+
+/**
+ * A window as it stands now. One whose reset has passed is empty again —
+ * whatever the reading said before — and when the next reset falls is not
+ * known until a new reading arrives.
+ */
+export function windowNow(window: UsageWindow, now: number): WindowNow {
+  if (window.resetsAt !== null && window.resetsAt <= now) {
+    return { ...window, usedPercent: 0, resetsAt: null, reset: true };
+  }
+  return { ...window, reset: false };
+}
+
+export function windowsNow(windows: UsageWindow[], now: number): WindowNow[] {
+  return windows.map((window) => windowNow(window, now));
 }
 
 /** How much of a window has already passed, 0…1, or null when it can't be known. */
