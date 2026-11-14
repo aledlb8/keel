@@ -130,6 +130,7 @@ import {
   displayToward,
   mainDeckOf,
   nearestToward,
+  poppedOutHome,
   readArrangements,
   readBoard,
   readBounds,
@@ -1181,12 +1182,13 @@ export const useKeel = create<KeelState>((set, get) => {
   function forgetScreen(screenId: string): string | null {
     const screen = get().screens.find((item) => item.id === screenId);
     if (!screen) return null;
+    const homeId = poppedOutHome(get().screens, get().projects, screen.deckId);
     set((state) => ({ screens: state.screens.filter((item) => item.id !== screenId) }));
     persist();
     const project = get().projects.find((item) => item.id === screen.projectId);
     const made = project?.decks.find((deck) => deck.id === screen.deckId);
-    const home = project?.decks.find((deck) => deck.id === screen.returnTo);
-    if (!project || !made || !home || screenOfDeck(get().screens, home.id)) return screen.deckId;
+    const home = project?.decks.find((deck) => deck.id === homeId);
+    if (!project || !made || !home) return screen.deckId;
     for (const paneId of listPanes(made.tree)) {
       get().movePaneToDeck(project.id, paneId, home.id);
     }
@@ -2500,11 +2502,19 @@ export const useKeel = create<KeelState>((set, get) => {
     },
 
     removeDeck(projectId, deckId) {
+      if (!get().projects.find((item) => item.id === projectId)?.decks.some((item) => item.id === deckId)) {
+        return;
+      }
+      // Its window closes first, the way closing that window by hand does: a
+      // popped-out pane goes back to the deck it came from, still running, and
+      // the deck made for the window goes with it. Only what is left is closed,
+      // so the deck is read after — a copy from before would close, and list
+      // as closed, a terminal that has just gone home.
+      const screen = screenOfDeck(get().screens, deckId);
+      if (screen) get().closeScreen(screen.id);
       const project = get().projects.find((item) => item.id === projectId);
       const deck = project?.decks.find((item) => item.id === deckId);
       if (!project || !deck) return;
-      const screen = screenOfDeck(get().screens, deckId);
-      if (screen) get().closeScreen(screen.id);
 
       const kept: Record<string, ClosedPane> = {};
       for (const paneId of listPanes(deck.tree)) {

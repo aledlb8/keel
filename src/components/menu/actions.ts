@@ -80,7 +80,7 @@ import type { Agent } from "@/lib/types";
 import { lookingAt, waitingPanes } from "@/lib/island";
 import { isParked } from "@/lib/parking";
 import { showBackups } from "@/lib/recovery";
-import { mainDeckOf, screenOfDeck } from "@/lib/screens";
+import { mainDeckOf, poppedOutHome, screenOfDeck } from "@/lib/screens";
 import { deckShortcutKeys, shortcutKeys } from "@/lib/keymap";
 import { quietActive } from "@/lib/settings";
 import { listPanes } from "@/lib/tree";
@@ -786,6 +786,8 @@ export function deckMenu(projectId: string, deckId: string): MenuEntry[] {
   if (!project || !deck) return [];
   const count = listPanes(deck.tree).length;
   const away = screenOfDeck(state.screens, deckId);
+  // A popped-out pane's deck closes by sending the pane home: nothing to confirm.
+  const poppedOut = poppedOutHome(state.screens, state.projects, deckId) !== null;
 
   return [
     { kind: "label", label: `Deck ${index + 1} · ${deck.name}` },
@@ -857,7 +859,7 @@ export function deckMenu(projectId: string, deckId: string): MenuEntry[] {
       label: "Close deck",
       icon: Trash2,
       destructive: true,
-      confirm: count > 0 ? `Close ${plural(count, "terminal")}` : undefined,
+      confirm: count > 0 && !poppedOut ? `Close ${plural(count, "terminal")}` : undefined,
       onSelect: () =>
         useWorkspace.getState().removeDeckSafely(projectId, deckId),
     },

@@ -91,6 +91,27 @@ export function deckAfterLeaving(
   return (after ?? before)?.id ?? null;
 }
 
+/**
+ * Where a popped-out pane's deck sends its terminals when its window closes:
+ * the deck they were popped out of, while that is still there and not in a
+ * window of its own. `null` for any other deck. Closing a deck this names
+ * closes its window and nothing else — the terminals go home still running,
+ * the way closing the window by hand does — so it is never asked about as
+ * closing terminals.
+ */
+export function poppedOutHome(
+  screens: readonly Screen[],
+  projects: readonly Project[],
+  deckId: string,
+): string | null {
+  const screen = screenOfDeck(screens, deckId);
+  if (!screen?.returnTo || screen.returnTo === deckId) return null;
+  const project = projects.find((item) => item.id === screen.projectId);
+  if (!project?.decks.some((deck) => deck.id === deckId)) return null;
+  const home = project.decks.find((deck) => deck.id === screen.returnTo);
+  return home && !screenOfDeck(screens, home.id) ? home.id : null;
+}
+
 // ---- Monitors --------------------------------------------------------------
 
 /**

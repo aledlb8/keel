@@ -20,6 +20,7 @@ import { changesTruncated, fileName, joinRel, parentRel } from "../lib/git.ts";
 import { restoreLineEndings, toEditorText } from "../lib/lineEndings.ts";
 import { isParked } from "../lib/parking.ts";
 import { noteRecent, pruneRecent } from "../lib/recentFiles.ts";
+import { poppedOutHome } from "../lib/screens.ts";
 import type { EditorRef } from "../lib/types.ts";
 import * as api from "../lib/workspace.ts";
 import { ask } from "../lib/ask.ts";
@@ -1911,6 +1912,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const project = keel.projects.find((item) => item.id === projectId);
     const deck = project?.decks.find((item) => item.id === deckId);
     if (!project || !deck) return;
+    // A popped-out pane's deck closes by sending the pane home, still running
+    // and with its editors open: nothing is stopped or discarded to ask about.
+    if (poppedOutHome(keel.screens, keel.projects, deckId)) {
+      keel.removeDeck(projectId, deckId);
+      return;
+    }
     const warning = askAgents && !isParked(project)
       ? closeDeckWarning(
           deck.name,
