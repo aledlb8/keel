@@ -57,7 +57,8 @@ const PAIRING_TTL: Duration = Duration::from_secs(15 * 60);
 /// Wrong codes a pairing code survives; then it's void and Keel makes a new one
 /// only when asked, so nobody can guess their way through a million codes.
 const PAIRING_TRIES: u32 = 5;
-/// Messages sent while Keel was closed are dropped once they are this old.
+/// Messages sent while Keel was closed or the bot paused aren't run once
+/// they are this old; the phone is told how many there were.
 const STALE_SECS: i64 = 10 * 60;
 const LOG_LIMIT: usize = 300;
 /// Follow-up turns Keel may start on its own before a person speaks again.
@@ -513,6 +514,8 @@ struct Inner {
     waiting: Mutex<HashSet<String>>,
     /// Bumped whenever the poller must reconnect with new settings.
     generation: AtomicU64,
+    /// The bot was paused since the poller last heard from Telegram.
+    was_paused: AtomicBool,
     /// Bumped by `/new`, so a turn that was running then doesn't put the old
     /// conversation back when it ends.
     epoch: AtomicU64,
@@ -601,6 +604,7 @@ impl AssistantManager {
             jobs.push_reminder(fired);
         }
         let last_id = log.iter().map(|entry| entry.id).max().unwrap_or(0);
+        let paused = !settings.enabled;
         let inner = Arc::new(Inner {
             mcp: McpServer::start(app.clone()),
             app,
@@ -628,6 +632,7 @@ impl AssistantManager {
             log_changed: Condvar::new(),
             waiting: Mutex::new(HashSet::new()),
             generation: AtomicU64::new(0),
+            was_paused: AtomicBool::new(paused),
             epoch: AtomicU64::new(0),
             closing: AtomicBool::new(false),
             in_hand: AtomicBool::new(false),
@@ -1237,6 +1242,9 @@ fn poll_session(inner: &Arc<Inner>, generation: u64, token: &str) {
     let mut backoff = Duration::from_secs(2);
     let mut offset = 0;
     let mut introduced = false;
+    // Whether this stretch began with the bot coming off pause, for what the
+    // phone hears about messages too old to run. Read at the first answer.
+    let mut resumed: Option<bool> = None;
 
     while current() {
         let bot = match Bot::new(token, inner.proxy()) {
@@ -1279,14 +1287,35 @@ fn poll_session(inner: &Arc<Inner>, generation: u64, token: &str) {
                 offset = next;
                 // Telegram answers again: what couldn't go out before goes now.
                 inner.flush_outbox();
+                let paused =
+                    *resumed.get_or_insert_with(|| inner.was_paused.swap(false, Ordering::SeqCst));
+                let owner = inner
+                    .settings
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.owner.as_ref().map(|owner| owner.id));
+                let now = now_secs();
+                let mut missed = 0;
                 for update in updates {
                     if !current() {
                         return;
                     }
                     match update {
+                        Update::Message(message) if too_old(&message, now) => {
+                            // Only the paired account's count, as only its
+                            // messages would have run.
+                            if message.private && Some(message.from_id) == owner {
+                                missed += 1;
+                            }
+                        }
                         Update::Message(message) => receive(inner, message),
                         Update::Callback(tap) => receive_tap(inner, tap),
                     }
+                }
+                if missed > 0 {
+                    // Off the polling thread, as every send is.
+                    let inner = inner.clone();
+                    std::thread::spawn(move || inner.say(&missed_note(missed, paused)));
                 }
             }
             Err(err) => {
@@ -1416,8 +1445,33 @@ fn reply(inner: &Arc<Inner>, chat: i64, text: String, markdown: bool) {
     });
 }
 
+/// Sent too long ago to run now, while Keel was closed or the bot paused.
+fn too_old(message: &telegram::Message, now: i64) -> bool {
+    message.date + STALE_SECS < now
+}
+
+/// What the phone hears about the messages it sent that were too old to run
+/// by the time the bot was back.
+fn missed_note(count: usize, paused: bool) -> String {
+    let (when, back) = if paused {
+        ("while I was paused", "I was back")
+    } else {
+        ("while Keel was closed", "Keel was back")
+    };
+    if count == 1 {
+        format!(
+            "I didn't pick up a message you sent {when}: it was over ten minutes old by the time {back}. Send it again if it still matters."
+        )
+    } else {
+        format!(
+            "I didn't pick up {count} messages you sent {when}: they were over ten minutes old by the time {back}. Send them again if they still matter."
+        )
+    }
+}
+
+/// A message that's recent enough to run (`too_old` ones never get here).
 fn receive(inner: &Arc<Inner>, message: telegram::Message) {
-    if !message.private || message.date + STALE_SECS < now_secs() {
+    if !message.private {
         return;
     }
     let chat = message.chat_id;
@@ -3417,6 +3471,9 @@ pub fn assistant_configure(manager: Assistant<'_>, change: Configure) -> Result<
         }
     }
     let toggled = change.enabled.is_some();
+    if change.enabled == Some(false) {
+        manager.inner.was_paused.store(true, Ordering::SeqCst);
+    }
     manager.inner.update(|s| {
         if let Some(agent) = change.agent_id {
             if agent != s.agent_id {
@@ -4064,6 +4121,32 @@ mod tests {
             &[r#"{"type":"step_start","sessionID":"ses_1"}"#],
         );
         assert_eq!(ready_reply(&silent, true), None);
+    }
+
+    #[test]
+    fn messages_too_old_to_run_are_counted_not_lost_silently() {
+        let sent = |ago: i64| telegram::Message {
+            update_id: 1,
+            message_id: 1,
+            chat_id: 42,
+            private: true,
+            from_id: 42,
+            from_name: "Ale".into(),
+            text: "run the tests".into(),
+            date: 100_000 - ago,
+            media: None,
+            media_group: None,
+        };
+        assert!(!too_old(&sent(STALE_SECS), 100_000));
+        assert!(too_old(&sent(STALE_SECS + 1), 100_000));
+        assert_eq!(
+            missed_note(1, true),
+            "I didn't pick up a message you sent while I was paused: it was over ten minutes old by the time I was back. Send it again if it still matters."
+        );
+        assert_eq!(
+            missed_note(3, false),
+            "I didn't pick up 3 messages you sent while Keel was closed: they were over ten minutes old by the time Keel was back. Send them again if they still matter."
+        );
     }
 
     #[test]
