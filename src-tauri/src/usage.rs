@@ -3,6 +3,8 @@
 //! Keel does not mint credentials. Each vendor's own CLI already wrote an auth
 //! file; we read it and call the same quota endpoint that CLI uses for `/usage`
 //! or `/status`. Agents with no reachable quota API are omitted from the snapshot.
+//! AGY is queried through its official `agy usage --json` command instead;
+//! the CLI owns authentication and Keel never reads its tokens.
 //!
 //! Those auth files belong to the CLIs. Claude, Codex and Grok hand out a new
 //! refresh token with every refresh, and a CLI that is running holds its pair
@@ -28,6 +30,7 @@
 //! changes (see `renew`).
 //!
 
+mod agy;
 mod busy;
 mod renew;
 
@@ -1019,6 +1022,10 @@ fn fetch_opencode(client: &Client, home: &Path, query: &UsageAgentQuery) -> Opti
 }
 
 fn fetch_one(client: &Client, app: &AppHandle, query: &UsageAgentQuery) -> Option<AgentUsage> {
+    // AGY manages its own credentials; it has no Keel-managed auth home.
+    if query.id == "agy" {
+        return agy::fetch(app, query);
+    }
     let home = config_home(app, &query.id, query.account_id.as_deref());
     let home = home?;
     match query.id.as_str() {
@@ -1056,7 +1063,10 @@ fn usage_fetch_blocking(app: AppHandle, mut agents: Vec<UsageAgentQuery>) -> Usa
     std::thread::scope(|scope| {
         let mut joins = Vec::new();
         for query in &agents {
-            if !matches!(query.id.as_str(), "claude" | "codex" | "grok" | "opencode") {
+            if !matches!(
+                query.id.as_str(),
+                "claude" | "codex" | "agy" | "grok" | "opencode"
+            ) {
                 continue;
             }
             let app = app.clone();

@@ -1,8 +1,8 @@
 /**
  * Live subscription meters for the agent CLIs Keel knows how to ask.
  *
- * The backend reads each CLI's own auth file and calls the same quota endpoint
- * that CLI uses. Agents without credentials, or without a quota API, are omitted.
+ * The backend reads quota endpoints using each CLI's auth file, or asks the
+ * official CLI itself (AGY). Agents without a quota source are omitted.
  * Named profiles are extra queries against that agent's isolated config dir.
  */
 
@@ -282,6 +282,7 @@ export function aheadOfPace(window: UsageWindow, now: number): boolean {
 export const USAGE_AGENT_IDS = [
   "claude",
   "codex",
+  "agy",
   "grok",
   "opencode",
 ] as const;
@@ -321,7 +322,7 @@ export function buildUsageQueries(
       accent: agent.accent,
     };
     queries.push({ ...base, accountId: null });
-    if (!agent.accountEnv?.trim()) continue;
+    if (agent.id === "agy" || !agent.accountEnv?.trim()) continue;
     for (const account of accounts) {
       if (account.agentId !== agent.id) continue;
       queries.push({ ...base, accountId: account.id });

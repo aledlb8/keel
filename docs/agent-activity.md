@@ -57,11 +57,24 @@ conversation ids automatically: after restarting a pane, use `/resume` in AGY
 to choose the previous chat. AGY is a handoff destination, but Keel does not read
 its transcripts as a handoff source or offer it as the main chat/Telegram agent.
 
-AGY uses its normal sign-in. Keel does not advertise isolated profiles or poll
-Google quota endpoints for it; see `/usage` in AGY. In particular, Keel neither
-reads nor refreshes Gemini CLI credentials for AGY. Google's CLI still stores
-some AGY configuration below `~/.gemini/antigravity-cli`; that directory name
-does not make Gemini CLI's authentication contract applicable.
+AGY uses its normal sign-in. Keel shows its model-group quotas and reset times
+alongside the other agents, polling the official `agy usage --json` command
+(verified with AGY 1.5.22) on the usual two-minute usage interval. The command
+returns structured quota groups without making a model request; this is distinct
+from the token counts returned by a generated response. Keel converts each
+remaining fraction into used percent and keeps the groups and their weekly or
+five-hour windows separate, so the existing meters and warnings work normally.
+See Google's [quota guide](https://antigravity.google/docs/cli/commands/usage/).
+
+Keel runs the discovered executable directly, with closed stdin, a 20-second
+timeout, the active VPN proxy environment and no console window on Windows.
+Authentication stays with the official CLI: Keel does not read or refresh AGY or
+Gemini credentials. No isolated AGY profiles are advertised or queried. Google's
+CLI still stores some AGY configuration below `~/.gemini/antigravity-cli`; that
+directory name does not make Gemini CLI's authentication contract applicable.
+If quota fetching fails or an older AGY lacks the command, the meter reports an
+error; run `agy usage --json` to check the sign-in, and update AGY if needed.
+The interactive `/usage` panel remains available in its terminal.
 
 Status and first-prompt delivery use the parsed-screen fallback. The English
 inline composer requires a `>` prompt, horizontal rules and `? for shortcuts`;

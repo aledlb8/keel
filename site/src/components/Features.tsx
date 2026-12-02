@@ -282,7 +282,7 @@ function GitVisual() {
 const QUOTA: [AgentId, number][] = [
   ["claude", 42],
   ["codex", 78],
-  ["grok", 93],
+  ["agy", 93],
 ];
 
 function QuotaVisual() {

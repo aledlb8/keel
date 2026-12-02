@@ -420,11 +420,12 @@ describe("buildUsageQueries", () => {
     );
   });
 
-  it("does not reuse Gemini quota support for AGY", () => {
-    assert.deepEqual(buildUsageQueries(
-      [agent("agy"), agent("gemini")],
-      [{ id: "old", agentId: "gemini", name: "Old login" }],
-    ), []);
+  it("queries AGY's normal login and never reuses Gemini or named profiles", () => {
+    const queries = buildUsageQueries(
+      [agent("agy", { accountEnv: "UNVERIFIED_HOME" }), agent("gemini")],
+      [{ id: "old", agentId: "gemini", name: "Old login" }, { id: "work", agentId: "agy", name: "Work" }],
+    );
+    assert.deepEqual(queries.map((query) => [query.id, query.accountId]), [["agy", null]]);
   });
 
   it("skips hidden agents", () => {
