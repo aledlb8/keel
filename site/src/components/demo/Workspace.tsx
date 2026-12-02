@@ -123,7 +123,7 @@ function LaunchDialog({
 }) {
   const [counts, setCounts] = useState<Partial<Record<AgentId, number>>>({ claude: 1 });
   const [prompt, setPrompt] = useState("");
-  const choices: AgentId[] = ["claude", "codex", "gemini", "opencode", "grok", "aider", "goose", "shell"];
+  const choices: AgentId[] = ["claude", "codex", "agy", "opencode", "grok", "aider", "goose", "shell"];
   const picked = choices.flatMap((a) => Array.from({ length: counts[a] ?? 0 }, () => a));
   const onDeck = state.panes.filter((p) => p.deck === state.deck);
   const total = onDeck.length + picked.length;

@@ -811,7 +811,8 @@ function normalizeProjects(projects: Project[]): Project[] {
           {
             ...pane,
             accountId: pane.accountId ?? null,
-            resumeAgent: pane.resumeAgent ?? pane.agentId !== null,
+            // Keep retired conversation metadata, but never launch it as AGY.
+            resumeAgent: pane.agentId === "gemini" ? false : (pane.resumeAgent ?? pane.agentId !== null),
             sessionId: pane.sessionId ?? null,
             sessionReady: pane.sessionReady ?? false,
             ...readAgentHome(pane),

@@ -289,6 +289,25 @@ describe("persist after restore", () => {
   });
 });
 
+it("keeps retired Gemini pane metadata without launching it as AGY", async () => {
+  const project = folder("web", {
+    old: shell("old", { agentId: "gemini", sessionId: "old-chat", sessionReady: true, title: "My work" }),
+  });
+  mockIPC((cmd) => {
+    if (cmd === "detect_agents") return [];
+    if (cmd === "state_load") return {
+      version: 5, projects: [project], workspaces: [], sidebar: [], activeProjectId: "web", accounts: [],
+    };
+    return null;
+  });
+  await state().init();
+  const pane = state().projects[0]?.decks[0]?.panes.old;
+  assert.equal(pane?.agentId, "gemini");
+  assert.equal(pane?.resumeAgent, false);
+  assert.equal(pane?.sessionId, "old-chat");
+  assert.equal(pane?.title, "My work");
+});
+
 describe("removeProject unsaved confirm", () => {
   it("keeps the project when confirm is cancelled", async () => {
     confirmAnswer = false;

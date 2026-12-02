@@ -116,7 +116,7 @@ export function Hero() {
             style={{ animationDelay: "0.9s" }}
           >
             Keel is a native desktop workspace for the coding agents already on
-            your machine. Claude Code, Codex, Gemini CLI, opencode and the rest
+            your machine. Claude Code, Codex, Antigravity CLI, opencode and the rest
             each get a pane, every pane stays in view, any of them can hand its
             conversation to another, and Keel tells you the moment one of them
             needs you, even when you're away and only have your phone.

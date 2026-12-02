@@ -5,7 +5,7 @@ import { AGENT_LOGOS } from "./agentLogos";
 export type AgentId =
   | "claude"
   | "codex"
-  | "gemini"
+  | "agy"
   | "opencode"
   | "grok"
   | "cursor-agent"
@@ -41,9 +41,9 @@ export const AGENTS: Record<AgentId, AgentInfo> = {
     spinner: ["◐", "◓", "◑", "◒"],
     bullet: "•",
   },
-  gemini: {
-    id: "gemini",
-    name: "Gemini CLI",
+  agy: {
+    id: "agy",
+    name: "Antigravity CLI",
     accent: "#4285f4",
     spinner: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
     bullet: "✦",
@@ -109,7 +109,7 @@ export const AGENTS: Record<AgentId, AgentInfo> = {
 export const AGENT_ORDER: AgentId[] = [
   "claude",
   "codex",
-  "gemini",
+  "agy",
   "opencode",
   "grok",
   "cursor-agent",

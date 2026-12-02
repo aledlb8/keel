@@ -18,7 +18,7 @@ const jetbrains = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "Keel — run every coding agent at once",
   description:
-    "A native desktop workspace for running and organizing many AI coding agents side by side. Claude Code, Codex, Gemini CLI, opencode and more, each in its own pane.",
+    "A native desktop workspace for running and organizing many AI coding agents side by side. Claude Code, Codex, Antigravity CLI, opencode and more, each in its own pane.",
   openGraph: {
     title: "Keel",
     description:

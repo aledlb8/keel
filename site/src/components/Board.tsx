@@ -121,8 +121,8 @@ const WORKING: Row[] = [
     side: "Working 12m",
   },
   {
-    id: "gemini",
-    agent: "gemini",
+    id: "agy",
+    agent: "agy",
     title: "Release notes",
     status: "working",
     where: "keel / web",

@@ -135,7 +135,7 @@ export function groupTargets(
 const READABLE = new Set([
   "claude",
   "codex",
-  "gemini",
+  "agy",
   "opencode",
   "grok",
   "cursor-agent",

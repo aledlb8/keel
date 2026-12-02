@@ -162,7 +162,7 @@ describe("matchScore", () => {
 });
 
 describe("rankBy", () => {
-  const items = ["opencode", "Claude Code", "Codex", "Gemini"];
+  const items = ["opencode", "Claude Code", "Codex", "Antigravity"];
 
   it("keeps every item for an empty query", () => {
     assert.deepEqual(rankBy(items, " ", (item) => [item]), items);

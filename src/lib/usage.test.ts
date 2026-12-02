@@ -126,7 +126,7 @@ describe("foldUsage", () => {
   it("drops a login the backend no longer reports, or no longer asked about", () => {
     const kept = new Map<string, LoginUsage>([
       ["claude:", { key: "claude:", usage: reading("claude", null), asOf: 0, error: null }],
-      ["gemini:", { key: "gemini:", usage: reading("gemini", null), asOf: 0, error: null }],
+      ["grok:", { key: "grok:", usage: reading("grok", null), asOf: 0, error: null }],
     ]);
     assert.deepEqual([...foldUsage(kept, [], live).keys()], []);
   });
@@ -134,7 +134,7 @@ describe("foldUsage", () => {
   it("changes nothing when the whole poll failed", () => {
     const kept = new Map<string, LoginUsage>([
       ["claude:", { key: "claude:", usage: reading("claude", null), asOf: 7, error: null }],
-      ["gemini:", { key: "gemini:", usage: reading("gemini", null), asOf: 7, error: null }],
+      ["grok:", { key: "grok:", usage: reading("grok", null), asOf: 7, error: null }],
     ]);
     const after = foldUsage(kept, null, live);
     assert.deepEqual([...after.keys()], ["claude:"]);
@@ -411,13 +411,20 @@ describe("buildUsageQueries", () => {
 
   it("does not query named profiles when the agent cannot isolate them", () => {
     const query = buildUsageQueries(
-      [agent("gemini")],
-      [{ id: "g1", agentId: "gemini", name: "Work" }],
+      [agent("grok")],
+      [{ id: "g1", agentId: "grok", name: "Work" }],
     );
     assert.deepEqual(
       query.map((item) => `${item.id}:${item.accountId ?? ""}`),
-      ["gemini:"],
+      ["grok:"],
     );
+  });
+
+  it("does not reuse Gemini quota support for AGY", () => {
+    assert.deepEqual(buildUsageQueries(
+      [agent("agy"), agent("gemini")],
+      [{ id: "old", agentId: "gemini", name: "Old login" }],
+    ), []);
   });
 
   it("skips hidden agents", () => {

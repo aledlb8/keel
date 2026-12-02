@@ -36,13 +36,13 @@ function useTicker(ms: number) {
 
 const DECKS = ["api", "web", "infra"];
 const DECK_START: AgentId[][] = [
-  ["claude", "codex", "gemini"],
+  ["claude", "codex", "agy"],
   ["opencode", "aider"],
   ["goose", "crush", "pi", "grok"],
 ];
 const PANE_STATUS: Partial<Record<AgentId, PaneStatus>> = {
   claude: "working",
-  gemini: "working",
+  agy: "working",
   codex: "done",
   goose: "working",
   pi: "done",
@@ -118,7 +118,7 @@ function DecksVisual() {
 const RESUMED: [AgentId, string][] = [
   ["claude", "7f3a2c1e"],
   ["codex", "01be9d44"],
-  ["gemini", "c44e10b2"],
+  ["opencode", "c44e10b2"],
 ];
 
 function RestoreVisual() {
@@ -282,7 +282,7 @@ function GitVisual() {
 const QUOTA: [AgentId, number][] = [
   ["claude", 42],
   ["codex", 78],
-  ["gemini", 93],
+  ["grok", 93],
 ];
 
 function QuotaVisual() {
@@ -353,7 +353,7 @@ function FadeVisual() {
           keel
         </div>
         <div className="grid h-[calc(100%-18px)] grid-cols-2 gap-1">
-          {(["claude", "codex", "gemini", "opencode"] as const).map((a) => (
+          {(["claude", "codex", "agy", "opencode"] as const).map((a) => (
             <div key={a} className="rounded-[4px] bg-slab p-1">
               <AgentMark agent={a} size={10} />
             </div>

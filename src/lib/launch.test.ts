@@ -35,8 +35,8 @@ const codex: SessionSpec = {
   kind: "subcommand",
 };
 
-const gemini: SessionSpec = {
-  resume: "--resume {id}",
+const agy: SessionSpec = {
+  resume: "--conversation {id}",
 };
 
 const opencode: SessionSpec = {
@@ -159,17 +159,17 @@ describe("applySession", () => {
     );
   });
 
-  it("resumes Gemini by id, and stays a new chat without one", () => {
+  it("resumes Antigravity by id, and stays a new chat without one", () => {
     assert.equal(
-      applySession("gemini", gemini, { sessionId: null, sessionReady: false }),
-      "gemini",
+      applySession("agy", agy, { sessionId: null, sessionReady: false }),
+      "agy",
     );
     assert.equal(
-      applySession("gemini", gemini, {
+      applySession("agy", agy, {
         sessionId: "sess",
         sessionReady: true,
       }),
-      'gemini --resume "sess"',
+      'agy --conversation "sess"',
     );
   });
 

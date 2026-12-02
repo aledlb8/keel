@@ -394,4 +394,5 @@ after `session.reconcile_stale_tasks` (in `~/.grok/logs/unified.jsonl`) and
 printed nothing, which the 45-second start limit now catches. `remind_me` and
 Keel's pane reports cover what those tools were for.
 
-Gemini CLI is not supported.
+Antigravity CLI (AGY) is available in terminal panes, but is not supported as
+the main chat or Telegram agent.

@@ -8,7 +8,7 @@
 //! a prompt pointing there.
 //!
 //! The folder is `<cwd>/.keel/handoffs/<stamp>/`, inside the workspace so every
-//! agent's file tools may open it (Gemini and opencode refuse paths outside
+//! agent's file tools may open it (opencode refuses paths outside
 //! it), and ignored by its own `.gitignore` so it never shows up in git.
 //! Folders older than a month are cleared when the next one is made, and at
 //! startup from every folder Keel has made one in.

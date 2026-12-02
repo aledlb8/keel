@@ -158,6 +158,10 @@ fn merged_catalogue(user_source: &str) -> Option<Vec<AgentSpec>> {
     let mut builtin: Vec<serde_json::Value> = serde_json::from_str(BUILTIN_CATALOGUE).ok()?;
     let mut user: Vec<serde_json::Value> = serde_json::from_str(user_source).ok()?;
 
+    // Retired provider: old files can contain a full entry or just its id.
+    // Never inherit Gemini's flags, login home or conversation ids into AGY.
+    user.retain(|entry| entry.get("id").and_then(|id| id.as_str()) != Some("gemini"));
+
     for user_entry in &mut user {
         let Some(user_object) = user_entry.as_object_mut() else {
             continue;
@@ -509,6 +513,35 @@ pub async fn agent_catalogue_save(
 #[cfg(test)]
 mod tests {
     use super::merged_catalogue;
+
+    #[test]
+    fn retires_gemini_entries_without_losing_custom_agents_or_other_overrides() {
+        for retired in [
+            r#"{"id":"gemini"}"#,
+            r#"{"id":"gemini","name":"Old","command":"gemini --yolo"}"#,
+        ] {
+            let agents = merged_catalogue(&format!(
+                r#"[{retired},{{"id":"claude","hidden":true}},{{"id":"custom","name":"Mine","command":"mine"}}]"#
+            )).unwrap();
+            assert!(!agents.iter().any(|agent| agent.id == "gemini"));
+            assert!(agents.iter().any(|agent| agent.id == "custom"));
+            assert!(
+                agents
+                    .iter()
+                    .find(|agent| agent.id == "claude")
+                    .unwrap()
+                    .hidden
+            );
+            let agy = agents.iter().find(|agent| agent.id == "agy").unwrap();
+            assert_eq!(agy.command, "agy --dangerously-skip-permissions");
+            assert_eq!(agy.session.as_ref().unwrap().resume, "--conversation {id}");
+            assert!(agy.account_env.is_none());
+            assert!(agy
+                .paths
+                .iter()
+                .any(|path| path == "{home}/AppData/Local/agy/bin"));
+        }
+    }
 
     fn opencode(source: &str) -> super::AgentSpec {
         merged_catalogue(source)

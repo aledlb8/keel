@@ -62,8 +62,9 @@ const OPENCODE_HINTS = /\b(?:tab\s+agents|ctrl\+\S+\s+commands)\b/i;
 const OPENCODE_SPINNER = /(?:[■⬝]{4,}|\[⋯\])/u;
 
 const CODEX_PROMPT = /(?:^|\n|[│╰╭])\s*[›▌](?:\s|$)/u;
-const GEMINI_PROMPT = /│\s*>\s.*│/u;
-const GEMINI_BOX = /╰─+╯/u;
+// AGY's inline composer is a > row between rules, with the shortcuts hint.
+// Its trust picker also uses >, so a prompt character alone is insufficient.
+const AGY_PROMPT = /(?:^|\n)>(?:\s|$)/;
 const GROK_SHORTCUTS = /\bctrl\+x\s*:\s*shortcuts\b/i;
 const GROK_BUSY = /\bctrl\+c\s*:\s*cancel\b/i;
 const GROK_BLOCKED = /(?:\btab:next option\b|\b[1-9]\/\d+:select\b)/i;
@@ -114,8 +115,8 @@ export function agentSignal(agentId: string, screen: AgentScreen): AgentSignal {
             /(?:^|\n)(?:gpt-|o\d)[\w.-]+\b.*[·•]/i.test(footer)
             ? "ready" : "unknown")
         : "unknown";
-    case "gemini":
-      return (GEMINI_PROMPT.test(footer) || GEMINI_PROMPT.test(cursor)) && GEMINI_BOX.test(footer)
+    case "agy":
+      return AGY_PROMPT.test(footer) && /[─━]{3,}/u.test(footer) && /\?\s+for shortcuts/i.test(footer)
         ? "ready" : "unknown";
     case "opencode":
       if (/\b(?:permission required|esc dismiss|enter\s+confirm)\b/i.test(footer)) return "blocked";

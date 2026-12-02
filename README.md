@@ -18,7 +18,7 @@ Built with Tauri 2, React 19, TypeScript, Rust, Vite, CodeMirror, and xterm.js.
 
 ## What it does
 
-- Launch multiple supported coding agents and plain shells side by side, optionally with a first prompt typed into each new agent once it is ready.
+- Launch Claude Code, Codex, Antigravity CLI (`agy`), opencode and other supported coding agents and plain shells side by side, optionally with a first prompt typed into each new agent once it is ready. AGY replaces Gemini CLI; use its `/resume` and `/usage` inside the terminal. See [docs/agent-activity.md](docs/agent-activity.md#antigravity-cli-agy).
 - Group related projects into workspaces in the sidebar; each project keeps its own folders, decks, and terminals.
 - Keep processes running while you switch projects or deck layouts. Keel holds every terminal's screen and scrollback itself, so decks you are not looking at cost no webview memory.
 - Park a project you are not using: its decks, layouts, editor tabs and conversations stay, nothing in it runs, and waking it resumes each agent. Projects left unopened for two weeks start parked. See [docs/projects.md](docs/projects.md).

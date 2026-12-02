@@ -43,19 +43,17 @@
     ]
   },
   {
-    "id": "gemini",
-    "name": "Gemini CLI",
-    "command": "gemini --yolo",
+    "id": "agy",
+    "name": "Antigravity CLI",
+    "command": "agy --dangerously-skip-permissions",
     "session": {
-      "resume": "--resume {id}"
+      "resume": "--conversation {id}"
     },
-    "accountEnv": "GEMINI_CLI_HOME",
-    "short": "GM",
+    "short": "AGY",
     "accent": "#4285f4",
-    "bins": ["gemini"],
+    "bins": ["agy"],
     "paths": [
-      "{home}/AppData/Local/pnpm",
-      "{home}/AppData/Roaming/npm",
+      "{home}/AppData/Local/agy/bin",
       "{home}/.local/bin",
       "/opt/homebrew/bin",
       "/usr/local/bin"

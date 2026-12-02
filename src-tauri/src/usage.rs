@@ -27,23 +27,18 @@
 //! A token turned down after renewing gets no second renewal until the file
 //! changes (see `renew`).
 //!
-//! Gemini's Google sign-in does not rotate its refresh token, so Keel gets
-//! itself a short-lived access token from it, in memory only; that file is
-//! never touched.
 
 mod busy;
 mod renew;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
@@ -61,14 +56,6 @@ const UNREACHABLE: &str = "Couldn't reach the usage service.";
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
-
-const GEMINI_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-const GEMINI_LOAD_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
-const GEMINI_QUOTA_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
-// Public installed-app client shipped by Gemini CLI. Not a secret.
-const GEMINI_CLIENT_ID: &str =
-    "681255809395-oo8ft2oprdrnp8qvt5l3j5pl19ae17ez.apps.googleusercontent.com";
-const GEMINI_CLIENT_SECRET: &str = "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";
 
 const GROK_CREDITS_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 const GROK_MONTHLY_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing";
@@ -413,7 +400,6 @@ fn resolve_default_home(
     match agent_id {
         "claude" => Some(home.join(".claude")),
         "codex" => Some(home.join(".codex")),
-        "gemini" => Some(home.join(".gemini")),
         "grok" => Some(home.join(".grok")),
         "opencode" => data_home().map(|base| base.join("opencode")),
         _ => None,
@@ -441,10 +427,6 @@ mod default_home_tests {
         assert_eq!(
             pick("claude"),
             Some(PathBuf::from("/home/me").join(".claude"))
-        );
-        assert_eq!(
-            pick("gemini"),
-            Some(PathBuf::from("/home/me").join(".gemini"))
         );
         let unset = |_: &str| None;
         assert_eq!(
@@ -513,20 +495,6 @@ fn send_json(
     let status = response.status().as_u16();
     let value = response.json::<Value>().unwrap_or(Value::Null);
     Ok((status, value))
-}
-
-fn post_form(client: &Client, url: &str, pairs: &[(&str, &str)]) -> Result<Value, String> {
-    let response = client
-        .post(url)
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .header("Accept", "application/json")
-        .body(form_body(pairs))
-        .send()
-        .map_err(|err| err.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("http {}", response.status()));
-    }
-    response.json().map_err(|err| err.to_string())
 }
 
 fn json_access_token(value: &Value) -> Option<String> {
@@ -672,62 +640,6 @@ fn codex_raw_window(raw: &Value) -> Option<(u32, f64, Option<u64>)> {
         300
     };
     Some((minutes, used, json_time_ms(raw.get("reset_at"))))
-}
-
-fn parse_gemini_quota(data: &Value) -> Vec<UsageWindow> {
-    let buckets = data
-        .get("buckets")
-        .or_else(|| data.get("quotaBuckets"))
-        .and_then(Value::as_array);
-    let Some(buckets) = buckets else {
-        return Vec::new();
-    };
-    let mut best: Vec<(String, UsageWindow)> = Vec::new();
-    for bucket in buckets {
-        let token_type = bucket
-            .get("tokenType")
-            .or_else(|| bucket.get("token_type"))
-            .and_then(Value::as_str)
-            .unwrap_or("REQUESTS");
-        if !token_type.eq_ignore_ascii_case("REQUESTS") {
-            continue;
-        }
-        let Some(remaining) = json_f64(bucket.get("remainingFraction"))
-            .or_else(|| json_f64(bucket.get("remaining_fraction")))
-        else {
-            continue;
-        };
-        let used = (1.0 - remaining) * 100.0;
-        let reset = json_time_ms(bucket.get("resetTime"))
-            .or_else(|| json_time_ms(bucket.get("reset_time")));
-        let model = bucket
-            .get("modelId")
-            .or_else(|| bucket.get("model_id"))
-            .and_then(Value::as_str)
-            .unwrap_or("Gemini");
-        let label = gemini_bucket_label(model);
-        let mut window = usage_window(used, 1_440, reset);
-        window.label = label.clone();
-        if let Some(existing) = best.iter_mut().find(|(name, _)| *name == label) {
-            if window.used_percent > existing.1.used_percent {
-                existing.1 = window;
-            }
-        } else {
-            best.push((label, window));
-        }
-    }
-    best.into_iter().map(|(_, window)| window).collect()
-}
-
-fn gemini_bucket_label(model: &str) -> String {
-    let lower = model.to_ascii_lowercase();
-    if lower.contains("flash") {
-        "Flash".into()
-    } else if lower.contains("pro") {
-        "Pro".into()
-    } else {
-        "1d".into()
-    }
 }
 
 fn parse_grok_credits(data: &Value) -> Option<UsageWindow> {
@@ -982,166 +894,6 @@ fn fetch_codex(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<
     }
 }
 
-struct GeminiCreds {
-    access: Option<String>,
-    refresh: Option<String>,
-    expires_at: Option<u64>,
-}
-
-fn gemini_creds(home: &Path) -> Option<GeminiCreds> {
-    let auth = read_json(&home.join("oauth_creds.json"))?;
-    let text = |key: &str| {
-        auth.get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-            .map(str::to_string)
-    };
-    let creds = GeminiCreds {
-        access: text("access_token"),
-        refresh: text("refresh_token"),
-        expires_at: json_time_ms(auth.get("expiry_date")),
-    };
-    (creds.access.is_some() || creds.refresh.is_some()).then_some(creds)
-}
-
-/// Access tokens Keel got for itself from a Gemini refresh token, by refresh
-/// token, with when each stops working. Memory only: the CLI's file is never
-/// written, and Google does not rotate the refresh token, so the CLI's own
-/// sign-in is untouched.
-static GEMINI_TOKENS: LazyLock<Mutex<HashMap<String, (String, u64)>>> =
-    LazyLock::new(Default::default);
-
-fn gemini_tokens() -> std::sync::MutexGuard<'static, HashMap<String, (String, u64)>> {
-    GEMINI_TOKENS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn gemini_token(client: &Client, refresh: &str) -> Option<String> {
-    let now = now_ms();
-    if let Some((access, until)) = gemini_tokens().get(refresh) {
-        if *until > now {
-            return Some(access.clone());
-        }
-    }
-    let value = post_form(
-        client,
-        GEMINI_TOKEN_URL,
-        &[
-            ("grant_type", "refresh_token"),
-            ("client_id", GEMINI_CLIENT_ID),
-            ("client_secret", GEMINI_CLIENT_SECRET),
-            ("refresh_token", refresh),
-        ],
-    )
-    .ok()?;
-    let access = json_access_token(&value)?;
-    let lifetime = json_f64(value.get("expires_in"))
-        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
-        .unwrap_or(3_600.0);
-    let until = now + ((lifetime * 1000.0) as u64).saturating_sub(EXPIRY_GRACE_MS);
-    gemini_tokens().insert(refresh.to_string(), (access.clone(), until));
-    Some(access)
-}
-
-enum Denied {
-    /// The token was turned down.
-    Auth,
-    Other(String),
-}
-
-fn gemini_quota(
-    client: &Client,
-    token: &str,
-    query: &UsageAgentQuery,
-) -> Result<Option<AgentUsage>, Denied> {
-    let headers = header_map(&[
-        ("Authorization", &format!("Bearer {token}")),
-        ("Content-Type", "application/json"),
-        ("Accept", "application/json"),
-    ]);
-    let load_body = json!({
-        "metadata": { "ideType": "GEMINI_CLI", "pluginType": "GEMINI" }
-    });
-    let loaded = match send_json(
-        client,
-        reqwest::Method::POST,
-        GEMINI_LOAD_URL,
-        &headers,
-        Some(&load_body),
-    ) {
-        Ok((200, value)) => value,
-        Ok((401, _)) => return Err(Denied::Auth),
-        Ok((status, _)) => return Err(Denied::Other(http_message(status))),
-        Err(_) => return Err(Denied::Other(UNREACHABLE.into())),
-    };
-    let project = loaded
-        .get("cloudaicompanionProject")
-        .or_else(|| loaded.get("cloudAiCompanionProject"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let plan = loaded
-        .pointer("/currentTier/id")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let quota_body = if project.is_empty() {
-        json!({})
-    } else {
-        json!({ "project": project })
-    };
-    match send_json(
-        client,
-        reqwest::Method::POST,
-        GEMINI_QUOTA_URL,
-        &headers,
-        Some(&quota_body),
-    ) {
-        // No quota buckets is nothing to meter. A 403 is not the token (see
-        // `denied`).
-        Ok((200, quota)) => Ok(ok(query, plan, parse_gemini_quota(&quota))),
-        Ok((401, _)) => Err(Denied::Auth),
-        Ok((status, _)) => Err(Denied::Other(http_message(status))),
-        Err(_) => Err(Denied::Other(UNREACHABLE.into())),
-    }
-}
-
-fn fetch_gemini(client: &Client, home: &Path, query: &UsageAgentQuery) -> Option<AgentUsage> {
-    let creds = gemini_creds(home)?;
-    let now = now_ms();
-    let cli_token = creds.access.clone().filter(|_| {
-        !creds
-            .expires_at
-            .is_some_and(|at| at.saturating_add(EXPIRY_GRACE_MS) <= now)
-    });
-    let Some(mut token) = cli_token.or_else(|| {
-        creds
-            .refresh
-            .as_deref()
-            .and_then(|refresh| gemini_token(client, refresh))
-    }) else {
-        return Some(failed(query, expired_message(&query.name)));
-    };
-    for _ in 0..2 {
-        match gemini_quota(client, &token, query) {
-            Ok(usage) => return usage,
-            Err(Denied::Other(reason)) => return Some(failed(query, reason)),
-            Err(Denied::Auth) => {
-                // Whichever token that was, it is no good: get a new one once.
-                let Some(refresh) = creds.refresh.as_deref() else {
-                    break;
-                };
-                gemini_tokens().remove(refresh);
-                match gemini_token(client, refresh) {
-                    Some(next) => token = next,
-                    None => break,
-                }
-            }
-        }
-    }
-    Some(failed(query, expired_message(&query.name)))
-}
-
 fn grok_creds(home: &Path) -> Option<Creds> {
     Creds::from_file(renew::Cli::Grok, home)
 }
@@ -1272,7 +1024,6 @@ fn fetch_one(client: &Client, app: &AppHandle, query: &UsageAgentQuery) -> Optio
     match query.id.as_str() {
         "claude" => fetch_claude(client, &home, query),
         "codex" => fetch_codex(client, &home, query),
-        "gemini" => fetch_gemini(client, &home, query),
         "grok" => fetch_grok(client, &home, query),
         "opencode" => fetch_opencode(client, &home, query),
         _ => None,
@@ -1305,10 +1056,7 @@ fn usage_fetch_blocking(app: AppHandle, mut agents: Vec<UsageAgentQuery>) -> Usa
     std::thread::scope(|scope| {
         let mut joins = Vec::new();
         for query in &agents {
-            if !matches!(
-                query.id.as_str(),
-                "claude" | "codex" | "gemini" | "grok" | "opencode"
-            ) {
+            if !matches!(query.id.as_str(), "claude" | "codex" | "grok" | "opencode") {
                 continue;
             }
             let app = app.clone();
@@ -1358,6 +1106,7 @@ pub(crate) fn forget_busy(app: &AppHandle) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use serde_json::json;
     use std::fs;
 
     #[test]
@@ -1411,25 +1160,6 @@ pub(crate) mod tests {
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].label, "wk");
         assert_eq!(windows[0].used_percent, 37.0);
-    }
-
-    #[test]
-    fn gemini_buckets_group_by_family() {
-        let data = json!({
-            "buckets": [
-                { "modelId": "gemini-3-flash", "tokenType": "REQUESTS", "remainingFraction": 0.93, "resetTime": "2026-09-15T00:00:00Z" },
-                { "modelId": "gemini-3-pro", "tokenType": "REQUESTS", "remainingFraction": 0.90, "resetTime": "2026-09-15T00:00:00Z" },
-                { "modelId": "gemini-3-flash-lite", "tokenType": "REQUESTS", "remainingFraction": 0.50, "resetTime": "2026-09-15T00:00:00Z" }
-            ]
-        });
-        let windows = parse_gemini_quota(&data);
-        let flash = windows
-            .iter()
-            .find(|window| window.label == "Flash")
-            .unwrap();
-        assert!((flash.used_percent - 50.0).abs() < 0.01);
-        let pro = windows.iter().find(|window| window.label == "Pro").unwrap();
-        assert!((pro.used_percent - 10.0).abs() < 0.01);
     }
 
     #[test]
@@ -1573,14 +1303,7 @@ pub(crate) mod tests {
         );
         assert_eq!(codex_creds(&codex).unwrap().expires_at, Some(LONG_AGO_MS));
 
-        let gemini = scratch_dir("expiry-gemini");
-        write_json(
-            &gemini.join("oauth_creds.json"),
-            &json!({ "access_token": "a", "expiry_date": LONG_AGO_MS }),
-        );
-        assert_eq!(gemini_creds(&gemini).unwrap().expires_at, Some(LONG_AGO_MS));
-
-        for dir in [claude, grok, codex, gemini] {
+        for dir in [claude, grok, codex] {
             fs::remove_dir_all(&dir).ok();
         }
     }
@@ -1834,25 +1557,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gemini_never_touches_its_file() {
-        let client = offline_client();
-        let dir = scratch_dir("expired-gemini");
-        let file = dir.join("oauth_creds.json");
-        write_json(
-            &file,
-            &json!({ "access_token": "a", "expiry_date": LONG_AGO_MS }),
-        );
-        let before = fingerprint(&file);
-        let usage = fetch_gemini(&client, &dir, &sample_query("Gemini")).unwrap();
-        assert_eq!(
-            usage.error.as_deref(),
-            Some("Sign-in expired. Run Gemini to renew it.")
-        );
-        assert_eq!(fingerprint(&file), before);
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
     fn claude_saved_numbers_carry_their_own_time() {
         let client = offline_client();
         let dir = scratch_dir("claude-saved");
@@ -1936,10 +1640,6 @@ pub(crate) mod tests {
             (
                 "codex",
                 fetch_codex(&client, &home.join(".codex"), &sample_query("codex")),
-            ),
-            (
-                "gemini",
-                fetch_gemini(&client, &home.join(".gemini"), &sample_query("gemini")),
             ),
             (
                 "grok",

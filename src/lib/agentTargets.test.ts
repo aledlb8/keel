@@ -57,7 +57,7 @@ const projects = [
     { id: "d1", panes: [pane("a", "claude"), pane("sh", null), pane("b", "codex")] },
     { id: "d2", panes: [pane("c", "claude"), pane("gone", "claude", false)] },
   ]),
-  project("q", [{ id: "d3", panes: [pane("e", "gemini")] }]),
+  project("q", [{ id: "d3", panes: [pane("e", "agy")] }]),
 ];
 
 describe("agentTargets", () => {
@@ -121,6 +121,12 @@ describe("delivery", () => {
 });
 
 describe("composerReady", () => {
+  it("waits for AGY's composer instead of sending a prompt into workspace trust", () => {
+    assert.equal(composerReady("agy", ["──────────", "> ", "──────────", "? for shortcuts"]), true);
+    assert.equal(composerReady("agy", ["Do you trust the contents of this project?", "> Yes, I trust this folder", "No, exit"]), false);
+    assert.equal(composerReady("agy", ["Choose authentication method", "> Google OAuth"]), false);
+  });
+
   it("reads a known agent's prompt off the screen", () => {
     const prompt = ["Welcome back", "──────────", "❯ ", "──────────", "  ? for shortcuts"];
     assert.equal(composerReady("claude", prompt), true);

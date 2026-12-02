@@ -39,6 +39,47 @@ have less precise ordering: channel sequence orders receipt, not event creation.
 
 ## Provider contracts
 
+### Antigravity CLI (AGY)
+
+Antigravity CLI replaces Gemini CLI in the built-in catalogue. Its id and binary
+are `agy`, its badge is **AGY**, and Keel launches
+`agy --dangerously-skip-permissions`, consistent with the other built-in agent
+commands. Change the command in agent settings to use AGY's own approval defaults.
+Keel searches PATH, `~/.local/bin` and, on Windows, `%USERPROFILE%/AppData/Local/agy/bin`,
+as well as the usual Homebrew directories. Install and sign in using Google's
+[official getting-started guide](https://antigravity.google/docs/getting-started?tab=cli).
+
+Checked 2026-12-02 against the installed AGY 1.5.19 `--help`, AGY 1.5.22's live TUI and Google's
+[CLI reference](https://antigravity.google/docs/cli/reference): a specific chat is
+reopened with `--conversation <id>`, not Gemini's flags or `--continue` (which
+would select the last conversation across panes). Keel does not yet capture AGY
+conversation ids automatically: after restarting a pane, use `/resume` in AGY
+to choose the previous chat. AGY is a handoff destination, but Keel does not read
+its transcripts as a handoff source or offer it as the main chat/Telegram agent.
+
+AGY uses its normal sign-in. Keel does not advertise isolated profiles or poll
+Google quota endpoints for it; see `/usage` in AGY. In particular, Keel neither
+reads nor refreshes Gemini CLI credentials for AGY. Google's CLI still stores
+some AGY configuration below `~/.gemini/antigravity-cli`; that directory name
+does not make Gemini CLI's authentication contract applicable.
+
+Status and first-prompt delivery use the parsed-screen fallback. The English
+inline composer requires a `>` prompt, horizontal rules and `? for shortcuts`;
+the workspace-trust picker must not receive an initial prompt. Other layouts
+can remain unknown. AGY hooks have a different schema and lifecycle contract,
+so Keel does not install Claude/Gemini-style hooks into AGY settings. Live smoke
+checks covered the workspace-trust picker and a minimal request in an empty
+temporary folder: busy showed `esc to cancel`, the response was `OK`, and the
+composer returned to `? for shortcuts`. The trust setting was passed through
+AGY's session-only `--settings`, without saving it to the user's configuration.
+
+Old Gemini catalogue entries, including id-only overrides, are retired when
+loaded. Existing Gemini panes retain their layout and conversation metadata,
+but no longer auto-launch. They are never relabelled as AGY, and their login
+or conversation ids are never passed to it. Provider files on disk are untouched.
+
+### Other providers
+
 Reviewed 2026-09-26 against primary sources:
 
 - [Claude Code hooks](https://code.claude.com/docs/en/hooks): SessionStart identifies

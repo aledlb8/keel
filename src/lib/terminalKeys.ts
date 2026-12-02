@@ -41,7 +41,7 @@ export interface TerminalKeyContext {
 
 /**
  * What Shift+Enter sends in an agent pane: a line feed, the byte Ctrl+J sends.
- * Claude Code, Codex, Gemini CLI and opencode all document Ctrl+J as "insert a
+ * Claude Code, Codex, Antigravity CLI and opencode document Ctrl+J as "insert a
  * new line", where Enter submits.
  *
  * It cannot double up with a keyboard protocol the CLI negotiated, because no

@@ -167,7 +167,7 @@ pub fn needle_for(id: &str, bins: &[String], command: &str) -> Option<AgentNeedl
 /// are checked before command lines, and a command line is read only for an
 /// interpreter (`node`, `pwsh`, `cmd`, …) whose file name is not itself an
 /// agent. On that command line only the first script argument counts, so
-/// `node app.js gemini.js` is not Gemini.
+/// `node app.js example.js` is not Example Agent.
 ///
 /// `expected` is the agent Keel typed at launch. It is used only when some
 /// real child is running and none of them match a catalogue name, so an
@@ -394,7 +394,7 @@ pub fn has_substantive_descendant(rows: &[ProcessRow], shell_pid: u32) -> bool {
 /// First script on an interpreter command line, matched to a catalogue stem.
 ///
 /// Flags (`-e`, `/c`) are skipped. The first remaining token that looks like a
-/// script decides the process: a later `gemini.js` is an argument, not the program.
+/// script decides the process: a later `example.js` is an argument, not the program.
 fn match_script_args(args: &[String], agents: &[AgentNeedle]) -> Option<usize> {
     for arg in args.iter().skip(1) {
         let token = arg.trim().trim_matches('"');
@@ -417,7 +417,7 @@ fn is_flag(token: &str) -> bool {
     if chars.next() != Some('/') {
         return false;
     }
-    // `/c` is cmd's flag. `/usr/bin/gemini.js` is a path.
+    // `/c` is cmd's flag. `/usr/bin/example.js` is a path.
     let rest: String = chars.collect();
     !rest.contains('/') && !rest.contains('\\')
 }
@@ -1003,8 +1003,8 @@ mod tests {
         needle_for("claude", &["claude".to_string()], "claude").unwrap()
     }
 
-    fn gemini() -> AgentNeedle {
-        needle_for("gemini", &["gemini".to_string()], "gemini").unwrap()
+    fn example() -> AgentNeedle {
+        needle_for("example", &["example".to_string()], "example").unwrap()
     }
 
     fn row(pid: u32, parent: u32, image: &str) -> ProcessRow {
@@ -1152,16 +1152,20 @@ mod tests {
             executable_stem(r"C:\Users\a\.local\bin\claude.exe"),
             "claude"
         );
-        assert_eq!(executable_stem("GEMINI.JS"), "gemini");
+        assert_eq!(executable_stem("EXAMPLE.JS"), "example");
         assert_eq!(executable_stem("opencode"), "opencode");
         assert_eq!(executable_stem(".exe"), ".exe");
     }
 
     #[test]
     fn needle_uses_bins_and_ignores_a_wrapper_command() {
-        let needle =
-            needle_for("gemini", &["gemini".to_string()], "pwsh -File gemini.ps1").unwrap();
-        assert_eq!(needle.names, vec!["gemini".to_string()]);
+        let needle = needle_for(
+            "example",
+            &["example".to_string()],
+            "pwsh -File example.ps1",
+        )
+        .unwrap();
+        assert_eq!(needle.names, vec!["example".to_string()]);
         let custom = needle_for("mine", &[], r"C:\tools\mine.cmd --flag").unwrap();
         assert_eq!(custom.names, vec!["mine".to_string()]);
     }
@@ -1173,7 +1177,7 @@ mod tests {
             row(20, 10, "claude.exe"),
             row(21, 20, "node.exe"),
         ];
-        let found = attribute_agent(&rows, 10, &[claude(), gemini()], None, None, |_| {
+        let found = attribute_agent(&rows, 10, &[claude(), example()], None, None, |_| {
             panic!("image match must not read a command line");
         });
         assert_eq!(
@@ -1186,25 +1190,36 @@ mod tests {
     }
 
     #[test]
-    fn interpreter_script_names_gemini_and_ignores_a_later_argument() {
-        let agents = [claude(), gemini()];
+    fn native_agy_is_detected_from_the_shipped_catalogue() {
+        let rows = vec![row(10, 1, "pwsh.exe"), row(20, 10, "agy.exe")];
+        let found = attribute_agent(&rows, 10, &catalogue_needles(), None, None, |_| {
+            panic!("native AGY needs no interpreter lookup");
+        })
+        .unwrap();
+        assert_eq!(found.id, "agy");
+        assert_eq!(found.pid, Some(20));
+    }
+
+    #[test]
+    fn interpreter_script_names_example_and_ignores_a_later_argument() {
+        let agents = [claude(), example()];
         let rows = vec![row(10, 1, "pwsh.exe"), row(30, 10, "node.exe")];
         let found = attribute_agent(&rows, 10, &agents, None, None, |_| {
             Some(vec![
                 r"C:\pnpm\node.exe".into(),
-                r"C:\pnpm\global\gemini.js".into(),
+                r"C:\pnpm\global\example.js".into(),
             ])
         });
-        assert_eq!(found.unwrap().id, "gemini");
+        assert_eq!(found.unwrap().id, "example");
 
-        let not_gemini = attribute_agent(&rows, 10, &agents, None, None, |_| {
+        let not_example = attribute_agent(&rows, 10, &agents, None, None, |_| {
             Some(vec![
                 "node.exe".into(),
                 r"C:\app\server.js".into(),
-                r"C:\app\gemini.js".into(),
+                r"C:\app\example.js".into(),
             ])
         });
-        assert_eq!(not_gemini, None);
+        assert_eq!(not_example, None);
     }
 
     #[test]
@@ -1214,8 +1229,8 @@ mod tests {
             row(20, 10, "claude.exe"),
             row(30, 20, "node.exe"),
         ];
-        let found = attribute_agent(&rows, 10, &[gemini(), claude()], None, None, |_| {
-            Some(vec!["node.exe".into(), "gemini.js".into()])
+        let found = attribute_agent(&rows, 10, &[example(), claude()], None, None, |_| {
+            Some(vec!["node.exe".into(), "example.js".into()])
         });
         assert_eq!(found.unwrap().id, "claude");
     }
@@ -1270,14 +1285,14 @@ mod tests {
     fn previous_agent_stays_when_two_match_at_the_same_depth() {
         let rows = vec![
             row(10, 1, "pwsh.exe"),
-            row(21, 10, "gemini.exe"),
+            row(21, 10, "example.exe"),
             row(20, 10, "claude.exe"),
         ];
         let found = attribute_agent(
             &rows,
             10,
-            &[claude(), gemini()],
-            Some("gemini"),
+            &[claude(), example()],
+            Some("example"),
             None,
             |_| None,
         );
@@ -1287,14 +1302,14 @@ mod tests {
     #[test]
     fn cmd_shim_matches_the_script_it_launches() {
         let rows = vec![row(10, 1, "pwsh.exe"), row(50, 10, "cmd.exe")];
-        let found = attribute_agent(&rows, 10, &[gemini()], None, None, |_| {
+        let found = attribute_agent(&rows, 10, &[example()], None, None, |_| {
             Some(vec![
                 r"C:\Windows\System32\cmd.exe".into(),
                 "/c".into(),
-                r"C:\pnpm\gemini.cmd".into(),
+                r"C:\pnpm\example.cmd".into(),
             ])
         });
-        assert_eq!(found.unwrap().id, "gemini");
+        assert_eq!(found.unwrap().id, "example");
     }
 
     #[test]
@@ -1344,8 +1359,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn quoted_script_path_survives_argv_splitting() {
-        let args = split_command_line(r#"node.exe "C:\pnpm\gemini.js" --foo"#).unwrap();
-        assert_eq!(args[1], r"C:\pnpm\gemini.js");
+        let args = split_command_line(r#"node.exe "C:\pnpm\example.js" --foo"#).unwrap();
+        assert_eq!(args[1], r"C:\pnpm\example.js");
     }
 
     /// The costs come from fixed offsets in a kernel structure; read this

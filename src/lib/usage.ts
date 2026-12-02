@@ -282,7 +282,6 @@ export function aheadOfPace(window: UsageWindow, now: number): boolean {
 export const USAGE_AGENT_IDS = [
   "claude",
   "codex",
-  "gemini",
   "grok",
   "opencode",
 ] as const;

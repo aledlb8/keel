@@ -125,6 +125,11 @@ export function Agents() {
               onPainted={onPainted}
             />
           </p>
+          <p className="mt-6 max-w-[42rem] text-[15px] leading-relaxed text-faint">
+            Antigravity CLI (<code>agy</code>) uses your usual Google sign-in.
+            Reopen its conversations with <code>/resume</code> and check your
+            allowance with <code>/usage</code> in its terminal.
+          </p>
           <p className="mt-6 max-w-[36rem] text-[15px] leading-[1.6] text-faint">
             Anything else goes in the catalogue with its own command, profiles,
             colour and discovery paths.

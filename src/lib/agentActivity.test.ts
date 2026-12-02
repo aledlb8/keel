@@ -109,10 +109,17 @@ describe("parsed agent screen", () => {
     }), "unknown");
   });
 
-  it("recognises the Gemini composer without treating its busy placeholder as idle", () => {
-    const screen = { lines: ["╭──────────────╮", "│ > Type your message │", "╰──────────────╯"], cursorLine: 1 };
-    assert.equal(agentSignal("gemini", screen), "ready");
-    assert.equal(agentSignal("gemini", { ...screen, lines: [...screen.lines, "⠇ Addressing query (esc to cancel, 15s)"] }), "busy");
+  it("recognises AGY's inline composer and rejects its workspace trust picker", () => {
+    // Parsed AGY 1.5.22 inline screen from a live, minimal OK turn.
+    const screen = { lines: ["OK", "────────────────", "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", "────────────────", "? for shortcuts"], cursorLine: 2 };
+    assert.equal(agentSignal("agy", screen), "ready");
+    assert.equal(agentSignal("agy", { ...screen, lines: ["⣷ Generating...", ...screen.lines.slice(1, -1), "esc to cancel    auto · model · xhigh"] }), "busy");
+    assert.equal(agentSignal("agy", { lines: ["────────────────", ">", "────────────────", "? for shortcuts"], cursorLine: 1 }), "ready");
+    assert.equal(agentSignal("agy", {
+      lines: ["Do you trust the contents of this project?", "> Yes, I trust this folder", "No, exit", "↑/↓ Navigate · enter Confirm"],
+      cursorLine: 1,
+    }), "unknown");
+    assert.equal(agentSignal("agy", { lines: ["> some quoted text"], cursorLine: 0 }), "unknown");
   });
 
   // Real `readAgentScreen` output from opencode 1.18.31. The reader joins the
@@ -318,7 +325,7 @@ describe("parsed agent screen", () => {
     }), "blocked");
   });
 
-  it("recognises Codex 0.154, Gemini 0.38, and the remaining catalogue agents", () => {
+  it("recognises Codex 0.154, AGY, and the remaining catalogue agents", () => {
     assert.equal(agentSignal("codex", {
       lines: ["Would you like to run the following command?", "git status", "Yes, proceed"],
       cursorLine: 0,
@@ -328,14 +335,14 @@ describe("parsed agent screen", () => {
       cursorLine: 1,
     }), "busy");
 
-    const gemini: AgentScreen = {
-      lines: ["╭──────────────╮", "│ > Type your message │", "╰──────────────╯"],
+    const agy: AgentScreen = {
+      lines: ["────────────────", "> ", "────────────────", "? for shortcuts"],
       cursorLine: 0,
     };
-    assert.equal(agentSignal("gemini", gemini), "ready");
-    assert.equal(agentSignal("gemini", {
-      ...gemini,
-      lines: [...gemini.lines, "Allow once", "Allow for this session"],
+    assert.equal(agentSignal("agy", agy), "ready");
+    assert.equal(agentSignal("agy", {
+      ...agy,
+      lines: [...agy.lines, "Allow once", "Allow for this session"],
     }), "blocked");
 
     assert.equal(agentSignal("cursor-agent", {

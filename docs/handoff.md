@@ -47,7 +47,7 @@ agent didn't start, and where the conversation was saved.
 - `TRANSCRIPT.md` — the full record.
 - `NOTES.md` — the first agent's notes, when asked for.
 
-The folder is inside the workspace because Gemini and opencode refuse to read
+The folder is inside the workspace because agents such as opencode refuse to read
 outside it, and `.keel/handoffs/.gitignore` (`*`) keeps it out of git without
 touching the project's own `.gitignore`. Handoffs older than 30 days are
 cleared once at startup, off the main thread, from every folder Keel has made
@@ -99,4 +99,4 @@ over real sessions of each CLI: every tool call came back with its result.
 Real handoffs were then read by the receiving agent headless: Claude Code to
 Codex and to Grok Build, and Codex to Claude Code, each naming the last
 request, where the work stopped, and a memory it could only have learned from
-the files. Gemini CLI couldn't be tried: its free tier no longer runs.
+the files. AGY is available as a destination; a live handoff to it has not been verified.

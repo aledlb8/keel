@@ -420,7 +420,7 @@ export function initialState(now: number): DemoState {
   let panes: Pane[] = [
     makePane("p1", "claude", d1),
     makePane("p2", "codex", d1),
-    makePane("p3", "gemini", d1),
+    makePane("p3", "agy", d1),
     makePane("p4", "shell", d1),
     makePane("p5", "opencode", d2),
     makePane("p6", "grok", d2),
